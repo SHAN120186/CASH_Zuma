@@ -25,7 +25,7 @@ from typing import Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, select, union_all
+from sqlalchemy import and_, func, or_, select, union_all
 from sqlalchemy.orm.attributes import flag_modified
 
 from .db import Account, Audit, Category, Ledger, PaymentRequest, RequestDocument, Setting, User, now, unit
@@ -33,7 +33,7 @@ from .security import act_with_right, has_role, perms_of, role_perms, session_us
 from .section_access import can_edit_section
 from .services import (account_balance, all_participants, amount, budget_state, check_payer, day_start_balance, effective_cashflows,
                        enforce_reserved_funds, funds_state, get, local_date, log, money, reversal_reference,
-                       route_complete, today, validate_running_balance)
+                       require_unused_conversion_document, route_complete, today, validate_running_balance)
 from .treasury_models import CardPayment, CurrencyConversion, PaymentSplit
 
 router = APIRouter()
@@ -479,6 +479,11 @@ def card_pay(id: int, data: CardPayIn, request: Request):
                 raise HTTPException(409, 'Жёсткий лимит статьи комиссии превышен. Сначала пересмотрите бюджет комиссии.')
         before = account_balance(s, account, data.date)
         reference = data.reference.strip()
+        active_payment = s.scalar(select(CardPayment.id).where(
+            CardPayment.card_account_id == account.id, CardPayment.paid_reference == reference,
+            CardPayment.state == 'paid').limit(1))
+        if active_payment is not None:
+            raise HTTPException(409, 'На этой карте уже учтена оплата с таким номером чека.')
         ledger_reference = _free_reference(s, account.id, reference)
         payment = post_ledger(s, user, SimpleNamespace(
             account_id=account.id, to_account_id=None, category_id=req.category_id, kind='out', amount=money(req.amount),
@@ -605,7 +610,8 @@ def payers_of(s, plans):
 
 
 @router.get('/api/treasury/card-control')
-def card_control(request: Request, status: str = 'to_check', date_from: Optional[date] = None, date_to: Optional[date] = None):
+def card_control(request: Request, status: str = 'to_check', date_from: Optional[date] = None, date_to: Optional[date] = None,
+                 cursor: Optional[str] = Query(None, max_length=40), limit: int = Query(500, ge=1, le=500)):
     with unit() as s:
         user, _ = session_user(s, request, ('view', 'pay_bank', 'request_check'))
         _require_both_sections(user)
@@ -620,7 +626,22 @@ def card_control(request: Request, status: str = 'to_check', date_from: Optional
             query = query.where(CardPayment.paid_date >= date_from)
         if date_to:
             query = query.where(CardPayment.paid_date <= date_to)
-        rows = s.execute(query.order_by(CardPayment.paid_date.desc(), CardPayment.id.desc()).limit(500)).all()
+        if cursor is not None:
+            try:
+                date_text, id_text = cursor.split(':')
+                last_day, last_id = date.fromisoformat(date_text), int(id_text)
+                if not 0 < last_id <= 2**63 - 1:
+                    raise ValueError
+            except ValueError:
+                raise HTTPException(422, 'Некорректная позиция в реестре оплат.')
+            query = query.where(or_(CardPayment.paid_date < last_day,
+                                    and_(CardPayment.paid_date == last_day, CardPayment.id < last_id)))
+        rows = s.execute(query.order_by(CardPayment.paid_date.desc(), CardPayment.id.desc()).limit(limit + 1)).all()
+        next_cursor = None
+        if len(rows) > limit:
+            rows = rows[:limit]
+            last = rows[-1][0]
+            next_cursor = f'{last.paid_date}:{last.id}'
         names = _names(s, [plan.controlled_by for plan, _, _ in rows])
         ids = [req.id for _, req, _ in rows]
         documents = dict(s.execute(select(RequestDocument.request_id, func.count(RequestDocument.id)).where(
@@ -629,7 +650,7 @@ def card_control(request: Request, status: str = 'to_check', date_from: Optional
                                 .group_by(CardPayment.control_status)).all())
         payers = payers_of(s, [plan for plan, _, _ in rows])
         return {'items': [control_row(plan, req, account, names, documents, user, payers.get(plan.id)) for plan, req, account in rows],
-                'counts': {key: int(counts.get(key, 0)) for key in CONTROL_STATES}, 'status': status,
+                'counts': {key: int(counts.get(key, 0)) for key in CONTROL_STATES}, 'status': status, 'next_cursor': next_cursor,
                 'can_control': can_control(user)}
 
 
@@ -1083,23 +1104,12 @@ def _fact_date(data, *floors):
     return data.date
 
 
-STEP_DOCUMENTS = {
-    'block': (CurrencyConversion.source_account_id, CurrencyConversion.block_reference, CurrencyConversion.block_date),
-    'credit': (CurrencyConversion.target_account_id, CurrencyConversion.credit_reference, CurrencyConversion.credit_date),
-    'return': (CurrencyConversion.source_account_id, CurrencyConversion.return_reference, CurrencyConversion.return_date),
-}
-
-
-def _document_unused(s, step, account_id, reference, conversion_id, day):
-    """Один банковский документ учитывается один раз: ни другой конвертацией, ни операцией журнала.
-
-    Проводки конвертации хранят служебные номера FX-…, поэтому номер банка сверяется с документами
-    всех конвертаций по тому же счёту и дате, а не только с журналом."""
-    account_field, reference_field, date_field = STEP_DOCUMENTS[step]
-    other = s.scalar(select(CurrencyConversion.id).where(CurrencyConversion.id != conversion_id, account_field == account_id,
-                                                         reference_field == reference, date_field == day).limit(1))
-    if other is not None or s.scalar(select(Ledger.id).where(Ledger.account_id == account_id, Ledger.reference == reference,
-                                                             Ledger.date == day).limit(1)) is not None:
+def _document_unused(s, account_id, reference, day):
+    require_unused_conversion_document(s, [account_id], reference, day)
+    posted = s.scalar(select(Ledger.id).where(
+        or_(Ledger.account_id == account_id, Ledger.to_account_id == account_id),
+        Ledger.reference == reference, Ledger.date == day).limit(1))
+    if posted is not None:
         raise HTTPException(409, 'Этот банковский документ уже учтён. Повторный денежный факт заблокирован.')
 
 
@@ -1186,7 +1196,7 @@ def conversion_step(conversion_id: int, action: str, data: ConversionStepIn, req
                 raise HTTPException(409, 'Сумовой счёт в архиве. Сначала восстановите его.')
             day = _fact_date(data, source.opening_date, local_date(req.approved_at or req.created_at))
             reference = data.reference.strip()
-            _document_unused(s, 'block', source.id, reference, conversion.id, day)
+            _document_unused(s, source.id, reference, day)
             value = amount(data.amount) if data.amount else conversion.block_amount
             if value != conversion.planned_uzs + conversion.planned_fee and len(data.note.strip()) < 10:
                 raise HTTPException(422, 'Сумма перевода отличается от плановой покупки с комиссией: укажите пояснение не короче 10 символов.')
@@ -1232,7 +1242,7 @@ def conversion_step(conversion_id: int, action: str, data: ConversionStepIn, req
                 state = budget_state(s, conversion.fee_category_id, str(day)[:7], block.currency, fee)
                 if state['over'] and state['mode'] == 'hard':
                     raise HTTPException(409, 'Жёсткий лимит статьи комиссии за конвертацию превышен. Сначала пересмотрите бюджет.')
-            _document_unused(s, 'credit', target.id, reference, conversion.id, day)
+            _document_unused(s, target.id, reference, day)
             out_category = conversion_category(s, 'out')
             in_category = conversion_category(s, 'in')
             label_text = f'Конвертация UZS → {target.currency} по {number(req.id)}, курс {rate_text(rate)}; документ банка {reference}'
@@ -1275,7 +1285,7 @@ def conversion_step(conversion_id: int, action: str, data: ConversionStepIn, req
                 raise HTTPException(409, 'Остаток уже возвращён.')
             day = _fact_date(data, conversion.credit_date or conversion.block_date, source.opening_date)
             reference = data.reference.strip()
-            _document_unused(s, 'return', source.id, reference, conversion.id, day)
+            _document_unused(s, source.id, reference, day)
             entry = Ledger(account_id=block.id, to_account_id=source.id, kind='transfer', amount=leftover, date=day,
                            reference=prefix + '-RETURN', counterparty='Возврат с блочного счёта',
                            note=f'Возврат неиспользованных сумов по {number(req.id)}; документ банка {reference}. {data.note}'.strip(),
@@ -1365,6 +1375,35 @@ def _period(date_from, date_to):
     return start, end
 
 
+def _submitted_at_period_end(s, requests, end):
+    """Восстанавливаем, какие заявки были черновиками на конец рабочего дня в Ташкенте."""
+    drafts = {req.id for req in requests if req.status == 'draft'}
+    if requests and end < today():
+        from .clock import LOCAL_TZ
+        midnight = dt.datetime.combine(end + timedelta(days=1), dt.time.min, LOCAL_TZ)
+        cutoff = midnight.astimezone(dt.timezone.utc).replace(tzinfo=None)
+        # Черновик можно отправить отдельным действием или сохранением формы.
+        # Первый последующий снимок даёт статус до этих изменений, в том числе при повторной отправке.
+        query = select(Audit.entity_id, Audit.detail).where(
+            Audit.entity == 'request', Audit.entity_id.in_([str(req.id) for req in requests]),
+            Audit.action.in_(('Действие по заявке: submit', 'Изменена заявка', 'Удалена заявка')),
+            Audit.created_at >= cutoff).order_by(Audit.created_at, Audit.id)
+        seen = set()
+        for entity_id, detail in s.execute(query):
+            if entity_id in seen:
+                continue
+            try:
+                status = json.loads(detail)['before']['status']
+            except (ValueError, TypeError, KeyError):
+                continue  # Старые текстовые записи не содержат снимка.
+            seen.add(entity_id)
+            if status == 'draft':
+                drafts.add(int(entity_id))
+            else:
+                drafts.discard(int(entity_id))
+    return [req for req in requests if req.id not in drafts]
+
+
 @router.get('/api/treasury/report')
 def treasury_report(request: Request, date_from: Optional[date] = None, date_to: Optional[date] = None):
     """«Движение по корп. картам и валютным заявкам». Остатки — по журналу, обороты — без сторнированных пар."""
@@ -1406,9 +1445,9 @@ def treasury_report(request: Request, date_from: Optional[date] = None, date_to:
         links = list(s.scalars(select(PaymentSplit)))
         children = {x.child_request_id for x in links}
         # Заявки, существовавшие на конец периода (черновик ещё не заявлен); части оплаты считаются в исходной.
-        candidates = [r for r in s.scalars(select(PaymentRequest).where(PaymentRequest.account_id.in_(fx_ids),
-                      PaymentRequest.status != 'draft').order_by(PaymentRequest.id))
-                      if r.id not in children and local_date(r.created_at) <= end] if fx_ids else []
+        candidates = [r for r in s.scalars(select(PaymentRequest).where(PaymentRequest.account_id.in_(fx_ids))
+                      .order_by(PaymentRequest.id)) if r.id not in children and local_date(r.created_at) <= end] if fx_ids else []
+        candidates = _submitted_at_period_end(s, candidates, end)
         closed_ids = [r.id for r in candidates if r.status in CLOSED_STATES]
         closed_on = {}
         if closed_ids:

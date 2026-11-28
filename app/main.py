@@ -902,6 +902,9 @@ def edit_ledger(id:int,data:LedgerEditIn,request:Request):
         same=amount(data.amount)==old.amount and all(getattr(data,k)==getattr(old,k) for k in fields)
         if data.request_id!=old.request_id or data.receipt_id!=old.receipt_id:raise HTTPException(422,'Связь операции с документом менять нельзя.')
         if same:
+            if old.reference != data.reference:
+                require_unused_conversion_document(s, [x for x in (old.account_id, old.to_account_id) if x],
+                                                   data.reference.strip(), old.date)
             old.reference=data.reference;old.note=data.note
             log(s,u,'Изменены реквизиты операции','ledger',id,json.dumps({'before':before,'reason':data.reason},ensure_ascii=False))
             return {'id':old.id}

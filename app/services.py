@@ -718,6 +718,22 @@ def request_json(s,r,accounts=None,categories=None,users=None,batch=None):
             'overdue':r.due_date<today() and r.status in ('pending','approved') and not (funding and funding.mode=='batch' and funding.state=='received'),
             'budget':budget_json(b),'budget_card':budget_card(s,c.id,str(r.due_date)[:7],a.currency,0 if r.status=='paid' else external_amount,r.id,base_state=card_base)}
 
+def require_unused_conversion_document(s, account_ids, reference, day):
+    """Проверяется под блокировкой записи как при конвертации, так и при вводе в журнал."""
+    from .treasury_models import CurrencyConversion as Conversion
+    if not reference or not account_ids:
+        return
+    match = or_(
+        and_(Conversion.target_account_id.in_(account_ids), Conversion.credit_date == day,
+             Conversion.credit_reference == reference),
+        and_(Conversion.source_account_id.in_(account_ids), or_(
+            and_(Conversion.block_date == day, Conversion.block_reference == reference),
+            and_(Conversion.return_date == day, Conversion.return_reference == reference))),
+    )
+    if s.scalar(select(Conversion.id).where(match).limit(1)) is not None:
+        raise HTTPException(409, 'Этот банковский документ уже учтён. Повторный денежный факт заблокирован.')
+
+
 def post_ledger(s,u,data,*,bank_statement_fact=False,bank_statement_import=False,manual_payment=False,
                 recognized_debit=None, executed_draft=False):
     a=get(s,Account,data.account_id)
@@ -754,6 +770,8 @@ def post_ledger(s,u,data,*,bank_statement_fact=False,bank_statement_import=False
         # Служебные статьи конвертации ставят только этапы конвертации валютной заявки (импорт, выписка и ручной ввод — нет).
         if category.activity=='conversion':
             raise HTTPException(422,'Служебная статья конвертации валют ставится только этапами конвертации в валютной заявке.')
+    bank_ids = [account.id for account in (a, target) if account is not None and account.kind == 'bank']
+    require_unused_conversion_document(s, bank_ids, data.reference.strip(), data.date)
     rec=None
     if req:
         check_request_version(req,data.request_version)

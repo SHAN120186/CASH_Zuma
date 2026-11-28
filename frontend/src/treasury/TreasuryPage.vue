@@ -16,12 +16,16 @@ const editing = ref(null), form = ref({statement_checked: false, documents_check
 const FILTERS = [['to_check', N_('Ожидает сверки')], ['issue', N_('Расхождение')], ['verified', N_('Сверено')], ['all', N_('Все')]];
 let sequence = 0;
 
-async function loadRegister() {
+async function loadRegister(cursor = null) {
   editing.value = null;
+  const previous = cursor ? register.value.items : [];
+  if (!cursor) register.value = null;
   const current = ++sequence; busy.value = true; error.value = '';
   try {
-    const result = await props.api('/api/treasury/card-control?' + new URLSearchParams({status: status.value}));
-    if (current === sequence) register.value = result;
+    const params = new URLSearchParams({status: status.value});
+    if (cursor) params.set('cursor', cursor);
+    const result = await props.api('/api/treasury/card-control?' + params);
+    if (current === sequence) register.value = {...result, items: previous.concat(result.items)};
   } catch (e) { if (current === sequence) error.value = e.message; }
   finally { if (current === sequence) busy.value = false; }
 }
@@ -125,6 +129,8 @@ const fxTotals = computed(() => Object.entries(report.value?.fx?.totals || {}));
           </tbody>
         </table>
       </div>
+      <button v-if="register?.next_cursor" type="button" class="secondary" :disabled="busy"
+        @click="loadRegister(register.next_cursor)">{{ tx('Показать ещё') }}</button>
     </template>
 
     <template v-else-if="report">

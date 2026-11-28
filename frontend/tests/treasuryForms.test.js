@@ -30,6 +30,28 @@ test('a card refresh preserves the typed fee until the underlying document chang
   assert.equal(view.state.pay.fee_amount, '2.00');
 });
 
+test('card register appends the next page and resets the cursor when the filter changes', async t => {
+  const urls = [];
+  const api = async url => {
+    urls.push(url);
+    const query = new URL(url, 'http://localhost').searchParams;
+    if (query.get('status') === 'verified') return {items: [], counts: {}, next_cursor: null};
+    return query.has('cursor') ? {items: [{id: 1}], counts: {}, next_cursor: null}
+      : {items: [{id: 2}], counts: {}, next_cursor: '2026-09-16:2'};
+  };
+  const view = mount(treasuryPage, {api, money});
+  t.after(view.unmount);
+  await settle();
+  await view.state.loadRegister(view.state.register.next_cursor);
+  assert.deepEqual(view.state.register.items.map(item => item.id), [2, 1]);
+  assert.equal(new URL(urls.at(-1), 'http://localhost').searchParams.get('cursor'), '2026-09-16:2');
+  assert.equal(view.state.register.next_cursor, null);
+  view.state.status = 'verified';
+  await settle();
+  assert.deepEqual(view.state.register.items, []);
+  assert.ok(!urls.at(-1).includes('cursor='));
+});
+
 test('the register closes an edit on refresh and cannot overwrite a newer bank check', async t => {
   const row = {id: 4, version: 1, can_control: true, control_status: 'to_check'};
   let current = row;

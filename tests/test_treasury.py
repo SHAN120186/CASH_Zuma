@@ -707,6 +707,142 @@ class TreasuryTests(base.SiteTests):
                                            'date': self.date, 'reference': 'IMPORT-1', 'note': 'Импорт операции с поступлением'})
         self.assertEqual(manual.status_code, 422, manual.text)
 
+    def test_card_slip_after_reversal(self):
+        first = self.card_request(n="100", fee_percent="0", opening="5000")
+        second = self.card_request(n="100", fee_percent="0")
+        self.assertEqual(self.card_pay(first, reference="R-15").status_code, 200)
+        self.assertEqual(self.card_pay(second, reference="R-15").status_code, 409)
+        reversal = self.post(
+            f"/api/treasury/requests/{first}/card-cancel",
+            {"version": self.treasury(first)["card"]["version"], "reason": "Исправление тестовой оплаты"},
+            *self.stage_user("finance"),
+        )
+        self.assertEqual(reversal.status_code, 200, reversal.text)
+        self.assertEqual(self.card_pay(first, reference="R-15").status_code, 200)
+        self.assertEqual(self.balance(self.card), 490000)
+        duplicate = self.card_pay(second, reference="R-15")
+        self.assertEqual(
+            (duplicate.status_code, self.balance(self.card), self.row(second)["status"]),
+            (409, 490000, "approved"),
+            "Тот же действующий чек не должен закрывать вторую заявку или уменьшать остаток.",
+        )
+
+    def test_fx_credit_and_manual_income(self):
+        self.fx_setup()
+        request = self.fx_request(n="100")
+        self.credited(request, "100", rate="10000")
+        self.assertEqual(self.balance(self.usd), 10000)
+        duplicate = self.post("/api/ledger", {
+            "account_id": self.usd, "category_id": self.cat_income(), "kind": "in",
+            "amount": "100", "date": self.date, "reference": f"KV-{request}-100",
+            "note": "Поступление по тому же банковскому документу",
+        })
+        self.assertEqual(
+            (duplicate.status_code, self.balance(self.usd)), (409, 10000),
+            "Один документ на 100 USD должен увеличить остаток только один раз.",
+        )
+
+    def test_existing_income_blocks_fx_credit_and_renaming_cannot_create_duplicate(self):
+        from app.main import ledger_edit_token
+        self.fx_setup()
+        rid = self.fx_request(n='100')
+        data = dict(account_id=self.usd, category_id=self.cat_income(), kind='in', amount='100',
+                    date=self.date, reference='USD-01', note='Самостоятельное валютное поступление')
+        income = self.post('/api/ledger', data)
+        self.assertEqual(income.status_code, 200, income.text)
+        plan = self.plan(rid, amount='100', rate='10000', fee='0')
+        blocked = self.step(plan, 'block', reference='UZ-01')
+        self.assertEqual(blocked.status_code, 200, blocked.text)
+        conversion = blocked.json()['fx']['conversions'][0]
+        def credit(reference):
+            return self.step(conversion, 'credit', amount='100', rate='10000', fee='0', reference=reference)
+        self.assertEqual(credit('USD-01').status_code, 409)
+        self.assertEqual(self.balance(self.usd), 10000)
+        posted = credit('USD-02')
+        self.assertEqual(posted.status_code, 200, posted.text)
+        entry_id = income.json()['id']
+        with unit() as s:
+            token = ledger_edit_token(s.get(Ledger, entry_id))
+        update = dict(data, reference='USD-02', expected=token, reason='Исправляем номер банковского документа')
+        duplicate = self.client.put(f'/api/ledger/{entry_id}', headers=self.h, json=update)
+        self.assertEqual(duplicate.status_code, 409, duplicate.text)
+        with unit() as s:
+            self.assertEqual(s.get(Ledger, entry_id).reference, 'USD-01')
+        self.assertEqual(self.balance(self.usd), 20000)
+
+    def test_historical_report_excludes_future_submission(self):
+        from app import clock
+        self.fx_setup()
+        response = self.post("/api/requests", self.request_body(
+            "300", account=self.usd, priority="normal", date="2026-09-30",
+            purpose="Оплата инвойса INV-777", counterparty="Supplier GmbH",
+        ))
+        self.assertEqual(response.status_code, 200, response.text)
+        request = response.json()["id"]
+        period = {"date_from": self.date, "date_to": self.date}
+        self.assertIsNone(self.report_row(request, **period))
+        clock.FROZEN = date.fromisoformat(self.date) + timedelta(days=1)
+        login = self.client.post("/api/login", json={"username": "admin", "password": base.PASSWORD})
+        self.assertEqual(login.status_code, 200, login.text)
+        self.h = {"X-CSRF-Token": login.json()["csrf"]}
+        self.approved(request, ("internal", "contract"))
+        self.assertIsNone(self.report_row(request, **period), "На отчётную дату заявка была черновиком.")
+        self.assertEqual(self.report_row(request)["requested"], "300.00")
+
+    def test_historical_report_follows_status_changes_saved_in_editor(self):
+        from app import clock
+        self.fx_setup()
+        data = self.request_body('100', account=self.usd, priority='normal', date='2026-09-30',
+                                 purpose='Оплата инвойса INV-178', counterparty='Supplier GmbH')
+        def draft():
+            response = self.post('/api/requests', data)
+            self.assertEqual(response.status_code, 200, response.text)
+            rid = response.json()['id']
+            for kind in ('internal', 'contract'):
+                self.assertEqual(self.upload(rid, kind).status_code, 200)
+            return rid
+
+        def save(rid, status):
+            body = dict(data, status=status, version=self.version_of(rid), reason='Уточнение заявки в форме')
+            response = self.client.put(f'/api/requests/{rid}', headers=self.h, json=body)
+            self.assertEqual(response.status_code, 200, response.text)
+
+        sent, waiting = draft(), draft()
+        save(sent, 'pending')
+        period = dict(date_from=self.date, date_to=self.date)
+        clock.FROZEN = date.fromisoformat(self.date) + timedelta(days=1)
+        login = self.client.post('/api/login', json={'username': 'admin', 'password': base.PASSWORD})
+        self.assertEqual(login.status_code, 200, login.text)
+        self.h = {'X-CSRF-Token': login.json()['csrf']}
+        save(sent, 'draft')
+        save(waiting, 'pending')
+        self.assertIsNone(self.report_row(waiting, **period))
+        self.assertEqual(self.report_row(sent, **period)['outstanding'], '100.00')
+        self.assertEqual(self.report_row(waiting)['outstanding'], '100.00')
+        self.assertIsNone(self.report_row(sent))
+
+    def test_register_cursor_on_same_date_and_with_filters(self):
+        requests = [self.card_request(n='100', fee_percent='0') for _ in range(3)]
+        for rid in requests:
+            self.assertEqual(self.card_pay(rid, reference=f'REG-{rid}').status_code, 200)
+
+        def page(**params):
+            response = self.client.get('/api/treasury/card-control', headers=self.h,
+                                       params={'status': 'all', 'limit': 2, **params})
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()
+
+        first = page()
+        self.assertEqual([r['request_id'] for r in first['items']], [requests[2], requests[1]])
+        second = page(cursor=first['next_cursor'])
+        self.assertEqual([r['request_id'] for r in second['items']], requests[:1])
+        self.assertIsNone(second['next_cursor'])
+        filtered = page(status='verified', cursor=first['next_cursor'])
+        self.assertEqual(filtered['items'], [])
+        self.assertIsNone(filtered['next_cursor'])
+        invalid = self.client.get('/api/treasury/card-control', headers=self.h, params={'cursor': 'invalid'})
+        self.assertEqual(invalid.status_code, 422)
+
     def test_bot_maps_new_account_kinds_to_supported_values(self):
         from app.bot_api import bot_account_kind
         self.assertEqual(bot_account_kind('card'), {'kind': 'bank', 'source_kind': 'card'})
