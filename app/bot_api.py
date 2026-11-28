@@ -198,8 +198,10 @@ def request_number(r):
 
 
 def bot_account_kind(kind):
-    """The deployed bot accepts only bank/cash; preserve transit additively."""
-    return {'kind':'cash','source_kind':'transit'} if kind=='transit' else {'kind':kind}
+    """The deployed bot accepts only bank/cash; preserve transit, card and block additively."""
+    if kind=='transit':return {'kind':'cash','source_kind':'transit'}
+    if kind in ('card','block'):return {'kind':'bank','source_kind':kind}
+    return {'kind':kind}
 
 
 def funding_stage_label(funding,fallback):
@@ -261,15 +263,24 @@ def morning_summary(request: Request, chat_id: int, report_date: date, today: da
                         for a in ordered]
 
         totals = {'in': {}, 'out': {}}
+        # Конвертация валют, как и перевод, — обмен между своими счетами, а не приход и расход.
+        conversion_ids = set(s.scalars(select(Category.id).where(Category.company_id.in_(list(companies)),
+                                                                 Category.activity == 'conversion')))
+        conversion = {}
         for t in s.scalars(effective_cashflows(s).where(Ledger.date == report_date)):
             a = all_accounts.get(t.account_id)
             if a is None or t.kind not in totals:
                 continue  # other companies; transfers move money inside the company
-            key = (name[a.company_id], a.kind, a.currency)
+            # Карта и блочный счёт входят в совместимую строку bank той же компании и валюты.
+            key = (name[a.company_id], bot_account_kind(a.kind)['kind'], a.currency)
+            if t.category_id in conversion_ids:
+                conversion[key] = conversion.get(key, 0) + (t.amount if t.kind == 'in' else -t.amount)
+                continue
             totals[t.kind][key] = totals[t.kind].get(key, 0) + t.amount
 
         def movements(kind):
-            rows = sorted(totals[kind].items(), key=lambda item: (item[0][0], item[0][1], currency_key(item[0][2])))
+            rows = sorted((totals[kind] if kind in totals else conversion).items(),
+                          key=lambda item: (item[0][0], item[0][1], currency_key(item[0][2])))
             return [{'company': c, **bot_account_kind(k), 'currency': cur, 'amount': money(v)} for (c, k, cur), v in rows] or None
 
         requests = list(s.scalars(select(PaymentRequest).where(
@@ -294,7 +305,7 @@ def morning_summary(request: Request, chat_id: int, report_date: date, today: da
         for a in sorted(open_accounts, key=lambda a: (name[a.company_id], currency_key(a.currency), a.name)):
             state = funds_state(s, a, today)
             key = (a.company_id, a.currency)
-            available[key] = available.get(key, 0) + (0 if a.kind=='transit' else state['available'])
+            available[key] = available.get(key, 0) + (0 if a.kind in ('transit','block') else state['available'])
             if state['available'] < 0:
                 label = mask_digits(a.name, 80)
                 if state.get('bank_pending_debits'):
@@ -324,10 +335,13 @@ def morning_summary(request: Request, chat_id: int, report_date: date, today: da
         result = {'chat_id': chat_id, 'report_date': str(report_date), 'today': str(today),
                   'companies': scope_codes, 'scope_id': scope_id, 'balances': balances, 'income': movements('in'), 'expense': movements('out'),
                   'payments_today': payments, 'pending_approvals': pending, 'warnings': warnings}
+        # Сальдо конвертации валют за день (покупка +, продажа −): поле есть только в такие дни.
+        if conversion:
+            result['conversion'] = movements('conversion')
         # Names are editable. The bot verifies a stable code on every financial row before
         # sending it, while displaying the company's current name unchanged.
-        for section in ('balances', 'income', 'expense', 'payments_today', 'pending_approvals', 'warnings'):
-            for row in result[section] or []:
+        for section in ('balances', 'income', 'expense', 'conversion', 'payments_today', 'pending_approvals', 'warnings'):
+            for row in result.get(section) or []:
                 row['company_code'] = scope_codes[0]
     audit(list(companies), 'Бот: утренняя сводка', chat_id, f'Группа {chat_id}; сводка за {report_date:%d.%m.%Y}')
     return result
@@ -390,6 +404,7 @@ def daily_summary_payload(s, chat_id, report_date, companies, codes, scope_id, c
     names = {cid: mask_digits(c.name, 80) for cid, c in companies.items()}
     accounts = {a.id: a for a in s.scalars(select(Account).where(Account.company_id.in_(list(companies))))}
     categories = {c.id: c.name for c in s.scalars(select(Category).where(Category.company_id.in_(list(companies))))}
+    conversion_ids = set(s.scalars(select(Category.id).where(Category.company_id.in_(list(companies)), Category.activity == 'conversion')))
     postings = list(s.scalars(effective_cashflows(s).where(
         Ledger.date == report_date, Ledger.account_id.in_(list(accounts))).order_by(Ledger.id)))
     active_ids = {t.account_id for t in postings} | {t.to_account_id for t in postings if t.to_account_id}
@@ -407,6 +422,7 @@ def daily_summary_payload(s, chat_id, report_date, companies, codes, scope_id, c
         opening_balances.append({**common, 'amount': money(opening)})
 
     totals = {'in': {}, 'out': {}}
+    conversion = {}
     operations = []
     for t in postings:
         a = accounts[t.account_id]
@@ -414,8 +430,12 @@ def daily_summary_payload(s, chat_id, report_date, companies, codes, scope_id, c
         if t.kind == 'transfer' and (target is None or target.company_id != a.company_id or target.currency != a.currency):
             raise HTTPException(409, 'Для перевода не подтверждены счета одной компании и валюты.')
         if t.kind in totals:
-            key = (a.company_id, a.kind, a.currency)
-            totals[t.kind][key] = totals[t.kind].get(key, 0) + t.amount
+            # Карта и блочный счёт входят в совместимую строку bank той же компании и валюты.
+            key = (a.company_id, bot_account_kind(a.kind)['kind'], a.currency)
+            if t.category_id in conversion_ids:
+                conversion[key] = conversion.get(key, 0) + (t.amount if t.kind == 'in' else -t.amount)
+            else:
+                totals[t.kind][key] = totals[t.kind].get(key, 0) + t.amount
         operations.append({'company': names[a.company_id], 'company_code': companies[a.company_id].code,
                            'number': mask_digits(t.reference, 80) or f'CF-OP-{t.id}', 'kind': t.kind,
                            'currency': a.currency, 'amount': money(t.amount),
@@ -425,7 +445,8 @@ def daily_summary_payload(s, chat_id, report_date, companies, codes, scope_id, c
                            'date': str(t.date)})
 
     def movements(kind):
-        rows = sorted(totals[kind].items(), key=lambda item: (names[item[0][0]], item[0][1], currency_key(item[0][2])))
+        rows = sorted((totals[kind] if kind in totals else conversion).items(),
+                      key=lambda item: (names[item[0][0]], item[0][1], currency_key(item[0][2])))
         return [{'company': names[cid], 'company_code': companies[cid].code, **bot_account_kind(k),
                  'currency': cur, 'amount': money(value)} for (cid, k, cur), value in rows]
 
@@ -451,10 +472,14 @@ def daily_summary_payload(s, chat_id, report_date, companies, codes, scope_id, c
               'warnings': statement_report_warnings(s, companies, accounts, report_date)+transit_report_warnings(s,companies,accounts,report_date)}
     if user_id is not None:
         result['user_id'] = user_id
+    # Конвертация валют: сальдо обмена по компании и валюте (покупка +, продажа −). Поле есть только в такие дни,
+    # поэтому ревизия прежних сводок не меняется: начало + приход − расход + конвертация = конец дня.
+    if conversion:
+        result['conversion'] = movements('conversion')
     # Recipient routing and access have their own scope checks. A group upgrade
     # or another authorised recipient must not look like a financial correction.
     financial_fields = ('report_date', 'companies', 'balances', 'opening_balances', 'income', 'expense',
-                        'operations', 'open_requests', 'open_requests_as_of', 'warnings')
+                        'operations', 'open_requests', 'open_requests_as_of', 'warnings') + (('conversion',) if conversion else ())
     revision_payload = {key: result[key] for key in financial_fields}
     result['revision'] = hashlib.sha256(json.dumps(revision_payload, ensure_ascii=False, sort_keys=True,
                                                   separators=(',', ':')).encode('utf-8')).hexdigest()
@@ -750,8 +775,8 @@ def responsible(r, account, company, users, members, acting=None, past=None, fun
     Pending requests: accountant check, finance, then the director only when the route snapshot
     requires one; nobody acts twice in one request and nobody who edited it or its files in this round
     (``past`` = services.round_participants). Payment: only when every required stage is done, never by
-    its author, editors or financial approvers in any round. A bank checker may pay
-    (``past`` = services.all_participants with include_check=False for bank payments)."""
+    its author, editors or financial approvers in any round. A bank or corporate-card checker may pay
+    (``past`` = services.all_participants with include_check=False for bank and card payments)."""
     acting = acting or {}
     if r.status == 'pending':
         stage = approval_stage(r)
@@ -772,7 +797,7 @@ def responsible(r, account, company, users, members, acting=None, past=None, fun
         elif funding is None or funding.state=='received':
             right = pay_right(account)
             stage = 'cash_payment' if account.kind == 'cash' else 'bank_payment'
-            excluded = participants(r, include_check=account.kind!='bank') | (past or set())
+            excluded = participants(r, include_check=account.kind not in ('bank', 'card')) | (past or set())
         else:return None,[]
         fits = lambda roles: any(right in PERMS.get(x, ()) for x in roles)
     else:
@@ -852,7 +877,7 @@ def pending_items(s, user_id=None, company_id=None):
         if company is None:
             continue
         funding=fundings.get(r.id)
-        include_check=not(funding and funding.state=='unfunded') and account.kind!='bank'
+        include_check=not(funding and funding.state=='unfunded') and account.kind not in ('bank','card')
         past = all_participants(s, r, include_check=include_check) if r.status == 'approved' else round_participants(s, r)
         stage, people = responsible(r, account, company, users, members, acting, past,funding)
         if funding and r.status=='approved':
