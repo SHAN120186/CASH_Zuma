@@ -9,8 +9,8 @@ export const CONTROL_STATES = {
 };
 export const CONTROL_PILLS = {none: 'gray', to_check: 'warn', verified: 'good', issue: 'bad'};
 export const PAYMENT_STATES = {unpaid: N_('Не оплачена'), partial: N_('Частично оплачена'), paid: N_('Оплачена'),
-  closed: N_('Оплачена частично, остаток снят')};
-export const PAYMENT_PILLS = {unpaid: 'warn', partial: 'plan', paid: 'good', closed: 'gray'};
+  closed: N_('Оплачена частично, остаток снят'), removed: N_('Снята без оплаты')};
+export const PAYMENT_PILLS = {unpaid: 'warn', partial: 'plan', paid: 'good', closed: 'gray', removed: 'gray'};
 export const CONVERSION_STATES = {
   planned: N_('Запланирована'), blocked: N_('Сумы на блочном счёте'), credited: N_('Валюта зачислена'), cancelled: N_('Отменена'),
 };

@@ -107,6 +107,8 @@ def scope_user(user, assigned, acting=(), member=True):
     user._acting = delegated
     user._acted = None
     user._permissions = frozenset(permissions)
+    # Права роли и замещения до разовых разрешений разделов (section_access): по ним видны остатки казначейства.
+    user._role_permissions = frozenset(permissions)
 
 
 def has_role(user, role):
@@ -145,6 +147,21 @@ def perms_of(user):
     """Права в выбранной компании; до выбора компании — права собственной роли."""
     permissions=getattr(user,'_permissions',PERMS.get(user.role,set()))
     return frozenset(permissions)-ADMIN_WORKFLOW_RIGHTS if user.role=='admin' else frozenset(permissions)
+
+
+def role_perms(user):
+    """Права роли и замещения в компании без разрешений, которые добавляет настройка разделов."""
+    value = getattr(user, '_role_permissions', None)
+    return perms_of(user) if value is None else value
+
+
+def treasury_visible(user):
+    """Реестр контроля карт и отчёт казначейства: бухгалтерия и финансовое руководство по своей роли,
+    при открытых разделах «Заявки» и «Операции»."""
+    modes = getattr(user, '_sections', None)
+    if modes and user.role != 'admin' and any(modes.get(name, 'hidden') == 'hidden' for name in ('requests', 'ledger')):
+        return False
+    return bool({'view', 'pay_bank', 'request_check'} & role_perms(user))
 
 
 def require_permission(user, permission):
@@ -291,7 +308,8 @@ def user_json(user):
     return {'id':user.id,'username':user.username,'name':user.name,'role':role or user.role,
             'holding_role':holding,'company_role':role,'role_label':label,'acting':acting,
             'roles':sorted({x for x in [role,*[a['role'] for a in acting]] if x}),
-            'permissions':sorted(perms_of(user)),'sections':getattr(user,'_sections',None),'active':user.active,'must_change_password':bool(user.must_change_password)}
+            'permissions':sorted(perms_of(user)),'sections':getattr(user,'_sections',None),'treasury':treasury_visible(user),
+            'active':user.active,'must_change_password':bool(user.must_change_password)}
 
 
 def member_json(user, assigned):

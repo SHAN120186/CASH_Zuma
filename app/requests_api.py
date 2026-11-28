@@ -201,9 +201,10 @@ def request_card(id: int, request: Request):
         show_ip = 'audit' in perms_of(u)
         data['people'] = {k: names.get(getattr(r, k), '') for k in ('creator_id', 'last_editor_id', 'checked_by', 'finance_approved_by', 'approved_by')}
         data['documents_list'] = [document_json(d, names) for d in docs]
+        from .treasury import history_detail
         data['history'] = [{'id': a.id, 'at': str(a.created_at), 'user': names.get(a.user_id, 'Система'),
                             'role': ROLES.get(a.role, a.role or ''), 'acting_for': names.get(a.acting_for_id) if a.acting_for_id else None,
-                            'action': a.action, 'detail': a.detail, **({'ip': a.ip} if show_ip else {})} for a in rows]
+                            'action': a.action, 'detail': history_detail(u, a.action, a.detail), **({'ip': a.ip} if show_ip else {})} for a in rows]
         return data
 
 

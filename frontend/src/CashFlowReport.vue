@@ -69,7 +69,7 @@ const planStatus=computed(()=>planCompleteness(props.report.rows,indices.value))
 const label={plan:N_('План'),values:N_('Факт'),delta:N_('Откл.')};
 const unallocatedCategories=new Set([N_('Не распределено — поступления из банка'),N_('Не распределено — списания из банка')]);
 const categoryLabel=row=>unallocatedCategories.has(row.category)?tx(row.category):row.category;
-const groups=computed(()=>(props.report.display_groups?.length?props.report.display_groups:props.report.groups).map(g=>({...g,rows:props.report.rows.filter(r=>g.display_kind?r.kind===g.display_kind:r.activity===g.activity)})));
+const groups=computed(()=>(props.report.display_groups?.length?props.report.display_groups:props.report.groups).map(g=>({...g,rows:props.report.rows.filter(r=>g.display_kind?r.kind===g.display_kind&&r.activity!=='conversion':r.activity===g.activity)})));
 const summary=computed(()=>[
  {key:'opening',category:tx('Остаток на начало периода'),values:props.report.opening,plan:props.report.plan_opening},
  {key:'net',category:tx('Чистое изменение денег'),values:props.report.totals,plan:props.report.plan_totals},

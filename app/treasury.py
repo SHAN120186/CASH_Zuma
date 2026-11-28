@@ -28,8 +28,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select, union_all
 from sqlalchemy.orm.attributes import flag_modified
 
-from .db import Account, Category, Ledger, PaymentRequest, RequestDocument, Setting, User, now, unit
-from .security import act_with_right, has_role, perms_of, session_user
+from .db import Account, Audit, Category, Ledger, PaymentRequest, RequestDocument, Setting, User, now, unit
+from .security import act_with_right, has_role, perms_of, role_perms, session_user
 from .section_access import can_edit_section
 from .services import (account_balance, all_participants, amount, budget_state, check_payer, day_start_balance, effective_cashflows,
                        enforce_reserved_funds, funds_state, get, local_date, log, money, reversal_reference,
@@ -252,15 +252,21 @@ def closing_documents_access(s, user, payment):
     return True
 
 
+def require_block_settled(s, r):
+    """Сумы по конвертации заявки не лежат на блочном счёте (перед возвратом на доработку, отклонением,
+    удалением и закрытием): иначе этапы банка станут недоступны плательщику."""
+    for conversion in s.scalars(select(CurrencyConversion).where(CurrencyConversion.request_id == r.id,
+                                                                 CurrencyConversion.state.in_(('blocked', 'credited')))):
+        if conversion_leftover(conversion) > 0:
+            raise HTTPException(409, 'Сумы по заявке находятся на блочном счёте. Сначала учтите зачисление валюты или верните сумы на расчётный счёт.')
+
+
 def require_settled_conversions(s, r):
     """Проверки казначейства перед удалением или закрытием заявки (вызывается из main.py).
 
     Нельзя убрать заявку, пока сумы лежат на блочном счёте по её конвертации, пока по ней действует
     оплата корпоративной картой (её сначала отменяют в карточке) и если это часть частичной оплаты."""
-    for conversion in s.scalars(select(CurrencyConversion).where(CurrencyConversion.request_id == r.id,
-                                                                 CurrencyConversion.state.in_(('blocked', 'credited')))):
-        if conversion_leftover(conversion) > 0:
-            raise HTTPException(409, 'Сумы по заявке находятся на блочном счёте. Сначала учтите зачисление валюты или верните сумы на расчётный счёт.')
+    require_block_settled(s, r)
     plan = card_for(s, r.id)
     if plan is not None and plan.state == 'paid':
         raise HTTPException(409, 'Оплату корпоративной картой сначала отменяют в карточке заявки, затем заявку можно удалить.')
@@ -409,10 +415,14 @@ def _free_reference(s, account_id, reference):
 
 
 def _require_both_sections(user):
-    """Реестр и отчёт показывают и заявки, и операции: оба раздела должны быть открыты."""
+    """Реестр и отчёт показывают и заявки, и операции: оба раздела должны быть открыты, а остатки карт
+    и валютных счетов видит бухгалтерия и финансовое руководство по своей роли (security.treasury_visible),
+    а не по разовому разрешению раздела «Заявки»."""
     modes = getattr(user, '_sections', None)
     if modes and user.role != 'admin' and any(modes.get(name, 'hidden') == 'hidden' for name in ('requests', 'ledger')):
         raise HTTPException(403, 'Раздел скрыт администратором.')
+    if not ({'view', 'pay_bank', 'request_check'} & role_perms(user)):
+        raise HTTPException(403, 'У вашей роли нет прав на это действие.')
 
 
 def _shortage(account, day, balance, total, main, fee):
@@ -733,10 +743,10 @@ def conversion_leftover(conversion, block_entry=None):
     return blocked - (conversion.sold_uzs or 0) - (conversion.actual_fee or 0) - (conversion.returned_uzs or 0)
 
 
-def conversion_json(s, conversion, accounts, ledgers, user, req, independent=True):
+def conversion_json(s, conversion, accounts, ledgers, user, req, independent=True, payable=None):
     block_entry = ledgers.get(conversion.block_ledger_id)
     leftover = conversion_leftover(conversion, block_entry)
-    approved = req.status == 'approved' and route_complete(req)
+    approved = payable if payable is not None else (req.status == 'approved' and route_complete(req))
     # Банковские этапы подтверждает расчётный бухгалтер, не автор, не редактор и не согласующий заявки.
     executor = can_execute(user) and independent
 
@@ -778,75 +788,137 @@ def conversion_json(s, conversion, accounts, ledgers, user, req, independent=Tru
     }
 
 
-CLOSED_STATES = ('rejected', 'deleted')
+CLOSED_STATES = ('rejected', 'deleted', 'cancelled')
+CLOSING_ACTIONS = ('Удалена заявка', 'Действие по заявке: reject', 'Действие по заявке: cancel', 'Действие по заявке: close')
 
 
 def can_see_accounts(user):
-    """Остатки счетов, резервы и операции видят финансовое руководство и бухгалтерия, а не автор заявки."""
-    return bool({'view', 'pay_bank', 'request_check', 'request_edit'} & perms_of(user))
+    """Остатки счетов, резервы и операции видят финансовое руководство и бухгалтерия по своей роли,
+    а не автор заявки и не сотрудник с разовым разрешением раздела «Заявки» (security.role_perms)."""
+    return bool({'view', 'pay_bank', 'request_check', 'request_edit'} & role_perms(user))
 
 
-def family_totals(parent, splits, children):
-    """Заявлено, оплачено, остаток и статус оплаты по исходной заявке и её оплаченным частям.
+# Записи истории заявки с курсами, суммами в сумах, счетами и номерами банковских документов конвертации.
+CONVERSION_HISTORY = ('Запланирована конвертация', 'Отменена запланированная конвертация', 'Сумы переведены на блочный счёт',
+                      'Зачислена валюта по конвертации', 'Неиспользованные сумы возвращены с блочного счёта')
 
-    Если остаток исходной заявки отклонён или удалён, оплаченные части остаются, а к оплате ничего
-    не ждёт: статус «оплачена частично, остаток снят»."""
+
+def history_detail(user, action, detail):
+    """История заявки для автора без доступа к счетам: этапы конвертации видны, их подробности — нет."""
+    return '' if action in CONVERSION_HISTORY and not can_see_accounts(user) else detail
+
+
+def split_parent_participants(s, req, include_check):
+    """Участники исходной заявки для её части частичной оплаты (вызывается из services.check_payer)."""
+    parent_id = s.scalar(select(PaymentSplit.parent_request_id).where(PaymentSplit.child_request_id == req.id))
+    parent = s.get(PaymentRequest, parent_id) if parent_id is not None else None
+    return all_participants(s, parent, include_check=include_check) if parent is not None else set()
+
+
+def family_state(parent, splits, children, ledgers, conversions, until=None, still_open=False):
+    """Цифры семьи валютной заявки: исходная заявка, её оплаченные части и конвертации.
+
+    Оплачено — по действующим операциям оплаты (сторно отвязывает операцию от заявки), поэтому удалённая
+    оплаченная заявка остаётся оплаченной. Если неоплаченный остаток отклонён или удалён, к оплате ничего
+    не ждёт: «оплачена частично, остаток снят». Купленная под заявку валюта закреплена за ней: оплаты семьи
+    расходуют её в порядке дат (в один день — в порядке операций журнала), а оплаты до зачисления шли
+    из свободной валюты счёта. until — дата, на которую считаются цифры; still_open — остаток снят позже неё."""
+    def within(day):
+        return until is None or (day is not None and day <= until)
+    members = [parent.id] + [x.child_request_id for x in splits]
+    pays = [ledgers[m] for m in members if m in ledgers and within(ledgers[m].date)]
     requested = parent.amount + sum(x.amount for x in splits)
-    paid = sum(x.amount for x in splits
-               if children.get(x.child_request_id) is not None and children[x.child_request_id].status == 'paid')
-    if parent.status == 'paid':
-        paid += parent.amount
-    closed = parent.status in CLOSED_STATES
+    paid = sum(e.amount for e in pays)
+    parent_paid = parent.id in ledgers and within(ledgers[parent.id].date)
+    closed = parent.status in CLOSED_STATES and not parent_paid and not still_open
     outstanding = 0 if closed else max(requested - paid, 0)
-    status = ('closed' if closed and paid > 0 else 'paid' if outstanding <= 0 and paid > 0
+    status = ('closed' if closed and paid > 0 else 'removed' if closed else 'paid' if outstanding <= 0 and paid > 0
               else 'partial' if paid > 0 else 'unpaid')
-    return requested, paid, outstanding, status
+    credits = [c for c in conversions if c.state == 'credited' and c.credited_amount and within(c.credit_date)]
+    events = sorted([(c.credit_date, c.buy_ledger_id or 0, 0, c.credited_amount) for c in credits]
+                    + [(e.date, e.id, 1, e.amount) for e in pays])
+    left = 0
+    for _, _, kind, value in events:
+        left = left + value if kind == 0 else left - min(value, left)
+    kids = [children[x.child_request_id] for x in splits if x.child_request_id in children]
+    approved = ([parent] if parent.status == 'approved' else []) + [k for k in kids if k.status == 'approved']
+    return {
+        'requested': requested, 'paid': paid, 'outstanding': outstanding, 'status': status, 'closed': closed,
+        'converted': sum(c.credited_amount for c in credits), 'dedicated': min(left, outstanding),
+        'unused': max(left - outstanding, 0),
+        'in_progress': sum(c.planned_amount for c in conversions if c.state in ('planned', 'blocked')),
+        'open': parent.status in ('pending', 'approved') or any(k.status in ('pending', 'approved') for k in kids),
+        'approved': bool(approved), 'claim': sum(r.amount for r in approved),
+        'due': min([r.due_date for r in approved] or [parent.due_date]),
+        # Для отчёта: даты всех движений семьи и сумы на блочном счёте на дату until.
+        'events': [ledgers[m].date for m in members if m in ledgers]
+                  + [d for c in conversions for d in (c.block_date, c.credit_date, c.return_date) if d],
+        'blocked_uzs': sum(c.block_amount for c in conversions if c.block_ledger_id and within(c.block_date)),
+        'returned_uzs': sum(c.returned_uzs or 0 for c in conversions if c.return_date and within(c.return_date)),
+    }
 
 
-def fx_coverage(s, account, focus, outstanding, dedicated):
-    """Чем валюта счёта покрывает остаток заявки к оплате.
+def family_states(s, parent_ids, links=None, until=None, still_open=()):
+    """family_state для нескольких исходных заявок за постоянное число запросов."""
+    ids = list(parent_ids)
+    if not ids:
+        return {}
+    wanted = set(ids)
+    if links is None:
+        links = list(s.scalars(select(PaymentSplit).where(PaymentSplit.parent_request_id.in_(ids))))
+    splits = sorted((x for x in links if x.parent_request_id in wanted), key=lambda x: (x.parent_request_id, x.sequence))
+    member_ids = ids + [x.child_request_id for x in splits]
+    rows = {r.id: r for r in s.scalars(select(PaymentRequest).where(PaymentRequest.id.in_(member_ids)))}
+    ledgers = payment_ledgers(s, member_ids)
+    conversions = {}
+    for c in s.scalars(select(CurrencyConversion).where(CurrencyConversion.request_id.in_(ids)).order_by(CurrencyConversion.id)):
+        conversions.setdefault(c.request_id, []).append(c)
+    by_parent = {}
+    for x in splits:
+        by_parent.setdefault(x.parent_request_id, []).append(x)
+    return {pid: family_state(rows[pid], by_parent.get(pid, []), rows, ledgers, conversions.get(pid, []), until, pid in still_open)
+            for pid in ids if pid in rows}
 
-    Сначала каждая заявка получает валюту, купленную под неё (не больше своего остатка к оплате),
-    затем свободная валюта счёта распределяется по сроку оплаты утверждённых заявок; заявка на
-    согласовании — после утверждённых. Если валюту, купленную под заявку, истратили на другую
+
+def fx_coverage(s, account, focus_id, mine):
+    """Чем валюта счёта покрывает остаток семьи заявки focus_id (mine — её family_state).
+
+    Сначала каждая открытая семья заявок получает купленную под неё и ещё не израсходованную валюту
+    (не больше своего остатка к оплате) — в том числе заявка на согласовании или на доработке. Затем
+    свободная валюта счёта по сроку оплаты покрывает утверждённые заявки за вычетом их конвертаций в работе;
+    заявка на согласовании — после утверждённых. Если валюту, купленную под заявку, истратили на другую
     оплату, недостача видна той заявке, под которую её покупали, а не теряется."""
     balance = account_balance(s, account)
-    splits = list(s.scalars(select(PaymentSplit).join(PaymentRequest, PaymentRequest.id == PaymentSplit.parent_request_id)
-                            .where(PaymentRequest.account_id == account.id)))
-    parent_of = {x.child_request_id: x.parent_request_id for x in splits}
-    claims = {}
-    for r in s.scalars(select(PaymentRequest).where(PaymentRequest.account_id == account.id, PaymentRequest.status == 'approved')):
-        family_id = parent_of.get(r.id, r.id)
-        if family_id == focus.id:
-            continue
-        claim = claims.setdefault(family_id, {'id': family_id, 'due': r.due_date, 'amount': 0, 'dedicated': 0})
-        claim['amount'] += r.amount
-        claim['due'] = min(claim['due'], r.due_date)
-    if claims:
-        bought = dict(s.execute(select(CurrencyConversion.request_id, func.sum(CurrencyConversion.credited_amount))
-                                .where(CurrencyConversion.request_id.in_(list(claims)), CurrencyConversion.state == 'credited')
-                                .group_by(CurrencyConversion.request_id)).all())
-        if bought:
-            members = [x for x in splits if x.parent_request_id in bought]
-            rows = {row[0]: (row[1], row[2]) for row in s.execute(select(PaymentRequest.id, PaymentRequest.status, PaymentRequest.amount)
-                    .where(PaymentRequest.id.in_(list(bought) + [x.child_request_id for x in members])))}
-            for family_id, value in bought.items():
-                paid = sum(x.amount for x in members if x.parent_request_id == family_id and rows.get(x.child_request_id, ('', 0))[0] == 'paid')
-                if rows.get(family_id, ('', 0))[0] == 'paid':
-                    paid += rows[family_id][1]
-                claims[family_id]['dedicated'] = min(max(int(value or 0) - paid, 0), claims[family_id]['amount'])
-    mine = {'id': focus.id, 'due': focus.due_date, 'amount': outstanding, 'dedicated': dedicated}
-    everyone = sorted([*claims.values(), mine], key=lambda c: (c['due'], c['id']))
+    links = list(s.scalars(select(PaymentSplit).join(PaymentRequest, PaymentRequest.id == PaymentSplit.parent_request_id)
+                           .where(PaymentRequest.account_id == account.id)))
+    parent_of = {x.child_request_id: x.parent_request_id for x in links}
+    approved_ids = set(s.scalars(select(PaymentRequest.id).where(PaymentRequest.account_id == account.id,
+                                                                 PaymentRequest.status == 'approved')))
+    converting = set(s.scalars(select(CurrencyConversion.request_id).join(PaymentRequest, PaymentRequest.id == CurrencyConversion.request_id)
+                               .where(CurrencyConversion.target_account_id == account.id,
+                                      CurrencyConversion.state.in_(('planned', 'blocked', 'credited')),
+                                      PaymentRequest.status.in_(('draft', 'pending', 'approved', 'returned')))))
+    families = ({parent_of.get(i, i) for i in approved_ids} | converting) - {focus_id}
+    claims = [{'id': fid, **state} for fid, state in family_states(s, families, links).items() if not state['closed']]
+    focus = {'id': focus_id, **mine}
+    everyone = sorted(claims + [focus], key=lambda c: (c['due'], c['id']))
     pool = max(balance, 0)
     for claim in everyone:
         claim['backed'] = min(claim['dedicated'], pool)
         pool -= claim['backed']
-    queue = everyone if focus.status == 'approved' else [c for c in everyone if c is not mine] + [mine]
+    others = [c for c in everyone if c is not focus and c['approved']]
+    queue = sorted(others + [focus], key=lambda c: (c['due'], c['id'])) if mine['approved'] else others + [focus]
     for claim in queue:
-        claim['free'] = max(min(claim['amount'] - claim['backed'], pool), 0)
+        wanted = (claim['outstanding'] if claim is focus else claim['claim']) - claim['backed'] - claim['in_progress']
+        claim['free'] = max(min(wanted, pool), 0)
         pool -= claim['free']
-    return {'backed': mine['backed'], 'free': mine['free'], 'covered': mine['backed'] + mine['free'],
-            'spent_elsewhere': dedicated - mine['backed']}
+    return {'backed': focus['backed'], 'free': focus['free'], 'covered': focus['backed'] + focus['free'],
+            'spent_elsewhere': mine['dedicated'] - focus['backed']}
+
+
+def family_payable(s, parent, children):
+    """В семье есть утверждённая заявка, прошедшая все этапы: под неё можно переводить сумы на блочный счёт."""
+    return any(r.status == 'approved' and route_complete(r) for r in [parent, *children.values()])
 
 
 def fx_json(s, user, req, account):
@@ -865,16 +937,13 @@ def fx_json(s, user, req, account):
     if final is not None:
         parts.append({'request_id': parent.id, 'number': number(parent.id), 'sequence': len(splits) + 1, 'amount': money(final.amount),
                       'status': parent.status, 'date': str(final.date), 'reference': final.reference, 'ledger_id': final.id})
-    requested, paid, outstanding, status = family_totals(parent, splits, children)
     conversions = conversions_for(s, parent.id)
-    converted = sum(c.credited_amount or 0 for c in conversions if c.state == 'credited')
-    in_progress = sum(c.planned_amount for c in conversions if c.state in ('planned', 'blocked'))
-    # Купленная под заявку и не оплаченная валюта закреплена за ней, но не больше остатка к оплате.
-    # Купленное сверх этого — свободный «Остаток» для следующих заявок.
-    dedicated = min(max(converted - paid, 0), outstanding)
-    unused = max(converted - paid - outstanding, 0)
-    open_request = parent.status in ('pending', 'approved')
-    cover = fx_coverage(s, account, parent, outstanding, dedicated)
+    mine = family_state(parent, splits, children, ledgers_by_request, conversions)
+    requested, paid, outstanding, status = mine['requested'], mine['paid'], mine['outstanding'], mine['status']
+    converted, in_progress, dedicated, unused = mine['converted'], mine['in_progress'], mine['dedicated'], mine['unused']
+    # Семья открыта, пока исходная заявка или одна из её частей ждёт согласования или оплаты.
+    open_request = mine['open']
+    cover = fx_coverage(s, account, parent.id, mine)
     need = max(0, outstanding - cover['covered'] - in_progress) if open_request else 0
     privileged = can_see_accounts(user)
     result = {
@@ -897,7 +966,9 @@ def fx_json(s, user, req, account):
     ledger_ids = {x for c in conversions for x in (c.block_ledger_id, c.sell_ledger_id, c.buy_ledger_id, c.fee_ledger_id, c.return_ledger_id) if x}
     ledgers = {e.id: e for e in s.scalars(select(Ledger).where(Ledger.id.in_(ledger_ids)))} if ledger_ids else {}
     block_waiting = sum(max(conversion_leftover(c, ledgers.get(c.block_ledger_id)), 0) for c in conversions)
-    independent = user.id not in all_participants(s, parent, include_check=False)
+    from .requests_api import can_view_request
+    # Этапы банка подтверждает бухгалтер, не участвовавший в заявке и видящий исходную заявку.
+    independent = user.id not in all_participants(s, parent, include_check=False) and can_view_request(s, user, parent)
     pay_allowed = (parent.status == 'approved' and route_complete(parent) and can_execute(user)
                    and 'pay' in _actions(s, user, parent))
     whole = fx_account_state(s, account)
@@ -910,7 +981,8 @@ def fx_json(s, user, req, account):
         from .category_catalog import catalog
         fee_categories = [{'id': c.id, 'name': c.name} for c, _ in catalog(s) if c.type == 'outcome' and c.activity not in SYSTEM_ACTIVITIES]
     result.update({
-        'conversions': [conversion_json(s, c, accounts, ledgers, user, parent, independent) for c in conversions],
+        'conversions': [conversion_json(s, c, accounts, ledgers, user, parent, independent, family_payable(s, parent, children))
+                        for c in conversions],
         'spare_on_account': money(cover['free']), 'need_to_convert': money(need), 'earmarked_spent': money(cover['spent_elsewhere']),
         'block_waiting_uzs': money(block_waiting),
         'account': {'id': account.id, 'name': account.name, 'currency': account.currency, 'balance': money(whole['balance']),
@@ -1043,7 +1115,9 @@ def plan_conversion(id: int, data: ConversionPlanIn, request: Request):
             raise HTTPException(422, 'Конвертация доступна для валютной банковской заявки.')
         if s.scalar(select(PaymentSplit.id).where(PaymentSplit.child_request_id == req.id)) is not None:
             raise HTTPException(409, 'Конвертацию планируют в исходной валютной заявке.')
-        if req.status not in ('pending', 'approved'):
+        _, _, _, members = family(s, req)
+        # Семья открыта, пока исходная заявка или её часть (например, после сторно её оплаты) ждёт согласования или оплаты.
+        if req.status not in ('pending', 'approved') and not any(c.status in ('pending', 'approved') for c in members.values()):
             raise HTTPException(409, 'Конвертацию планируют для заявки на согласовании или утверждённой заявки.')
         if req.version != data.request_version:
             raise HTTPException(409, 'Заявка изменилась. Обновите карточку.')
@@ -1104,7 +1178,8 @@ def conversion_step(conversion_id: int, action: str, data: ConversionStepIn, req
         if action == 'block':
             if conversion.state != 'planned':
                 raise HTTPException(409, 'Этот этап уже проведён или пока недоступен. Обновите заявку, не повторяйте денежный факт.')
-            if req.status != 'approved' or not route_complete(req):
+            _, _, _, members = family(s, req)
+            if not family_payable(s, req, members):
                 raise HTTPException(409, 'Сначала заявка должна пройти все этапы согласования.')
             if source.archived:
                 raise HTTPException(409, 'Сумовой счёт в архиве. Сначала восстановите его.')
@@ -1327,44 +1402,39 @@ def treasury_report(request: Request, date_from: Optional[date] = None, date_to:
                              'balanced': opening + top_ups - moved_out - spent - fees == closing})
         fx_accounts = [a for a in accounts if is_fx(a)]
         fx_ids = {a.id for a in fx_accounts}
-        children = set(s.scalars(select(PaymentSplit.child_request_id)))
-        # Исходная заявка с оплаченными частями остаётся в отчёте, даже если её остаток снят или на доработке.
-        with_parts = set(s.scalars(select(PaymentSplit.parent_request_id)))
-        requests = [r for r in s.scalars(select(PaymentRequest).where(PaymentRequest.account_id.in_(fx_ids),
-                    PaymentRequest.status.in_(('pending', 'approved', 'paid')) | PaymentRequest.id.in_(with_parts))
-                    .order_by(PaymentRequest.id)) if r.id not in children] if fx_ids else []
+        links = list(s.scalars(select(PaymentSplit)))
+        children = {x.child_request_id for x in links}
+        # Заявки, существовавшие на конец периода (черновик ещё не заявлен); части оплаты считаются в исходной.
+        candidates = [r for r in s.scalars(select(PaymentRequest).where(PaymentRequest.account_id.in_(fx_ids),
+                      PaymentRequest.status != 'draft').order_by(PaymentRequest.id))
+                      if r.id not in children and local_date(r.created_at) <= end] if fx_ids else []
+        closed_ids = [r.id for r in candidates if r.status in CLOSED_STATES]
+        closed_on = {}
+        if closed_ids:
+            for entity_id, moment in s.execute(select(Audit.entity_id, func.max(Audit.created_at)).where(
+                    Audit.entity == 'request', Audit.entity_id.in_([str(i) for i in closed_ids]),
+                    Audit.action.in_(CLOSING_ACTIONS)).group_by(Audit.entity_id)):
+                closed_on[int(entity_id)] = local_date(moment)
+        # Остаток, снятый после конца периода, на конец периода ещё ждал оплаты.
+        later = {i for i in closed_ids if closed_on.get(i) is not None and closed_on[i] > end}
+        states = family_states(s, [r.id for r in candidates], links, until=end, still_open=later)
         account_by_id = {a.id: a for a in accounts}
         rows = []
         totals = {}
-        for req in requests:
-            parent, _, splits, kids = family(s, req)
-            conversions = conversions_for(s, req.id)
-            ledgers = payment_ledgers(s, [req.id] + [x.child_request_id for x in splits])
-            events = [e.date for e in ledgers.values()] + [d for c in conversions for d in (c.block_date, c.credit_date) if d]
-            closed = req.status in CLOSED_STATES
-            if (req.status == 'paid' or closed) and not any(start <= d <= end for d in events):
+        for req in candidates:
+            state = states.get(req.id)
+            if state is None:
                 continue
-            requested = req.amount + sum(x.amount for x in splits)
-            paid = sum(x.amount for x in splits if kids.get(x.child_request_id) is not None and kids[x.child_request_id].status == 'paid'
-                       and ledgers.get(x.child_request_id) is not None and ledgers[x.child_request_id].date <= end)
-            if req.status == 'paid' and ledgers.get(req.id) is not None and ledgers[req.id].date <= end:
-                paid += req.amount
-            blocked = sum(c.block_amount for c in conversions if c.block_date and c.block_date <= end and c.state in ('blocked', 'credited'))
-            blocked += sum(c.block_amount for c in conversions if c.block_date and c.block_date <= end and c.state == 'cancelled' and c.block_ledger_id)
-            returned = sum(c.returned_uzs or 0 for c in conversions if c.return_date and c.return_date <= end)
-            converted = sum(c.credited_amount or 0 for c in conversions if c.credit_date and c.credit_date <= end)
+            # В отчёте — заявки с движением в периоде и заявки, ещё ждавшие оплаты на конец периода.
+            if not any(start <= d <= end for d in state['events']) and (state['closed'] or state['outstanding'] <= 0):
+                continue
             currency = account_by_id[req.account_id].currency
-            outstanding = 0 if closed else max(requested - paid, 0)
-            free = max(converted - paid - outstanding, 0)
-            status = ('closed' if closed else 'paid' if paid >= requested and paid > 0 else 'partial' if paid > 0 else 'unpaid')
-            row = {'request_id': req.id, 'number': number(req.id), 'counterparty': req.counterparty, 'currency': currency,
-                   'status': status, 'request_status': req.status, 'requested': money(requested), 'blocked_uzs': money(blocked),
-                   'returned_uzs': money(returned), 'converted': money(converted), 'paid': money(paid),
-                   'outstanding': money(outstanding), 'free': money(free)}
-            rows.append(row)
-            total = totals.setdefault(currency, {'requested': 0, 'blocked_uzs': 0, 'returned_uzs': 0, 'converted': 0, 'paid': 0, 'outstanding': 0, 'free': 0})
-            for key, value in (('requested', requested), ('blocked_uzs', blocked), ('returned_uzs', returned), ('converted', converted),
-                               ('paid', paid), ('outstanding', outstanding), ('free', free)):
+            figures = {'requested': state['requested'], 'blocked_uzs': state['blocked_uzs'], 'returned_uzs': state['returned_uzs'],
+                       'converted': state['converted'], 'paid': state['paid'], 'outstanding': state['outstanding'], 'free': state['unused']}
+            rows.append({'request_id': req.id, 'number': number(req.id), 'counterparty': req.counterparty, 'currency': currency,
+                         'status': state['status'], 'request_status': req.status, **{k: money(v) for k, v in figures.items()}})
+            total = totals.setdefault(currency, {k: 0 for k in figures})
+            for key, value in figures.items():
                 total[key] += value
         # Остатки — на конец периода. Резервы утверждённых заявок известны только на сегодня,
         # поэтому для прошлого периода показывается один остаток.

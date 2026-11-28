@@ -657,6 +657,10 @@ def decide(id:int,data:DecisionIn,request:Request):
             from .treasury import require_settled_conversions
             require_settled_conversions(s,r)
         elif data.action in ('return','return_finance','reschedule','submit'):require_unfunded(s,r)
+        if data.action in ('return','reject'):
+            # Заявка на доработке или отклонённая не видна плательщику: сумы на блочном счёте остались бы без этапов банка.
+            from .treasury import require_block_settled
+            require_block_settled(s,r)
         if data.action=='submit':
             if r.status not in ('draft','returned') or (r.creator_id!=u.id and 'request_edit' not in perms):raise HTTPException(403,'Отправить можно свой черновик или возвращённую заявку.')
             act_with_right(u,'request' if r.creator_id==u.id else 'request_edit')
@@ -1177,8 +1181,10 @@ def group_report(request:Request,company_id:int,currency:Literal['UZS','USD','EU
         # cover a cash issue before its physical receipt. Use this report's
         # historical cut-off, not today's balance, and never release funds
         # merely because a damaged technical account has a negative balance.
-        in_transit=sum(max(state['actual'],0) for a,state in zip(opened,states) if a.kind in ('transit','block'))
-        available=closing-reserved-funding_fee_reserved-bank_hold-in_transit
+        in_transit=sum(max(state['actual'],0) for a,state in zip(opened,states) if a.kind=='transit')
+        # Сумы на блочном счёте ждут конвертации или возврата: это не «деньги в пути» кассы.
+        on_block=sum(max(state['actual'],0) for a,state in zip(opened,states) if a.kind=='block')
+        available=closing-reserved-funding_fee_reserved-bank_hold-in_transit-on_block
         if not plan['complete']:
             if plan['defined_rows']:
                 plan_line=(f'План расходов: частично задано {money(expense_plan)} {currency}; '
@@ -1196,6 +1202,7 @@ def group_report(request:Request,company_id:int,currency:Literal['UZS','USD','EU
         last_line='нет' if last_income is None else last_income.strftime('%d.%m.%Y')
         day_label=day.strftime('%d.%m.%Y')
         transit_note=f'; деньги в пути {money(in_transit)} (недоступны к выдаче)' if in_transit else ''
+        if on_block:transit_note+=f'; на блочном счёте под конвертацию {money(on_block)} (недоступно к оплате)'
         funding_fee_note=f'; резерв комиссии {money(funding_fee_reserved)}' if funding_fee_reserved else ''
         conversion_note=f'; конвертация {money(conversion_day)}' if conversion_day else ''
         text='\n'.join([f'{company.name} · {month} · сценарий {scenario}',plan_line,f'Последнее банковское поступление: {last_line}',
@@ -1206,7 +1213,7 @@ def group_report(request:Request,company_id:int,currency:Literal['UZS','USD','EU
             'expense_plan_total':money(plan['total']) if plan['total'] is not None else None,
             'expense_plan_remaining':money(remaining) if remaining is not None else None,'expense_plan_coverage_percent':coverage,
             'opening':money(opening),'income_day':money(income_day),'expense_day':money(expense_day),'conversion_day':money(conversion_day),'closing':money(closing),'reserved':money(reserved),
-            'bank_pending_debits':money(bank_hold),'in_transit_balance':money(in_transit),
+            'bank_pending_debits':money(bank_hold),'in_transit_balance':money(in_transit),'block_balance':money(on_block),
             'funding_fee_reserved':money(funding_fee_reserved),'available':money(available)}
 
 @app.get('/api/export/ledger.csv')

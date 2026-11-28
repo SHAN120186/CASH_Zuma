@@ -416,7 +416,12 @@ def check_payer(s,u,req):
         raise HTTPException(403,'Оплату кассовой заявки проводит кассир.' if account.kind=='cash' else 'Оплату банковской заявки проводит расчётный бухгалтер.')
     # Проверка бухгалтером совместима с оплатой: авторство, правки и
     # финансовые согласования этого же сотрудника в прежних кругах остаются запретом.
-    blocked=all_participants(s,req,include_check=account.kind!='bank' and not has_role(u,'accountant'))
+    include_check=account.kind!='bank' and not has_role(u,'accountant')
+    blocked=all_participants(s,req,include_check=include_check)
+    if account.kind=='bank' and account.currency!='UZS':
+        # Часть частичной оплаты валютной заявки наследует участников исходной заявки во всех кругах.
+        from .treasury import split_parent_participants
+        blocked|=split_parent_participants(s,req,include_check)
     if u.id in blocked:
         raise HTTPException(403,'Автор, редакторы и согласующие заявки (в том числе в прежних кругах согласования) не проводят её оплату.')
     act_with_right(u,right)
@@ -744,7 +749,11 @@ def post_ledger(s,u,data,*,bank_statement_fact=False,bank_statement_import=False
         if target.company_id!=a.company_id:raise HTTPException(422,'Переводы между компаниями оформляются отдельными поступлением и выплатой.')
         if target.id==a.id or target.currency!=a.currency:raise HTTPException(422,'Для перевода нужны разные счета одной валюты. Конвертация в этой версии не поддерживается.')
         if data.date<target.opening_date:raise HTTPException(422,'Дата перевода раньше начального остатка счёта-получателя.')
-    else:get(s,Category,data.category_id)
+    else:
+        category=get(s,Category,data.category_id)
+        # Служебные статьи конвертации ставят только этапы конвертации валютной заявки (импорт, выписка и ручной ввод — нет).
+        if category.activity=='conversion':
+            raise HTTPException(422,'Служебная статья конвертации валют ставится только этапами конвертации в валютной заявке.')
     rec=None
     if req:
         check_request_version(req,data.request_version)

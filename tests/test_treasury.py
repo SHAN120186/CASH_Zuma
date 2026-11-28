@@ -1,6 +1,6 @@
 """Синтетическое казначейство: корпоративная карта, конвертация через блочный счёт и частичная оплата."""
 import unittest
-from datetime import timedelta
+from datetime import date, timedelta
 
 from sqlalchemy import func, select
 
@@ -499,6 +499,179 @@ class TreasuryTests(base.SiteTests):
         response = self.post('/api/categories', {'name': 'Поступления в валюте', 'type': 'income', 'activity': 'operating'})
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()['id']
+
+    # ---------------------------------------------------------------- second review
+    def credited(self, rid, amount, rate='12800', reference=None):
+        conversion = self.plan(rid, amount=amount, rate=rate, fee='0')
+        blocked = self.step(conversion, 'block', reference=reference or f'PP-{rid}-{amount}')
+        self.assertEqual(blocked.status_code, 200, blocked.text)
+        conversion = next(c for c in blocked.json()['fx']['conversions'] if c['id'] == conversion['id'])
+        credit = self.step(conversion, 'credit', amount=amount, rate=rate, fee='0', reference=f'KV-{rid}-{amount}')
+        self.assertEqual(credit.status_code, 200, credit.text)
+        return credit.json()['fx']
+
+    def figures(self, rid, *keys):
+        fx = self.treasury(rid)['fx']
+        return tuple(fx[k] for k in keys)
+
+    def usd_income(self, value, day=None):
+        income = self.post('/api/ledger', {'account_id': self.usd, 'category_id': self.cat_income(), 'kind': 'in', 'amount': value,
+                                           'date': day or self.date, 'reference': f'USD-IN-{value}', 'note': 'Поступление валюты от покупателя'})
+        self.assertEqual(income.status_code, 200, income.text)
+
+    def supplier_pay(self, rid, value, reference, day=None):
+        response = self.post(f'/api/treasury/requests/{rid}/supplier-pay', {'request_version': self.version_of(rid), 'amount': value,
+                             'date': day or self.date, 'reference': reference}, *self.payer_client())
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()['fx']
+
+    def report_row(self, rid, **params):
+        response = self.client.get('/api/treasury/report', headers=self.h, params=params)
+        self.assertEqual(response.status_code, 200, response.text)
+        return next((r for r in response.json()['fx']['requests'] if r['request_id'] == rid), None)
+
+    def test_currency_of_request_back_on_approval_stays_earmarked(self):
+        self.fx_setup()
+        first = self.fx_request('1000')
+        self.credited(first, '1000')
+        second = self.fx_request('1000')
+        self.assertEqual(self.figures(second, 'need_to_convert'), ('1000.00',))
+        later = (date.fromisoformat(self.dues['urgent']) + timedelta(days=7)).isoformat()
+        moved = self.post(f'/api/requests/{first}/decision', {'action': 'reschedule', 'date': later,
+                          'note': 'Поставщик перенёс отгрузку на неделю'}, *self.stage_user('finance'))
+        self.assertEqual(moved.status_code, 200, moved.text)
+        self.assertEqual(self.row(first)['status'], 'pending')
+        # The currency bought for the first request is still its own, not free for the second one.
+        self.assertEqual(self.figures(first, 'earmarked', 'need_to_convert'), ('1000.00', '0.00'))
+        self.assertEqual(self.figures(second, 'need_to_convert', 'spare_on_account'), ('1000.00', '0.00'))
+
+    def test_payment_before_the_credit_used_spare_currency(self):
+        self.fx_setup()
+        self.usd_income('600')
+        late = (today() + timedelta(days=30)).isoformat()
+        body = self.request_body('1000', purpose='Оплата инвойса INV-1 нерезиденту', account=self.usd, counterparty='Supplier GmbH', date=late)
+        first = self.post('/api/requests', body).json()['id']
+        self.approved(first, ('internal', 'contract'))
+        self.supplier_pay(first, '600', 'SWIFT-A1')
+        self.credited(first, '400')
+        second = self.fx_request('400')
+        # 400 USD were bought for the remainder of the first request after 600 were paid from spare currency.
+        self.assertEqual(self.figures(first, 'earmarked', 'need_to_convert'), ('400.00', '0.00'))
+        self.assertEqual(self.figures(second, 'need_to_convert'), ('400.00',))
+
+    def test_conversion_in_progress_of_another_request_is_counted(self):
+        self.fx_setup()
+        self.usd_income('1000')
+        first = self.fx_request('1000')
+        self.plan(first, amount='1000', rate='12800', fee='0')
+        second = self.fx_request('1000')
+        # 1 000 on the account plus 1 000 in progress cover both requests.
+        self.assertEqual(self.figures(first, 'need_to_convert'), ('0.00',))
+        self.assertEqual(self.figures(second, 'need_to_convert', 'spare_on_account'), ('0.00', '1000.00'))
+
+    def test_report_keeps_requests_returned_or_removed_after_conversion(self):
+        self.fx_setup()
+        first = self.fx_request('1000')
+        self.credited(first, '1000')
+        second = self.fx_request('500')
+        self.credited(second, '500')
+        returned = self.post(f'/api/requests/{first}/decision', {'action': 'return', 'note': 'Уточните назначение платежа'},
+                             *self.stage_user('finance'))
+        self.assertEqual(returned.status_code, 200, returned.text)
+        deleted = self.post(f'/api/requests/{second}/delete', {'version': self.version_of(second), 'reason': 'Дубликат заявки, удаляем'},
+                            *self.stage_user('finance'))
+        self.assertEqual(deleted.status_code, 200, deleted.text)
+        row = self.report_row(first)
+        self.assertEqual((row['status'], row['converted'], row['outstanding'], row['free']), ('unpaid', '1000.00', '1000.00', '0.00'))
+        row = self.report_row(second)
+        # The removed request's currency is free; its documents and conversion stay in the report.
+        self.assertEqual((row['status'], row['converted'], row['outstanding'], row['free']), ('removed', '500.00', '0.00', '500.00'))
+
+    def test_return_for_rework_waits_for_uzs_on_the_block_account(self):
+        self.fx_setup()
+        rid = self.fx_request('1000')
+        conversion = self.plan(rid, amount='1000', rate='12800', fee='0')
+        self.assertEqual(self.step(conversion, 'block', reference='PP-A').status_code, 200)
+        for action in ('return',):
+            refused = self.post(f'/api/requests/{rid}/decision', {'action': action, 'note': 'Уточните назначение платежа'},
+                                *self.stage_user('finance'))
+            self.assertEqual(refused.status_code, 409, refused.text)
+            self.assertIn('блочном счёте', refused.json()['detail'])
+
+    def test_past_period_report_uses_the_state_at_its_end(self):
+        from app import clock
+        for stage in ('check', 'finance', 'director'):
+            self.stage_user(stage)
+        self.payer_client()
+        clock.FROZEN = date(2026, 9, 7)
+        try:
+            self.fx_setup()
+            self.usd_income('1000', '2026-09-07')
+            body = self.request_body('1000', purpose='Оплата инвойса INV-5 нерезиденту', account=self.usd, counterparty='Supplier GmbH',
+                                     date='2026-09-07')
+            first = self.post('/api/requests', body).json()['id']
+            self.approved(first, ('internal', 'contract'))
+            clock.FROZEN = date(2026, 9, 16)
+            self.supplier_pay(first, '1000', 'SWIFT-LATE', '2026-09-16')
+            later = self.fx_request('500')
+            params = {'date_from': '2026-09-01', 'date_to': '2026-09-10'}
+            row = self.report_row(first, **params)
+            # On 10 September the first request was approved and unpaid; the later request did not exist yet.
+            self.assertEqual((row['status'], row['paid'], row['outstanding']), ('unpaid', '0.00', '1000.00'))
+            self.assertIsNone(self.report_row(later, **params))
+        finally:
+            clock.FROZEN = None
+
+    def test_removed_paid_parent_keeps_its_payment_and_return_is_a_report_event(self):
+        self.fx_setup()
+        rid = self.fx_request('1000')
+        self.credited(rid, '1000')
+        child = self.supplier_pay(rid, '600', 'SWIFT-P1')['parts'][0]['request_id']
+        self.supplier_pay(rid, '400', 'SWIFT-P2')
+        deleted = self.post(f'/api/requests/{rid}/delete', {'version': self.version_of(rid), 'reason': 'Скрываем дубликат в реестре'},
+                            *self.stage_user('finance'))
+        self.assertEqual(deleted.status_code, 200, deleted.text)
+        fx = self.treasury(child)['fx']
+        self.assertEqual((fx['payment_status'], fx['paid'], fx['outstanding'], fx['unused_converted']), ('paid', '1000.00', '0.00', '0.00'))
+        row = self.report_row(rid)
+        self.assertEqual((row['status'], row['paid'], row['free']), ('paid', '1000.00', '0.00'))
+
+    def test_requester_history_hides_conversion_details_and_role_rights_rule_the_treasury(self):
+        self.fx_setup()
+        employee = self.make_user('employee', 'requester')
+        body = self.request_body('1200', purpose='Оплата подписки нерезиденту', account=self.usd, counterparty='Supplier GmbH')
+        rid = self.post('/api/requests', body, *employee).json()['id']
+        for kind in ('internal', 'contract'):
+            self.assertEqual(self.upload(rid, kind, client=employee[0], headers=employee[1]).status_code, 200)
+        self.assertEqual(self.post(f'/api/requests/{rid}/decision', {'action': 'submit'}, *employee).status_code, 200)
+        self.assertEqual(self.approve(rid).status_code, 200)
+        self.credited(rid, '1200', reference='PP-SECRET-1')
+        history = employee[0].get(f'/api/requests/{rid}', headers=employee[1]).json()['history']
+        steps = [h for h in history if h['action'] in ('Запланирована конвертация', 'Сумы переведены на блочный счёт', 'Зачислена валюта по конвертации')]
+        self.assertEqual(len(steps), 3)
+        self.assertTrue(all(h['detail'] == '' for h in steps))
+        self.assertNotIn('PP-SECRET-1', str(history))
+        self.assertIn('PP-SECRET-1', str(self.client.get(f'/api/requests/{rid}', headers=self.h).json()['history']))
+        # A personal section grant does not open card and currency balances to a cashier.
+        cashier = self.make_user('cashier', 'cash-desk')
+        uid = cashier[0].get('/api/me', headers=cashier[1]).json()['user']['id']
+        saved = self.client.put(f'/api/admin/users/{uid}/sections', headers=self.h, json={'company_id': self.company, 'version': 0,
+                                'sections': {'requests': 'view'}, 'reason': 'Explicit owner approved module policy'})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        cashier = self.relogin('cash-desk')
+        self.assertEqual(cashier[0].get('/api/treasury/report', headers=cashier[1]).status_code, 403)
+        self.assertEqual(cashier[0].get('/api/treasury/card-control', headers=cashier[1]).status_code, 403)
+        self.assertFalse(cashier[0].get('/api/me', headers=cashier[1]).json()['user']['treasury'])
+        visible = cashier[0].get(f'/api/treasury/requests/{rid}', headers=cashier[1])
+        if visible.status_code == 200:
+            self.assertTrue(visible.json()['fx']['restricted'])
+        self.assertTrue(self.payer_client()[0].get('/api/me', headers=self.payer_client()[1]).json()['user']['treasury'])
+        # Conversion categories are set only by conversion steps, also in imports and statements.
+        with unit() as s:
+            category_id = s.scalar(select(Category.id).where(Category.activity == 'conversion', Category.type == 'income'))
+        manual = self.post('/api/ledger', {'account_id': self.usd, 'category_id': category_id, 'kind': 'in', 'amount': '10',
+                                           'date': self.date, 'reference': 'IMPORT-1', 'note': 'Импорт операции с поступлением'})
+        self.assertEqual(manual.status_code, 422, manual.text)
 
     def test_bot_maps_new_account_kinds_to_supported_values(self):
         from app.bot_api import bot_account_kind

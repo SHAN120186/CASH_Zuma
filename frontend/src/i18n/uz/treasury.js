@@ -270,6 +270,7 @@ export default {
   'Из купленной под заявку валюты {value} {currency} уже израсходовано на другие оплаты со счёта.': 'Ariza uchun sotib olingan valyutadan {value} {currency} hisobdan boshqa toʻlovlarga sarflangan.',
   'Пусто — {percent}% от покупки': 'Boʻsh — xariddan {percent}%',
   'Оплачена частично, остаток снят': 'Qisman toʻlangan, qoldigʻi olib tashlangan',
+  'Снята без оплаты': 'Toʻlovsiz olib tashlangan',
   'Оплату провели вы — сверяет другой сотрудник': 'Toʻlovni siz qayd etgansiz — boshqa xodim solishtiradi',
   'Остаток на {date}': '{date} holatiga qoldiq',
   'Сумы, ожидающие конвертации или возврата · на {date}': 'Konvertatsiya yoki qaytarishni kutayotgan soʻmlar · {date} holatiga',

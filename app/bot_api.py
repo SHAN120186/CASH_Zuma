@@ -266,15 +266,21 @@ def morning_summary(request: Request, chat_id: int, report_date: date, today: da
         # Конвертация валют, как и перевод, — обмен между своими счетами, а не приход и расход.
         conversion_ids = set(s.scalars(select(Category.id).where(Category.company_id.in_(list(companies)),
                                                                  Category.activity == 'conversion')))
+        conversion = {}
         for t in s.scalars(effective_cashflows(s).where(Ledger.date == report_date)):
             a = all_accounts.get(t.account_id)
-            if a is None or t.kind not in totals or t.category_id in conversion_ids:
-                continue  # other companies; transfers and conversions move money inside the company
-            key = (name[a.company_id], a.kind, a.currency)
+            if a is None or t.kind not in totals:
+                continue  # other companies; transfers move money inside the company
+            # Карта и блочный счёт входят в совместимую строку bank той же компании и валюты.
+            key = (name[a.company_id], bot_account_kind(a.kind)['kind'], a.currency)
+            if t.category_id in conversion_ids:
+                conversion[key] = conversion.get(key, 0) + (t.amount if t.kind == 'in' else -t.amount)
+                continue
             totals[t.kind][key] = totals[t.kind].get(key, 0) + t.amount
 
         def movements(kind):
-            rows = sorted(totals[kind].items(), key=lambda item: (item[0][0], item[0][1], currency_key(item[0][2])))
+            rows = sorted((totals[kind] if kind in totals else conversion).items(),
+                          key=lambda item: (item[0][0], item[0][1], currency_key(item[0][2])))
             return [{'company': c, **bot_account_kind(k), 'currency': cur, 'amount': money(v)} for (c, k, cur), v in rows] or None
 
         requests = list(s.scalars(select(PaymentRequest).where(
@@ -329,10 +335,13 @@ def morning_summary(request: Request, chat_id: int, report_date: date, today: da
         result = {'chat_id': chat_id, 'report_date': str(report_date), 'today': str(today),
                   'companies': scope_codes, 'scope_id': scope_id, 'balances': balances, 'income': movements('in'), 'expense': movements('out'),
                   'payments_today': payments, 'pending_approvals': pending, 'warnings': warnings}
+        # Сальдо конвертации валют за день (покупка +, продажа −): поле есть только в такие дни.
+        if conversion:
+            result['conversion'] = movements('conversion')
         # Names are editable. The bot verifies a stable code on every financial row before
         # sending it, while displaying the company's current name unchanged.
-        for section in ('balances', 'income', 'expense', 'payments_today', 'pending_approvals', 'warnings'):
-            for row in result[section] or []:
+        for section in ('balances', 'income', 'expense', 'conversion', 'payments_today', 'pending_approvals', 'warnings'):
+            for row in result.get(section) or []:
                 row['company_code'] = scope_codes[0]
     audit(list(companies), 'Бот: утренняя сводка', chat_id, f'Группа {chat_id}; сводка за {report_date:%d.%m.%Y}')
     return result
@@ -413,15 +422,20 @@ def daily_summary_payload(s, chat_id, report_date, companies, codes, scope_id, c
         opening_balances.append({**common, 'amount': money(opening)})
 
     totals = {'in': {}, 'out': {}}
+    conversion = {}
     operations = []
     for t in postings:
         a = accounts[t.account_id]
         target = accounts.get(t.to_account_id)
         if t.kind == 'transfer' and (target is None or target.company_id != a.company_id or target.currency != a.currency):
             raise HTTPException(409, 'Для перевода не подтверждены счета одной компании и валюты.')
-        if t.kind in totals and t.category_id not in conversion_ids:
-            key = (a.company_id, a.kind, a.currency)
-            totals[t.kind][key] = totals[t.kind].get(key, 0) + t.amount
+        if t.kind in totals:
+            # Карта и блочный счёт входят в совместимую строку bank той же компании и валюты.
+            key = (a.company_id, bot_account_kind(a.kind)['kind'], a.currency)
+            if t.category_id in conversion_ids:
+                conversion[key] = conversion.get(key, 0) + (t.amount if t.kind == 'in' else -t.amount)
+            else:
+                totals[t.kind][key] = totals[t.kind].get(key, 0) + t.amount
         operations.append({'company': names[a.company_id], 'company_code': companies[a.company_id].code,
                            'number': mask_digits(t.reference, 80) or f'CF-OP-{t.id}', 'kind': t.kind,
                            'currency': a.currency, 'amount': money(t.amount),
@@ -431,7 +445,8 @@ def daily_summary_payload(s, chat_id, report_date, companies, codes, scope_id, c
                            'date': str(t.date)})
 
     def movements(kind):
-        rows = sorted(totals[kind].items(), key=lambda item: (names[item[0][0]], item[0][1], currency_key(item[0][2])))
+        rows = sorted((totals[kind] if kind in totals else conversion).items(),
+                      key=lambda item: (names[item[0][0]], item[0][1], currency_key(item[0][2])))
         return [{'company': names[cid], 'company_code': companies[cid].code, **bot_account_kind(k),
                  'currency': cur, 'amount': money(value)} for (cid, k, cur), value in rows]
 
@@ -457,10 +472,14 @@ def daily_summary_payload(s, chat_id, report_date, companies, codes, scope_id, c
               'warnings': statement_report_warnings(s, companies, accounts, report_date)+transit_report_warnings(s,companies,accounts,report_date)}
     if user_id is not None:
         result['user_id'] = user_id
+    # Конвертация валют: сальдо обмена по компании и валюте (покупка +, продажа −). Поле есть только в такие дни,
+    # поэтому ревизия прежних сводок не меняется: начало + приход − расход + конвертация = конец дня.
+    if conversion:
+        result['conversion'] = movements('conversion')
     # Recipient routing and access have their own scope checks. A group upgrade
     # or another authorised recipient must not look like a financial correction.
     financial_fields = ('report_date', 'companies', 'balances', 'opening_balances', 'income', 'expense',
-                        'operations', 'open_requests', 'open_requests_as_of', 'warnings')
+                        'operations', 'open_requests', 'open_requests_as_of', 'warnings') + (('conversion',) if conversion else ())
     revision_payload = {key: result[key] for key in financial_fields}
     result['revision'] = hashlib.sha256(json.dumps(revision_payload, ensure_ascii=False, sort_keys=True,
                                                   separators=(',', ':')).encode('utf-8')).hexdigest()

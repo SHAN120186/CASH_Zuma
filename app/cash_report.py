@@ -81,11 +81,15 @@ def report(s, year, currency, company_id, scenario='A', as_of=None):
     setting=s.get(Setting,f'company:{company_id}:category_catalog')
     ordered=bool(setting and json.loads(setting.value).get('order'))
     # Display order must not change the underlying IAS 7 classification.
+    # Конвертация валют и в едином списке — отдельный раздел, а не поступление или выплата.
     display_groups=[{'activity':kind,'display_kind':kind,'name':name,
-        'values':[sum(r['values'][m] for r in rows if r['kind']==kind) for m in range(12)],
+        'values':[sum(r['values'][m] for r in rows if r['kind']==kind and r['activity']!='conversion') for m in range(12)],
         'plan':[total([r['plan'][m] for r in rows if r['kind']==kind and r['activity'] not in TECHNICAL_ACTIVITIES]) for m in range(12)]}
         for kind,name in [('in','Поступления'),('out','Выплаты')]
-        if any(r['kind']==kind for r in rows)] if ordered else []
+        if any(r['kind']==kind and r['activity']!='conversion' for r in rows)] if ordered else []
+    if ordered and 'conversion' in activities:
+        display_groups.append({'activity':'conversion','name':activities['conversion'],
+            'values':[sum(r['values'][m] for r in rows if r['activity']=='conversion') for m in range(12)],'plan':[None]*12})
     # Opening balances are introduced on their original dates, never as operating income.
     # An account opened after the cut-off date does not exist yet in a report on that date.
     opened=[a for a in accounts if a.opening_date<=cutoff]
@@ -116,7 +120,7 @@ def export_rows(data):
     for group in data.get('display_groups') or data['groups']:
         rows.append((group['name'],group['values'],group['plan']))
         for r in data['rows']:
-            if (r['kind']==group['display_kind'] if 'display_kind' in group else r['activity']==group['activity']):
+            if ((r['kind']==group['display_kind'] and r['activity']!='conversion') if 'display_kind' in group else r['activity']==group['activity']):
                 rows.append((('Поступление · ' if r['kind']=='in' else 'Выплата · ')+r['category'],r['values'],r['plan']))
     if data.get('display_groups'):
         rows.extend((g['name'],g['values'],g['plan']) for g in data['groups'])
