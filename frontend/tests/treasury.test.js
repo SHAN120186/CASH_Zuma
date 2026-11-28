@@ -47,6 +47,10 @@ test('supplier payment defaults to the smaller of the outstanding amount and the
   assert.equal(supplierPaymentKind({outstanding: '4000.00'}, '4 000'), 'full');
   assert.equal(supplierPaymentKind({outstanding: '4000.00'}, '4000.01'), 'excess');
   assert.equal(supplierPaymentKind({outstanding: '4000.00'}, ''), '');
+  const reversedPart = {outstanding: '10000.00', parent_payable: '4000.00', max_payment: '4000.00'};
+  assert.equal(defaultSupplierPayment(reversedPart), '4000.00');
+  assert.equal(supplierPaymentKind(reversedPart, '4000'), 'full');
+  assert.equal(supplierPaymentKind(reversedPart, '4000.01'), 'excess');
   assert.equal(positive('0.00'), false);
   assert.equal(positive('0.01'), true);
 });

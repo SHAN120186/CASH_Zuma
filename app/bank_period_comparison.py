@@ -428,9 +428,10 @@ def account_statement_balances(s, user, accounts, as_of):
     if not banks or not _financial_reader(user) or 'hidden' in (sections.get('ledger'), sections.get('requests')):
         return {}
     b = BankStatementBatch
+    # Financial readers share validated closing totals. Statement rows retain their own access rules.
     candidates = s.execute(select(b.account_id, b.id, b.period_to, b.status, b.closing,
         b.account_number, b.owner_inn, b.owner_name, b.currency).where(
-        b.company_id == s.info['company_id'], b.account_id.in_(banks), _visible_sources(user, True),
+        b.company_id == s.info['company_id'], b.account_id.in_(banks), b.status.in_(('preview', 'committed')),
         b.period_from <= b.period_to, b.period_to <= as_of,
         b.source_ready.is_(True), b.balance_matches.is_(True), b.declared_totals_match.is_(True),
         b.opening + b.credit_total - b.debit_total == b.closing,

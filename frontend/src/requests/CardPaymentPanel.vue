@@ -14,10 +14,17 @@ const pay = ref({date: tashkentToday(), reference: '', fee_amount: '', note: ''}
 const control = ref({statement_checked: false, documents_checked: false, note: ''});
 const cancelReason = ref('');
 let alive = true;
-watch(() => props.card, card => {
-  pay.value.fee_amount = card.fee_amount;
+watch([() => props.card.id, () => props.card.version, () => props.card.state], () => {
+  const card = props.card;
+  pay.value = {date: tashkentToday(), reference: '', fee_amount: card.fee_amount, note: ''};
+  cancelReason.value = '';
+  action.value = '';
   control.value = {statement_checked: card.statement_checked, documents_checked: card.documents_checked, note: card.control_note || ''};
 }, {immediate: true});
+
+watch(() => !action.value || props.card['can_' + action.value], allowed => {
+  if (!allowed) action.value = '';
+});
 
 const cur = computed(() => props.card.currency);
 const paid = computed(() => props.card.state === 'paid');

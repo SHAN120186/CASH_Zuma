@@ -4,6 +4,9 @@
 // stages, states, document kinds), audit action names and business-plan diagnostics.
 // Telegram bot messages, Excel/PDF/Word contents and parsing keywords are not translated.
 export default {
+  'Изменить видимость можно только у действующего банковского счёта.': 'Faqat faol bank hisobvarag‘i kartochkasini yashirish yoki ko‘rsatish mumkin.',
+  'Карточка счёта скрыта': 'Hisobvaraq kartochkasi yashirildi',
+  'Карточка счёта снова видна': 'Hisobvaraq kartochkasi yana ko‘rinadi',
   'Исправить дату учтённой оплаты': 'Hisobga olingan to‘lov sanasini tuzatish',
   'Номер платёжки банка': 'Bank to‘lov hujjati raqami',
   'Номер заявки': 'Ariza raqami',

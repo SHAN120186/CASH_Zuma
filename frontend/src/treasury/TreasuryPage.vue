@@ -17,6 +17,7 @@ const FILTERS = [['to_check', N_('Ожидает сверки')], ['issue', N_('
 let sequence = 0;
 
 async function loadRegister() {
+  editing.value = null;
   const current = ++sequence; busy.value = true; error.value = '';
   try {
     const result = await props.api('/api/treasury/card-control?' + new URLSearchParams({status: status.value}));
@@ -43,13 +44,13 @@ onMounted(load);
 
 function edit(row) {
   editing.value = row.id; notice.value = ''; error.value = '';
-  form.value = {statement_checked: row.statement_checked, documents_checked: row.documents_checked, note: row.control_note || ''};
+  form.value = {version: row.version, statement_checked: row.statement_checked, documents_checked: row.documents_checked, note: row.control_note || ''};
 }
 async function mark(row, next) {
   busy.value = true; error.value = ''; notice.value = '';
   try {
     await props.api(`/api/treasury/card-control/${row.id}`, {method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({version: row.version, status: next, ...form.value})});
+      body: JSON.stringify({status: next, ...form.value})});
     editing.value = null;
     notice.value = next === 'verified' ? N_('Оплата сверена с выпиской и закрывающими документами.') : N_('Расхождение отмечено.');
     await loadRegister();

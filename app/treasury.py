@@ -82,7 +82,7 @@ def fee_of(base, percent):
 
 def rate_value(value):
     try:
-        rate = Decimal(str(value).replace(' ', '').replace(',', '.'))
+        rate = Decimal(str(value).replace(' ', '').replace('\u00a0', '').replace('\u202f', '').replace(',', '.'))
         if not rate.is_finite() or rate <= 0 or rate > Decimal('10000000') or rate != rate.quantize(Decimal('.0001')):
             raise ValueError()
     except (InvalidOperation, ValueError, TypeError):
@@ -957,6 +957,7 @@ def fx_json(s, user, req, account):
         'account': {'id': account.id, 'name': account.name, 'currency': account.currency, 'balance': None, 'reserved': None, 'free': None},
         'conversions': [], 'spare_on_account': None, 'need_to_convert': None, 'earmarked_spent': None,
         'available_for_request': None, 'block_waiting_uzs': None, 'max_payment': None,
+        'parent_payable': money(parent.amount) if parent.status == 'approved' else '0.00',
         'source_accounts': [], 'fee_categories': [], 'can_plan': False, 'can_pay': False,
     }
     if not privileged:

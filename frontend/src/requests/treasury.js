@@ -78,14 +78,14 @@ export function cardAccounts(accounts, companyId) {
 
 // Сумма к оплате поставщику по умолчанию: остаток заявки, но не больше остатка валютного счёта.
 export function defaultSupplierPayment(fx) {
-  const outstanding = units(fx?.outstanding), limit = units(fx?.max_payment);
+  const outstanding = units(fx?.parent_payable ?? fx?.outstanding), limit = units(fx?.max_payment);
   if (outstanding == null) return '';
   if (limit == null || limit <= 0n) return decimal(outstanding);
   return decimal(outstanding < limit ? outstanding : limit);
 }
 
 export function supplierPaymentKind(fx, amount) {
-  const value = units(amount), outstanding = units(fx?.outstanding);
+  const value = units(amount), outstanding = units(fx?.parent_payable ?? fx?.outstanding);
   if (value == null || value <= 0n || outstanding == null) return '';
   if (value > outstanding) return 'excess';
   return value === outstanding ? 'full' : 'partial';

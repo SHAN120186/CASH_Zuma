@@ -2,7 +2,7 @@
 // Валютная заявка («Заявка $»): цепочка документов
 // перевод на блочный счёт → конвертация сум => валюта → приход Банк $ → расход поставщику,
 // статус оплаты (не оплачена / частично / оплачена) и остатки валюты. Права и этапы решает сервер (can_*).
-import {ref, computed, onUnmounted} from 'vue';
+import {ref, computed, watch, onUnmounted} from 'vue';
 import {tx, N_} from '../i18n/index.js';
 import {PAYMENT_STATES, PAYMENT_PILLS, CONVERSION_STATES, CONVERSION_PILLS, conversionAmounts, creditAmounts, defaultSupplierPayment,
         supplierPaymentKind, positive, negative, units, decimal, plainAmount, dateRu} from './treasury.js';
@@ -27,6 +27,14 @@ const creditFigures = computed(() => {
   return creditAmounts(step.value.amount, step.value.rate, step.value.fee, blocked == null ? null : decimal(blocked - returned), conversion.fee_percent);
 });
 const paymentKind = computed(() => payment.value ? supplierPaymentKind(props.fx, payment.value.amount) : '');
+
+watch(() => {
+  if (!open.value) return true;
+  const [action, id] = open.value.split(':');
+  const record = id ? props.fx.conversions.find(c => String(c.id) === id) : props.fx;
+  return Boolean(record?.['can_' + action]);
+}, allowed => { if (!allowed) open.value = ''; });
+watch(() => props.fx.request_id, () => { open.value = ''; });
 
 function startPlan() {
   error.value = ''; notice.value = ''; open.value = 'plan';
@@ -80,6 +88,7 @@ function submitStep(conversion, action) {
   run(`/api/treasury/conversions/${conversion.id}/${action}`, body, messages[action]);
 }
 function submitPayment() {
+  if (!paymentKind.value) { error.value = N_('Укажите положительную сумму оплаты с точностью до двух знаков.'); return; }
   if (paymentKind.value === 'excess') { error.value = N_('Сумма больше остатка заявки к оплате.'); return; }
   run(`/api/treasury/requests/${props.fx.request_id}/supplier-pay`, {request_version: props.request.version, ...payment.value,
     amount: plainAmount(payment.value.amount)},
@@ -155,6 +164,7 @@ onUnmounted(() => { alive = false; emit('busy', false); });
           <label class="wide">{{ open.startsWith('cancel:') ? tx('Причина отмены (не менее 10 символов)') : tx('Комментарий (необязательно)') }}<textarea v-model="step.note" :required="open.startsWith('cancel:')" :minlength="open.startsWith('cancel:') ? 10 : undefined" maxlength="1000" :disabled="busy"></textarea></label>
         </div>
         <p v-if="creditFigures && !creditFigures.error" :class="creditFigures.enough ? 'notice' : 'warning'">{{ creditFigures.enough ? tx('Будет списано с блочного счёта {sold} UZS и комиссия {fee} UZS. Останется на блочном счёте: {leftover} UZS.', {sold: money(creditFigures.sold), fee: money(creditFigures.fee), leftover: money(creditFigures.leftover)}) : tx('На блочном счёте не хватает сумов для этой покупки: проверьте курс и сумму.') }}</p>
+        <p v-else-if="creditFigures?.error" class="field-error" role="alert">{{ tx(creditFigures.error) }}</p>
         <p v-if="open.startsWith('return:')" class="sub">{{ tx('Вернётся {value} UZS на счёт «{account}».', {value: money(c.leftover_uzs), account: c.source_account}) }}</p>
         <div class="form-actions"><button type="button" class="secondary" :disabled="busy" @click="open = ''">{{ tx('Отмена') }}</button>
           <button type="submit" :disabled="busy || (creditFigures && (!!creditFigures.error || !creditFigures.enough))">{{ busy ? tx('Сохраняем…') : tx('Подтвердить') }}</button></div>
@@ -172,7 +182,7 @@ onUnmounted(() => { alive = false; emit('busy', false); });
         <label class="wide">{{ tx('Комментарий (необязательно)') }}<textarea v-model="plan.note" maxlength="1000" :disabled="busy"></textarea></label>
       </div>
       <p v-if="planFigures && !planFigures.error" class="notice">{{ tx('Покупка: {uzs} UZS, комиссия {fee} UZS. Перевести на блочный счёт: {block} UZS.', {uzs: money(planFigures.uzs), fee: money(planFigures.fee), block: money(planFigures.block)}) }}</p>
-      <p v-else-if="planFigures?.error && plan.rate" class="field-error">{{ tx(planFigures.error) }}</p>
+      <p v-else-if="planFigures?.error" class="field-error">{{ tx(planFigures.error) }}</p>
       <div class="form-actions"><button type="button" class="secondary" :disabled="busy" @click="open = ''">{{ tx('Отмена') }}</button>
         <button type="submit" :disabled="busy || !planFigures || !!planFigures.error">{{ tx('Запланировать') }}</button></div>
     </form>
@@ -191,9 +201,10 @@ onUnmounted(() => { alive = false; emit('busy', false); });
         <label>{{ tx('Номер платёжного документа (SWIFT)') }}<input v-model="payment.reference" minlength="2" maxlength="160" required :disabled="busy"></label>
         <label class="wide">{{ tx('Комментарий (необязательно)') }}<textarea v-model="payment.note" maxlength="3000" :disabled="busy"></textarea></label>
       </div>
-      <p v-if="paymentKind === 'partial'" class="notice">{{ tx('Частичная оплата: оплаченная часть выделится в связанную заявку, остаток {rest} {currency} останется утверждённым к оплате.', {rest: money(decimal(units(fx.outstanding) - units(payment.amount))), currency: cur}) }}</p>
+      <p v-if="paymentKind === 'partial'" class="notice">{{ tx('Частичная оплата: оплаченная часть выделится в связанную заявку, остаток {rest} {currency} останется утверждённым к оплате.', {rest: money(decimal(units(fx.parent_payable ?? fx.outstanding) - units(payment.amount))), currency: cur}) }}</p>
       <p v-else-if="paymentKind === 'full'" class="notice">{{ tx('Оплата закроет заявку полностью.') }}</p>
       <p v-else-if="paymentKind === 'excess'" class="warning">{{ tx('Сумма больше остатка заявки к оплате.') }}</p>
+      <p v-else class="field-error" role="alert">{{ tx('Укажите положительную сумму оплаты с точностью до двух знаков.') }}</p>
       <div class="form-actions"><button type="button" class="secondary" :disabled="busy" @click="open = ''">{{ tx('Отмена') }}</button>
         <button type="submit" :disabled="busy || !paymentKind || paymentKind === 'excess'">{{ busy ? tx('Сохраняем…') : tx('Провести оплату') }}</button></div>
     </form>

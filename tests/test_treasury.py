@@ -350,7 +350,7 @@ class TreasuryTests(base.SiteTests):
         rid = self.fx_request('10000')
         view = self.treasury(rid)['fx']
         self.assertEqual((view['payment_status'], view['need_to_convert']), ('unpaid', '10000.00'))
-        conversion = self.plan(rid)
+        conversion = self.plan(rid, rate='12\u00a0850,50')
         self.assertEqual((conversion['planned_uzs'], conversion['planned_fee'], conversion['block_amount']),
                          ('128505000.00', '642525.00', '129147525.00'))
         early = self.step(conversion, 'credit', amount='10000', rate='12850.50')
@@ -366,7 +366,7 @@ class TreasuryTests(base.SiteTests):
             block_id = block.id
         dashboard = self.client.get('/api/dashboard?currency=UZS', headers=self.h).json()
         self.assertEqual(dashboard['in_transit_balance'], '129147525.00')
-        credited = self.step(conversion, 'credit', reference='FX-DEAL-7', amount='10050', rate='12780', fee='642000')
+        credited = self.step(conversion, 'credit', reference='FX-DEAL-7', amount='10050', rate='12\u202f780', fee='642000')
         self.assertEqual(credited.status_code, 200, credited.text)
         fx = credited.json()['fx']
         conversion = fx['conversions'][0]
@@ -394,6 +394,7 @@ class TreasuryTests(base.SiteTests):
         self.assertEqual((fx['payment_status'], fx['requested'], fx['paid'], fx['outstanding']), ('partial', '10000.00', '6000.00', '4000.00'))
         # Bought currency stays earmarked for the unpaid remainder (never more than it); the excess is the free remainder.
         self.assertEqual((fx['earmarked'], fx['need_to_convert'], fx['unused_converted']), ('4000.00', '0.00', '50.00'))
+        self.assertEqual(fx['parent_payable'], '4000.00')
         self.assertEqual(self.row(rid)['amount'], '4000.00')
         child = fx['parts'][0]['request_id']
         self.assertEqual(self.row(child)['status'], 'paid')
@@ -467,6 +468,39 @@ class TreasuryTests(base.SiteTests):
     def block_account_id(self):
         with unit() as s:
             return s.scalar(select(Account.id).where(Account.kind == 'block'))
+
+    def test_reversed_split_does_not_increase_payable_on_parent(self):
+        self.fx_setup()
+        deposit = self.post('/api/ledger', {'account_id': self.usd, 'category_id': self.cat_income(),
+            'kind':'in', 'amount':'300', 'date':self.date, 'reference':'FX-IN', 'note':'Synthetic deposit'})
+        self.assertEqual(deposit.status_code, 200, deposit.text)
+        parent = self.fx_request('300')
+        def pay(value, reference):
+            return self.post(f'/api/treasury/requests/{parent}/supplier-pay', {
+                'request_version':self.version_of(parent), 'amount':value, 'date':self.date,
+                'reference':reference}, *self.payer_client())
+        part = pay('100', 'FX-PART')
+        self.assertEqual(part.status_code, 200, part.text)
+        entry = part.json()['fx']['parts'][0]['ledger_id']
+        reversed_part = self.post(f'/api/ledger/{entry}/reverse', {'reason':'Synthetic partial payment reversal'},
+                                  *self.stage_user('finance'))
+        self.assertEqual(reversed_part.status_code, 200, reversed_part.text)
+        fx = self.treasury(parent, self.payer_client())['fx']
+        self.assertEqual((fx['outstanding'], fx['parent_payable']), ('300.00', '200.00'))
+        self.assertEqual(pay('300', 'FX-EXCESS').status_code, 422)
+        self.assertEqual(pay('200', 'FX-PARENT').status_code, 200)
+
+    def test_treasury_visibility_at_login_and_register_access(self):
+        for role in ('accountant', 'finance', 'director', 'employee'):
+            with self.subTest(role=role):
+                client, headers = self.make_user(role, 'treasury_' + role)
+                self.addCleanup(client.close)
+                visible = role != 'employee'
+                session = client.get('/api/me', headers=headers)
+                self.assertEqual(session.status_code, 200, session.text)
+                self.assertEqual(session.json()['user']['treasury'], visible)
+                register = client.get('/api/treasury/card-control', headers=headers)
+                self.assertEqual(register.status_code, 200 if visible else 403, register.text)
 
     def test_supplier_payment_keeps_segregation_and_budget_reserve(self):
         self.fx_setup()
