@@ -133,6 +133,8 @@ class CategoryIn(Input):
     name:str=Field(min_length=2,max_length=160)
     activity:Literal['operating','investing','financing']='operating'
     type:Literal['income','outcome']='outcome'
+class CardVisibilityIn(Input):
+    hidden:bool
 class AccountEdit(AccountIn):
     reason:str=Field(min_length=10,max_length=1000)
 class BudgetIn(Input):
@@ -317,14 +319,35 @@ def accounts(request:Request,archived:bool=False,include_statement_balance:bool=
         accounts=list(s.scalars(select(Account).where(Account.archived==archived).order_by(Account.id)))
         balances=batch_account_balances(s,accounts)
         holds=read_pending_bank_debit_holds(s,accounts,marker_counts=marker_counts)
+        card_keys={a.id:setting_key(s,f'hidden_account_card_{a.id}') for a in accounts}
+        hidden=set(s.scalars(select(Setting.key).where(Setting.key.in_(card_keys.values()),Setting.value=='1'))) if card_keys else set()
         sources=account_statement_balances(s,user,accounts,today()) if include_statement_balance else {}
         for a in accounts:
             balance=balances[a.id];hold=holds[a.id]
             result.append({'id':a.id,'name':a.name,'kind':a.kind,'currency':a.currency,'company_id':a.company_id,'opening':money(a.opening),
                  'balance':money(balance),'opening_date':str(a.opening_date),'allow_overdraft':a.allow_overdraft,'archived':a.archived,
+                 'hidden_from_list':card_keys[a.id] in hidden,
                  **({'statement_balance':sources.get(a.id)} if include_statement_balance else {}),
                  'unreconciled_statements':pending.get(a.id,0),'bank_pending_debits':money(hold),'spendable_balance':money(balance-hold)})
         return result
+
+@app.post('/api/accounts/{id}/card-visibility')
+def set_account_card_visibility(id:int,data:CardVisibilityIn,request:Request):
+    with unit(True) as s:
+        user,_=session_user(s,request,'write')
+        account=get(s,Account,id)
+        if account.kind!='bank' or account.archived:
+            raise HTTPException(409,'Изменить видимость можно только у действующего банковского счёта.')
+        key=setting_key(s,f'hidden_account_card_{id}')
+        setting=s.get(Setting,key)
+        if data.hidden and setting is None:
+            s.add(Setting(key=key,value='1'))
+        elif not data.hidden and setting is not None:
+            s.delete(setting)
+        else:
+            return {'hidden':data.hidden}
+        log(s,user,'Карточка счёта скрыта' if data.hidden else 'Карточка счёта снова видна','account',id,account.name)
+        return {'hidden':data.hidden}
 
 @app.post('/api/accounts/{id}/archive')
 def archive_account(id:int,data:ArchiveIn,request:Request):
