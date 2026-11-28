@@ -3,6 +3,10 @@
 // Terms follow common.js: заявка — ariza, согласование — kelishish, статья — modda, справочник — maʼlumotnoma,
 // сторно — storno, ВрИО — v.b., привязать / отвязать Telegram — ulash / uzish, сводка — xulosa.
 export default {
+  'Скрытые': 'Yashirilgan',
+  'Скрыть карточку': 'Kartochkani yashirish',
+  'Вернуть в активные': 'Faol ro‘yxatga qaytarish',
+  'Скрытых карточек нет': 'Yashirilgan kartochkalar yo‘q',
   'По выписке на {date}': '{date} holatiga ko‘chirma bo‘yicha',
   'Выписка № {n} · Черновик': '{n}-sonli ko‘chirma · Qoralama',
   'Выписка № {n} · Проведена': '{n}-sonli ko‘chirma · Hisobga olingan',

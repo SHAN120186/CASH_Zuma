@@ -58,6 +58,35 @@ class PeriodComparisonTests(BankStatementTests):
         self.assertEqual(lookup(payer, headers).json()['rows'], [])
         self.assertEqual(self.counts(), before)
 
+    def accountant_with_card_access(self, mode):
+        with unit() as s:
+            uid=s.scalar(select(User.id).where(User.username=='statement_payer'))
+        access=self.client.put(f'/api/admin/users/{uid}/sections', headers=self.h, json={
+            'company_id':self.company,'version':0,'sections':{'accounts':mode},
+            'reason':'Synthetic bank card access test'})
+        self.assertEqual(access.status_code,200,access.text)
+        self.payer[0].close()
+        self.payer=self.relogin('statement_payer')
+        return self.payer
+
+    def test_hiding_bank_card_preserves_account_and_balances(self):
+        url=f'/api/accounts/{self.acc}/card-visibility'
+        def card(client, auth):
+            response=client.get('/api/accounts',headers=auth)
+            self.assertEqual(response.status_code,200,response.text)
+            return next(row for row in response.json() if row['id']==self.acc)
+        original=card(self.client,self.h)
+        self.assertFalse(original['hidden_from_list'])
+        finance,headers=self.make_user('finance','card_manager')
+        self.addCleanup(finance.close)
+        payer,auth=self.accountant_with_card_access('view')
+        self.assertEqual(payer.post(url,json={'hidden':True},headers=auth).status_code,403)
+        for hidden in (True,True,False):
+            result=finance.post(url,json={'hidden':hidden},headers=headers)
+            self.assertEqual(result.status_code,200,result.text)
+            self.assertEqual(card(payer,auth),dict(original,hidden_from_list=hidden))
+        self.assertIn(self.acc,[a['id'] for a in self.client.get('/api/bootstrap').json()['accounts']])
+
     def test_card_uses_latest_visible_bank_day_and_keeps_ledger_independent(self):
         current = date.fromisoformat(self.date)
         day = str(current - timedelta(days=1))
@@ -76,6 +105,7 @@ class PeriodComparisonTests(BankStatementTests):
         broken = draft(self.date, '600.00')
         with unit(True) as s:
             s.get(BankStatementBatch, broken).balance_matches = False
+            s.get(BankStatementBatch, latest).created_by = s.scalar(select(User.id).where(User.username=='admin'))
         self.assertEqual(self.ledger('17.00','in',date=self.date).status_code,200)
         before = self.counts()
         def card(client, headers):
@@ -89,7 +119,8 @@ class PeriodComparisonTests(BankStatementTests):
             closing='0.00',book_closing='1000000.00',difference='-1000000.00'))
         other, auth = self.make_user('finance','other_card_reader')
         self.addCleanup(other.close)
-        self.assertIsNone(card(other, auth)['statement_balance'])
+        self.assertEqual(card(other, auth)['statement_balance'],result['statement_balance'])
+        self.assertEqual(card(*self.accountant_with_card_access('edit'))['statement_balance'],result['statement_balance'])
         self.assertEqual(self.counts(),before)
         with unit(True) as s:
             s.get(BankStatementBatch,latest).status='deleted'
