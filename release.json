@@ -1,7 +1,11 @@
 {
-  "version": "2.39.0",
+  "version": "2.40.0",
   "date": "2026-11-29",
   "changes": [
+    "«Сменить банк оплаты»: утверждённую заявку со старого (скрытого) банка можно перенести на действующий банк без нового согласования — в карточке или массово с предпросмотром. Делают финансовый директор, директор и расчётный бухгалтер; сумма, получатель и согласования не меняются.",
+    "Выписка закрывает заявку и при другой дате платежа, если в назначении указан номер заявки CF-… и совпадают сумма и ИНН. В карточке заявки — «Найти оплату в выписках».",
+    "«Заявки, уже оплаченные банком»: если выписка уже учла списание как расход без заявки, его можно привязать к заявке — заявка станет оплаченной без второго расхода.",
+    "Защита от второго расхода: «Факт оплаты» не проводится, если это списание уже учтено выпиской; списание без заявки остаётся на проверке, если на другом банке есть такая же открытая заявка.",
     "Сумовую банковскую заявку расчётный бухгалтер переводит в валюту на проверке: кнопка «Конвертировать», курс банка вписывает сам, выбирает валютный счёт. Заявка становится долларовой (или в евро), финансовый директор и директор утверждают сумму в валюте.",
     "Перевод не двигает деньги и не мешает бухгалтеру нажать «Проверено». Маршрут согласования только усиливается: если директор был нужен, он остаётся. «Вернуть в сумы» — на той же проверке.",
     "После утверждения первая «Конвертация» в карточке уже заполнена сумами, курсом и счётом из проверки — бухгалтер сверяет их с банком. Затем поставщику платят «Факт оплаты» в валюте.",
@@ -191,6 +195,10 @@
     "Длинные названия файлов и кнопки выбора шаблона переносятся на узком экране. В ТЭО дата архива отдельно обозначена и не подменяет начало финансового прогноза."
   ],
   "changes_uz": [
+    "«Toʻlov bankini oʻzgartirish»: eski (yashirilgan) bankdagi tasdiqlangan arizani yangi kelishuvsiz amaldagi bankka oʻtkazish mumkin — kartochkada yoki oldindan koʻrish bilan ommaviy. Buni moliya direktori, direktor va hisob-kitob buxgalteri bajaradi; summa, oluvchi va kelishuvlar oʻzgarmaydi.",
+    "Koʻchirma toʻlov sanasi boshqacha boʻlsa ham arizani yopadi, agar toʻlov maqsadida CF-… ariza raqami koʻrsatilgan va summa hamda STIR mos kelsa. Ariza kartochkasida — «Koʻchirmalardan toʻlovni topish».",
+    "«Bank allaqachon toʻlagan arizalar»: agar koʻchirma yechimni arizasiz xarajat sifatida hisobga olgan boʻlsa, uni arizaga bogʻlash mumkin — ariza ikkinchi xarajatsiz toʻlangan boʻladi.",
+    "Ikkinchi xarajatdan himoya: agar bu yechim koʻchirmada allaqachon hisobga olingan boʻlsa, «Toʻlov fakti» oʻtkazilmaydi; boshqa bankda xuddi shunday ochiq ariza boʻlsa, arizasiz yechim tekshiruvda qoladi.",
     "Soʻmdagi bank arizasini hisob-kitob buxgalteri tekshiruvda valyutaga oʻtkazadi: «Konvertatsiya qilish» tugmasi, bank kursini oʻzi kiritadi va valyuta hisobini tanlaydi. Ariza dollar (yoki yevro)da boʻladi, moliya direktori va direktor summani valyutada tasdiqlaydi.",
     "Oʻtkazish pulni harakatlantirmaydi va buxgalterga «Tekshirildi»ni bosishga xalaqit bermaydi. Kelishuv yoʻnalishi faqat kuchayadi: direktor kerak boʻlgan boʻlsa, qoladi. «Soʻmga qaytarish» — oʻsha tekshiruvda.",
     "Tasdiqlangandan keyin kartochkadagi birinchi «Konvertatsiya» tekshiruvdagi soʻm, kurs va hisob bilan toʻldirilgan — buxgalter ularni bank bilan solishtiradi. Soʻng yetkazib beruvchiga valyutada «Toʻlov fakti» bilan toʻlanadi.",
