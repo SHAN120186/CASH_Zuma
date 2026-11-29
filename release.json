@@ -1,7 +1,13 @@
 {
-  "version": "2.37.2",
+  "version": "2.38.0",
   "date": "2026-11-29",
   "changes": [
+    "Раздел «Казначейство» убран: реестр контроля карт и отчёт по картам и валюте больше не нужны, всё делается в карточке заявки.",
+    "Корпоративная карта: в заявке больше нет остатков карты, они видны в «Банк и касса». Процент комиссии необязателен. Для «Оплачено картой» нужна только дата; номер чека и комиссия — по желанию.",
+    "Долларовая заявка: кнопка «Конвертация» в карточке утверждённой заявки покупает валюту одним шагом, без блочного счёта: счёт в сумах, сумма и курс. Видно, сколько нужно, куплено и не хватает; поставщику заявку оплачивают обычным «Факт оплаты».",
+    "Комиссия банка за конвертацию необязательна. Ошибочную конвертацию отменяет руководство кнопкой «Отменить» в заявке или «Сторно» в «Операциях».",
+    "Документы версии 2.37 сохраняются. Если по прежней конвертации сумы остались на блочном счёте, руководство возвращает их на расчётный счёт кнопкой в заявке.",
+    "Страница /build.json показывает опубликованную версию и коммит.",
     "Скрытые банковские счета исключены из выбора в новых заявках и загрузке выписок для всех сотрудников компании.",
     "После сторно действующий чек защищён от повторной оплаты другой заявки. Зачисление по конвертации и поступление в журнале проверяют один и тот же банковский документ.",
     "В валютном отчёте учитывается дата первой отправки заявки. В реестре карт можно открыть следующие оплаты кнопкой «Показать ещё».",
@@ -181,6 +187,12 @@
     "Длинные названия файлов и кнопки выбора шаблона переносятся на узком экране. В ТЭО дата архива отдельно обозначена и не подменяет начало финансового прогноза."
   ],
   "changes_uz": [
+    "«Gʻaznachilik» boʻlimi olib tashlandi: kartalar nazorati reyestri va kartalar hamda valyuta boʻyicha hisobot endi kerak emas, hammasi ariza kartochkasida bajariladi.",
+    "Korporativ karta: arizada karta qoldiqlari endi koʻrsatilmaydi, ular «Bank va kassa»da koʻrinadi. Komissiya foizi majburiy emas. Karta bilan toʻlovni belgilash uchun faqat sana kerak; chek raqami va komissiya ixtiyoriy.",
+    "Dollar arizasi: tasdiqlangan ariza kartochkasidagi «Konvertatsiya» tugmasi valyutani bir qadamda, blok hisobsiz sotib oladi: soʻm hisobi, summa va kurs. Qancha kerakligi, qancha sotib olingani va qancha yetishmasligi koʻrinadi; yetkazib beruvchiga ariza oddiy «Toʻlov fakti» bilan toʻlanadi.",
+    "Konvertatsiya uchun bank komissiyasi ixtiyoriy. Xato konvertatsiyani rahbariyat arizadagi «Bekor qilish» tugmasi yoki «Operatsiyalar»dagi «Storno» orqali bekor qiladi.",
+    "2.37 versiyasi hujjatlari saqlanadi. Oldingi konvertatsiya boʻyicha soʻmlar blok hisobda qolgan boʻlsa, rahbariyat ularni arizadagi tugma bilan hisob-kitob hisobiga qaytaradi.",
+    "/build.json sahifasi eʼlon qilingan versiya va kommitni koʻrsatadi.",
     "Kompaniyaning barcha xodimlari uchun yashirilgan bank hisoblari yangi ariza va bank koʻchirmasini yuklashda tanlovdan chiqarildi.",
     "Stornodan keyin faol chek bilan boshqa arizani takroran toʻlab boʻlmaydi. Konvertatsiya va jurnaldagi kirim bir xil bank hujjatini tekshiradi.",
     "Valyuta hisobotida ariza birinchi marta tasdiqlashga yuborilgan sana hisobga olinadi. Kartalar reyestrida keyingi toʻlovlar «Yana koʻrsatish» tugmasi orqali ochiladi.",

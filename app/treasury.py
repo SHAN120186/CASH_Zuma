@@ -10,11 +10,12 @@
 корп. картой». Как любой счёт, карта не уходит в минус. Ошибочную оплату целиком отменяет
 финансовый директор, директор или администратор.
 
-Валютная заявка — банковская заявка в USD/EUR. Валюту под неё покупают через прикреплённую
-сумовую заявку (обычная банковская заявка в сумах с обычным согласованием). «Провести конвертацию»
-по согласованной сумовой заявке: сумы уходят с её счёта служебной статьёй конвертации (сумовая
-заявка закрывается), необязательная комиссия банка — отдельным расходом, на валютный счёт приходит
-валюта по курсу. Валютную заявку оплачивают поставщику обычным «Факт оплаты».
+Валютная заявка — банковская заявка в USD/EUR. Валюту под неё покупают кнопкой «Конвертация»
+в карточке утверждённой заявки (выбор владельца — вариант 2): сумы уходят с сумового банковского
+счёта служебной статьёй конвертации, необязательная комиссия банка — отдельным расходом, на валютный
+счёт заявки приходит валюта по курсу. Карточка показывает, сколько нужно, сколько куплено и сколько
+не хватает. Поставщику заявку оплачивают обычным «Факт оплаты». Ошибочную конвертацию целиком отменяют
+финансовый директор, директор или администратор (в карточке или «Сторно» в журнале).
 
 Документы версии 2.37 (блочный счёт, частичная оплата, реестр контроля карт) больше не создаются.
 Сохранённые прежде документы и их операции остаются в базе и защищены от отдельного исправления.
@@ -28,6 +29,7 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, union_all
+from sqlalchemy.orm.attributes import flag_modified
 
 from .db import Account, Category, Ledger, PaymentRequest, Setting, now, unit
 from .security import act_with_right, perms_of, role_perms, session_user
@@ -453,10 +455,12 @@ def card_pay(id: int, data: CardPayIn, request: Request):
         if plan is None:
             raise HTTPException(409, 'В заявке нет параметров оплаты картой. Откройте заявку и сохраните её заново.')
         _require_money_section(user)
-        if req.status != 'approved' or not route_complete(req):
-            raise HTTPException(409, 'Сначала заявка должна пройти все этапы согласования.')
+        # Сначала состояние оплаты: у оплаченной заявки статус уже 'paid', и иначе повтор получил бы
+        # сообщение о согласовании вместо «оплата уже проведена».
         if plan.state != 'planned':
             raise HTTPException(409, 'Оплата картой уже проведена. Обновите карточку, не повторяйте платёж.')
+        if req.status != 'approved' or not route_complete(req):
+            raise HTTPException(409, 'Сначала заявка должна пройти все этапы согласования.')
         if plan.version != data.version or req.version != data.request_version:
             raise HTTPException(409, 'Заявка или параметры карты изменились. Обновите карточку.')
         # Как в банковском канале: проверка реквизитов совместима с оплатой (CASHFLOW_RULES_RU.md),
@@ -556,9 +560,9 @@ def card_cancel(id: int, data: CardCancelIn, request: Request):
 
 
 class ConversionIn(Input):
+    request_version: int = Field(ge=1)
     date: dt.date
     from_account_id: int = Field(ge=1)
-    to_account_id: int = Field(ge=1)
     uzs_amount: str = Field(max_length=40)
     rate: str = Field(default='', max_length=40)
     currency_amount: str = Field(default='', max_length=40)
@@ -566,18 +570,33 @@ class ConversionIn(Input):
     fee_category_id: Optional[int] = Field(default=None, ge=1)
     reference: str = Field(default='', max_length=120)
     note: str = Field(default='', max_length=1000)
-    request_id: Optional[int] = Field(default=None, ge=1)
+
+
+class ConversionCancelIn(Input):
+    version: int = Field(ge=1)
+    reason: str = Field(min_length=10, max_length=1000)
 
 
 def can_convert(user):
-    """Конвертацию вносит расчётный бухгалтер или тот, кто ведёт операции (финансовый руководитель, директор)."""
-    return bool({'write', 'pay_bank'} & perms_of(user)) and can_edit_section(user, 'ledger')
+    """Конвертацию вносит расчётный бухгалтер или тот, кто ведёт операции (финансовый директор, директор,
+    администратор): та же пара разделов «Заявки» и «Операции», что и для оплаты картой."""
+    return bool({'write', 'pay_bank'} & perms_of(user)) and can_edit_section(user, 'requests', 'ledger')
+
+
+def can_cancel_conversion(user):
+    """Ошибочную конвертацию отменяют те же, кто отменяет ошибочную оплату картой."""
+    return 'request_delete' in perms_of(user) and can_edit_section(user, 'requests', 'ledger')
+
+
+def convertible(req):
+    """Валюту покупают под утверждённую заявку, прошедшую все этапы согласования."""
+    return req.status == 'approved' and route_complete(req)
 
 
 def conversion_json(conversion, accounts, detailed=True):
     source = accounts.get(conversion.from_account_id)
     target = accounts.get(conversion.to_account_id)
-    return {'id': conversion.id, 'date': str(conversion.date), 'state': conversion.state,
+    return {'id': conversion.id, 'version': conversion.version, 'date': str(conversion.date), 'state': conversion.state,
             'from_account': source.name if source else '', 'to_account': target.name if target else '',
             'currency': target.currency if target else '', 'currency_amount': money(conversion.currency_amount),
             'uzs_amount': money(conversion.uzs_amount) if detailed else None, 'rate': conversion.rate if detailed else None,
@@ -594,20 +613,30 @@ def fx_json(s, user, req, account):
     bought += sum(c.credited_amount or 0 for c in s.scalars(select(CurrencyConversion).where(
         CurrencyConversion.request_id == req.id, CurrencyConversion.state == 'credited')))
     detailed = can_see_accounts(user)
+    open_request = req.status in ('draft', 'pending', 'approved', 'returned')
     return {'request_id': req.id, 'number': number(req.id), 'currency': account.currency, 'account_id': account.id,
             'account': account.name, 'amount': money(req.amount), 'bought': money(bought),
-            'missing': money(max(req.amount - bought, 0)) if req.status in ('draft', 'pending', 'approved', 'returned') else '0.00',
+            'missing': money(max(req.amount - bought, 0)) if open_request else '0.00',
             'conversions': [conversion_json(c, accounts, detailed) for c in conversions],
-            'can_convert': req.status in ('pending', 'approved') and can_convert(user)}
+            'can_convert': convertible(req) and not account.archived and can_convert(user),
+            'convert_after_approval': req.status in ('draft', 'pending', 'returned') and can_convert(user),
+            'can_cancel': bool(conversions) and can_cancel_conversion(user),
+            # Сумы прежней (2.37) конвертации, оставшиеся на блочном счёте: их возвращает руководство.
+            'legacy': _legacy_json(s, user, req)}
 
 
-def _conversion_accounts(s, data):
+def _legacy_json(s, user, req):
+    from .treasury_legacy import legacy_json
+    return legacy_json(s, user, req)
+
+
+def _conversion_accounts(s, data, req):
     source = get(s, Account, data.from_account_id)
-    target = get(s, Account, data.to_account_id)
+    target = get(s, Account, req.account_id)
     if not is_uzs_bank(source):
         raise HTTPException(422, 'Списывать сумы на конвертацию можно с сумового банковского счёта.')
     if not is_fx(target):
-        raise HTTPException(422, 'Зачислить валюту можно на валютный банковский счёт.')
+        raise HTTPException(409, 'Конвертация проводится только в валютной банковской заявке.')
     if source.company_id != target.company_id:
         raise HTTPException(422, 'Конвертация проводится между счетами одной компании.')
     if source.archived or target.archived:
@@ -615,20 +644,21 @@ def _conversion_accounts(s, data):
     return source, target
 
 
-@router.post('/api/conversions')
-def create_conversion(data: ConversionIn, request: Request):
-    """«Конвертация»: сумы списываются со своего счёта, валюта приходит на валютный счёт по курсу."""
+@router.post('/api/treasury/requests/{id}/conversions')
+def create_conversion(id: int, data: ConversionIn, request: Request):
+    """«Конвертация» в карточке валютной заявки: сумы списываются с сумового счёта, валюта приходит
+    на счёт заявки по курсу. Поставщику заявку потом оплачивают обычным «Факт оплаты»."""
     with unit(True) as s:
         user, _ = session_user(s, request)
+        req = _visible(s, user, id)
         if not can_convert(user):
-            raise HTTPException(403, 'Конвертацию проводит расчётный бухгалтер или финансовый руководитель.')
+            raise HTTPException(403, 'Конвертацию проводит расчётный бухгалтер, финансовый директор или директор.')
+        source, target = _conversion_accounts(s, data, req)
+        if not convertible(req):
+            raise HTTPException(409, 'Валюту покупают под утверждённую заявку, прошедшую все этапы согласования.')
+        if req.version != data.request_version:
+            raise HTTPException(409, 'Заявка изменилась. Обновите карточку.')
         act_with_right(user, 'pay_bank' if 'pay_bank' in perms_of(user) else 'write')
-        source, target = _conversion_accounts(s, data)
-        req = None
-        if data.request_id is not None:
-            req = _visible(s, user, data.request_id)
-            if req.account_id != target.id:
-                raise HTTPException(422, 'Валюта под заявку зачисляется на счёт этой заявки.')
         day = data.date
         if day > today():
             raise HTTPException(422, 'Конвертацию вносят фактической датой банка, без будущей даты.')
@@ -659,14 +689,17 @@ def create_conversion(data: ConversionIn, request: Request):
                 raise HTTPException(409, 'Этот банковский документ уже учтён. Повторный денежный факт заблокирован.')
         # Конвертация не забирает сумы, зарезервированные утверждёнными сумовыми заявками.
         enforce_reserved_funds(s, source, day, uzs_minor + fee, include_bank_hold=False)
-        conversion = FxConversion(company_id=source.company_id, request_id=req.id if req else None, date=day,
+        conversion = FxConversion(company_id=source.company_id, request_id=req.id, date=day,
                                   from_account_id=source.id, to_account_id=target.id, uzs_amount=uzs_minor, rate=rate_shown,
                                   currency_amount=currency_minor, fee_amount=fee, fee_category_id=fee_category.id if fee_category else None,
                                   reference=reference, note=data.note.strip(), state='done', created_by=user.id)
         s.add(conversion)
+        # Новая версия заявки: повторная отправка той же формы (потерянный ответ, двойной клик, вторая вкладка)
+        # не проведёт вторую конвертацию.
+        flag_modified(req, 'decision_note')
         s.flush()
         base = f'CONV-{conversion.id}'
-        label = (f'Конвертация UZS → {target.currency} по курсу {rate_shown}' + (f' под {number(req.id)}' if req else '')
+        label = (f'Конвертация UZS → {target.currency} по курсу {rate_shown} под {number(req.id)}'
                  + (f'; документ банка {reference}' if reference else '') + (f'. {conversion.note}' if conversion.note else ''))
         sell = Ledger(account_id=source.id, category_id=conversion_category(s, 'out'), kind='out', amount=uzs_minor, date=day,
                       counterparty='Конвертация валюты', reference=_free_reference(s, source.id, f'{base}-UZS'), note=label,
@@ -693,11 +726,26 @@ def create_conversion(data: ConversionIn, request: Request):
                              'currency_amount': money(currency_minor), 'currency': target.currency, 'reference': reference},
                             ensure_ascii=False)
         log(s, user, 'Проведена конвертация', 'ledger', sell.id, detail)
-        if req is not None:
-            log(s, user, 'Получена валюта по конвертации', 'request', req.id, detail)
-        accounts = {source.id: source, target.id: target}
-        return {'conversion': conversion_json(conversion, accounts),
-                'treasury': treasury_view(s, user, req) if req is not None else None}
+        log(s, user, 'Получена валюта по конвертации', 'request', req.id, detail)
+        return treasury_view(s, user, req)
+
+
+@router.post('/api/treasury/requests/{id}/conversions/{conversion_id}/cancel')
+def cancel_request_conversion(id: int, conversion_id: int, data: ConversionCancelIn, request: Request):
+    """Отмена ошибочно внесённой конвертации из карточки заявки: все её операции сторнируются исходной датой."""
+    with unit(True) as s:
+        user, _ = session_user(s, request)
+        req = _visible(s, user, id)
+        conversion = s.get(FxConversion, conversion_id)
+        if conversion is None or conversion.request_id != req.id or conversion.state != 'done':
+            raise HTTPException(409, 'Конвертация уже отменена или относится к другой заявке. Обновите карточку.')
+        if not can_cancel_conversion(user):
+            raise HTTPException(403, 'Ошибочную конвертацию отменяет финансовый директор, директор или администратор.')
+        act_with_right(user, 'request_delete')
+        if conversion.version != data.version:
+            raise HTTPException(409, 'Конвертация изменилась. Обновите карточку.')
+        cancel_conversion(s, user, conversion, data.reason, conversion.sell_ledger_id)
+        return treasury_view(s, user, req)
 
 
 def conversion_by_ledger(s, ledger_id):

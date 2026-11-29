@@ -14,12 +14,15 @@ const action = ref(''), busy = ref(false), error = ref(''), notice = ref('');
 const pay = ref({date: tashkentToday(), reference: '', fee_amount: '', fee_category_id: null, note: ''});
 const cancelReason = ref('');
 let alive = true;
-// Форма заполняется из плана, только когда карточка сменилась, а не после каждой перезагрузки данных.
-watch(() => [props.card.id, props.card.version, props.card.state], () => {
+// Форма заполняется из плана, только когда карточка сменилась, а не после каждой перезагрузки данных
+// (отдельные источники: перечитанная та же карточка не стирает введённые дату, чек и комиссию).
+watch([() => props.card.id, () => props.card.version, () => props.card.state], () => {
   pay.value = {date: tashkentToday(), reference: '', note: '',
     fee_amount: units(props.card.fee_amount) > 0n ? String(props.card.fee_amount).replace(/\.00$/, '') : '',
     fee_category_id: props.card.fee_category_id ?? props.card.fee_categories?.[0]?.id ?? null};
 }, {immediate: true});
+// Действие, которое сервер больше не разрешает (оплату уже провели, отмену уже сделали), закрывается: иначе кнопки пропадут.
+watch(() => !action.value || props.card['can_' + action.value], allowed => { if (!allowed) action.value = ''; });
 
 const cur = computed(() => props.card.currency);
 const paid = computed(() => props.card.state === 'paid');
@@ -109,5 +112,6 @@ onUnmounted(() => { alive = false; emit('busy', false); });
 .treasury-kv{overflow-wrap:anywhere;margin-top:12px}.treasury-kv dd{min-width:0;white-space:normal}
 .treasury-action{margin-top:14px;padding:14px;border:1px solid var(--line);border-radius:12px;background:var(--surface);min-width:0}.treasury-action h4{margin:0 0 12px}
 .treasury-panel button{max-width:100%;white-space:normal}
+.treasury-action > label{display:grid;gap:6px}
 @media(max-width:520px){.treasury-panel{padding:12px}.treasury-kv,.treasury-action .form-grid{grid-template-columns:minmax(0,1fr)}.treasury-panel .actions,.treasury-panel .form-actions{flex-wrap:wrap}}
 </style>

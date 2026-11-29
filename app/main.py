@@ -67,7 +67,7 @@ async def safety(request,call_next):
     response.headers['Referrer-Policy']='same-origin'
     response.headers['Content-Security-Policy']="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
     if SECURE:response.headers['Strict-Transport-Security']='max-age=31536000'
-    if request.url.path.startswith('/api') or request.url.path in ('/','/version.json'):response.headers['Cache-Control']='no-store'
+    if request.url.path.startswith('/api') or request.url.path in ('/','/version.json','/build.json'):response.headers['Cache-Control']='no-store'
     return response
 
 @app.exception_handler(RequestValidationError)
@@ -101,6 +101,12 @@ def ready():
 
 @app.get('/version.json')
 def release_version():return FileResponse(ROOT/'release.json',media_type='application/json')
+
+@app.get('/build.json')
+def build_info():
+    """Опубликованная версия и коммит: Render передаёт SHA сборки в RENDER_GIT_COMMIT (публичный репозиторий, секретов нет)."""
+    version=json.loads((ROOT/'release.json').read_text(encoding='utf-8')).get('version','')
+    return {'version':version,'commit':os.getenv('RENDER_GIT_COMMIT','')}
 
 class Input(BaseModel):model_config=ConfigDict(extra='forbid',str_strip_whitespace=True)
 class LoginIn(Input):
@@ -1462,3 +1468,5 @@ app.include_router(budget_import_router)
 
 from .treasury import router as treasury_router
 app.include_router(treasury_router)
+from .treasury_legacy import router as treasury_legacy_router
+app.include_router(treasury_legacy_router)

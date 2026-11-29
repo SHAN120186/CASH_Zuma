@@ -3170,4 +3170,18 @@ class SiteTests(unittest.TestCase):
                 blocked=self.post('/api/requests',self.request_body(priority=priority,date=str(day)))
                 self.assertEqual(blocked.status_code,422,(priority,blocked.text))
 
+    def test_147_build_info_is_public_and_names_the_deployed_commit(self):
+        anonymous=TestClient(app)
+        os.environ['RENDER_GIT_COMMIT']='0123456789abcdef0123456789abcdef01234567'
+        try:
+            r=anonymous.get('/build.json')
+            self.assertEqual(r.status_code,200,r.text)
+            release=json.loads((ROOT/'release.json').read_text(encoding='utf-8'))
+            self.assertEqual(r.json(),{'version':release['version'],'commit':'0123456789abcdef0123456789abcdef01234567'})
+            self.assertEqual(r.headers['cache-control'],'no-store')
+        finally:
+            os.environ.pop('RENDER_GIT_COMMIT',None)
+        self.assertEqual(anonymous.get('/build.json').json()['commit'],'')
+        anonymous.close()
+
 if __name__=='__main__':unittest.main(verbosity=2)

@@ -288,7 +288,7 @@ onMounted(async () => {
     } catch { cardLoadFailed.value = true; }
   }
 });
-onUnmounted(() => { document.removeEventListener('keydown', onKey); clearTimeout(timer); clearTimeout(partyTimer); clearTimeout(balanceTimer); partySequence++; });
+onUnmounted(() => { document.removeEventListener('keydown', onKey); clearTimeout(timer); clearTimeout(partyTimer); partySequence++; });
 </script>
 
 <template>
@@ -317,7 +317,7 @@ onUnmounted(() => { document.removeEventListener('keydown', onKey); clearTimeout
           <p v-if="cardLoadFailed" class="sub">{{ tx('Параметры комиссии карты не загрузились: при сохранении останутся прежние.') }}</p>
           <small class="sub">{{ tx('Оплату картой и комиссию отмечает расчётный бухгалтер в карточке заявки.') }}</small>
         </section>
-        <p v-if="fxRequest" class="wide form-note treasury-fx-note">{{ tx('Валютная заявка: валюту покупают кнопкой «Конвертация» в карточке заявки или в «Банк и касса», затем заявку оплачивают обычным «Факт оплаты».') }}</p>
+        <p v-if="fxRequest" class="wide form-note treasury-fx-note">{{ tx('Валютная заявка: после утверждения валюту покупают кнопкой «Конвертация» в карточке заявки, затем заявку оплачивают обычным «Факт оплаты».') }}</p>
         <label>{{ tx('Отдел') }}<select v-model="form.department"><option value="">{{ tx('Выберите отдел') }}</option><option v-for="item in departmentOptions" :key="item.code" :value="item.code">{{lang==='uz'&&item.name_uz?item.name_uz:tx(item.name_ru)}}</option></select></label>
         <label>{{ tx('Статья расходов') }}<select v-model="form.category_id" required><option v-for="c in outcomeCategories" :key="c.id" :value="c.id">{{ c.name }}</option></select></label>
         <section v-if="form.cash_funding" class="wide cash-funding-editor" :aria-label="tx('Получение наличных из банка')">

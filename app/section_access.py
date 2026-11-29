@@ -66,7 +66,6 @@ def modules(path):
     if path.startswith('/api/admin/') or path in ('/api/me','/api/bootstrap','/api/companies','/api/logout','/api/password'):return ()
     routes=[(r'/api/(?:request-documents|request-counterparties|requests|budget-check|request-rules)(?:/|$)',('requests',)),
       (r'/api/treasury/requests(?:/|$)',('requests',)),
-      (r'/api/conversions(?:/|$)',('ledger',)),
       (r'/api/bank-statements/daily(?:/|$)',('home','ledger')),
       (r'/api/bank-statements(?:/|$)',('ledger',)),
       (r'/api/(?:ledger|documents|export/ledger)(?:[/.]|$)',('ledger',)),

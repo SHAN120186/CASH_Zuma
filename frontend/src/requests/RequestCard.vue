@@ -104,7 +104,7 @@ async function fundingChanged(row, result) {
   emit('changed');
 }
 
-// Казначейство (карта, валютная цепочка) возвращает свой ответ; карточку и список читаем заново.
+// Оплата картой и конвертация под валютную заявку возвращают свой ответ; карточку и список читаем заново.
 async function treasuryChanged() {
   await load(true);
   emit('changed');
