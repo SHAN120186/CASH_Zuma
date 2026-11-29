@@ -279,6 +279,13 @@ def company_choices(request:Request):
         user,session=session_user(s,request);access.scope_home(s,user)
         return {'companies':[{'id':c.id,'code':c.code,'name':c.name,'active':c.active} for c in available_companies(s,user,include_inactive=True)],'user':user_json(user),'csrf':session.csrf}
 
+def hidden_bank_cards(s, accounts):
+    keys = {setting_key(s, f'hidden_account_card_{a.id}'): a.id for a in accounts if a.kind == 'bank'}
+    if not keys:
+        return set()
+    return {keys[key] for key in s.scalars(select(Setting.key).where(Setting.key.in_(keys), Setting.value == '1'))}
+
+
 @app.get('/api/bootstrap')
 def bootstrap(request:Request):
     with unit() as s:
@@ -286,7 +293,9 @@ def bootstrap(request:Request):
         companies=[{'id':x.id,'code':x.code,'name':x.name} for x in available_companies(s,user)]
         from .bank_statement_guard import unreconciled_account_counts
         pending=unreconciled_account_counts(s) if company_role(user)!='sales' and {'view','ledger','pay_bank'}&perms_of(user) else {}
-        a=[{'id':a.id,'name':a.name,'kind':a.kind,'currency':a.currency,'company_id':a.company_id,'opening_date':str(a.opening_date),'unreconciled_statements':pending.get(a.id,0)} for a in s.scalars(select(Account).where(Account.archived==False).order_by(Account.name))]
+        accounts=list(s.scalars(select(Account).where(Account.archived==False).order_by(Account.name)))
+        hidden=hidden_bank_cards(s, accounts)
+        a=[{'id':a.id,'name':a.name,'kind':a.kind,'currency':a.currency,'company_id':a.company_id,'opening_date':str(a.opening_date),'hidden_from_list':a.id in hidden,'unreconciled_statements':pending.get(a.id,0)} for a in accounts]
         categories=select(Category).order_by(Category.id)
         if company_role(user)=='sales' and user.role not in HOLDING_ROLES:
             categories=categories.where(Category.type=='income')
@@ -322,14 +331,13 @@ def accounts(request:Request,archived:bool=False,include_statement_balance:bool=
         accounts=list(s.scalars(select(Account).where(Account.archived==archived).order_by(Account.id)))
         balances=batch_account_balances(s,accounts)
         holds=read_pending_bank_debit_holds(s,accounts,marker_counts=marker_counts)
-        card_keys={a.id:setting_key(s,f'hidden_account_card_{a.id}') for a in accounts}
-        hidden=set(s.scalars(select(Setting.key).where(Setting.key.in_(card_keys.values()),Setting.value=='1'))) if card_keys else set()
+        hidden=hidden_bank_cards(s, accounts)
         sources=account_statement_balances(s,user,accounts,today()) if include_statement_balance else {}
         for a in accounts:
             balance=balances[a.id];hold=holds[a.id]
             result.append({'id':a.id,'name':a.name,'kind':a.kind,'currency':a.currency,'company_id':a.company_id,'opening':money(a.opening),
                  'balance':money(balance),'opening_date':str(a.opening_date),'allow_overdraft':a.allow_overdraft,'archived':a.archived,
-                 'hidden_from_list':card_keys[a.id] in hidden,
+                 'hidden_from_list':a.id in hidden,
                  **({'statement_balance':sources.get(a.id)} if include_statement_balance else {}),
                  'unreconciled_statements':pending.get(a.id,0),'bank_pending_debits':money(hold),'spendable_balance':money(balance-hold)})
         return result

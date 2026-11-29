@@ -25,8 +25,9 @@ const r = props.request;
 const state = createSaveState(r);
 const sentMode = state.mode === 'sent';
 // По умолчанию — банковский счёт выбранной валюты, затем касса, затем любой счёт.
-const firstAccount = props.boot.accounts.find(a => a.currency === props.currency && a.kind === 'bank')
-  || props.boot.accounts.find(a => a.currency === props.currency && ['bank', 'cash'].includes(a.kind)) || props.boot.accounts.find(a => ['bank', 'cash'].includes(a.kind));
+const selectable = computed(() => props.boot.accounts.filter(a => !a.hidden_from_list || a.id === r?.account_id));
+const firstAccount = selectable.value.find(a => a.currency === props.currency && a.kind === 'bank')
+  || selectable.value.find(a => a.currency === props.currency && ['bank', 'cash'].includes(a.kind)) || selectable.value.find(a => ['bank', 'cash'].includes(a.kind));
 const form = ref(r ? {
   channel: r.channel || r.account_kind, currency: r.currency, account_id: r.account_id, category_id: r.category_id,
   amount: r.amount, counterparty: r.counterparty, purpose: r.purpose, priority: r.priority, date: r.date, project: r.project || '', department: r.department || '', reason: '', cash_funding: cashFundingBody(r.cash_funding),
@@ -50,7 +51,7 @@ const departmentOptions=computed(()=>departmentCatalog.value.filter(x=>x.active|
 const openedCompanyId = props.company?.id;
 const fundingFrozen = computed(() => !!r?.cash_funding && r.cash_funding.state !== 'unfunded');
 const batchFunding = computed(() => form.value.cash_funding?.mode === 'batch');
-const fundingAccounts = computed(() => fundingBankAccounts(props.boot.accounts, form.value.currency, props.company?.id));
+const fundingAccounts = computed(() => fundingBankAccounts(props.boot.accounts.filter(a => !a.hidden_from_list || a.id === r?.cash_funding?.bank_account_id), form.value.currency, props.company?.id));
 const paymentMethod = computed({get: () => form.value.cash_funding ? 'cash_bank' : form.value.channel, set: value => {
   if (fundingFrozen.value) return;
   if (value === 'cash_bank' && form.value.cash_funding) return;
@@ -127,7 +128,7 @@ watch(() => [partyInn.value, props.company?.id], ([inn, companyId], [, previousC
   }, 300);
 });
 
-const accountOptions = computed(() => accountsFor(props.boot.accounts, form.value.channel, form.value.currency));
+const accountOptions = computed(() => accountsFor(selectable.value, form.value.channel, form.value.currency));
 // Подсказка следует реальному счёту, как и серверная проверка валюты/канала.
 // ИНН уже необязателен; смена счёта не должна стирать введённые реквизиты.
 const foreignBank = computed(() => {
