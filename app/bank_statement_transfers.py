@@ -74,6 +74,25 @@ def _candidates(s, target, batch, account):
             continue
         confirmed = bool(known and target.correspondent_account in known)
         yield entry, other, confirmed
+    yield from _conversion_candidates(s, target, batch, account, used, deleted)
+
+
+def _conversion_candidates(s, target, batch, account, used, deleted):
+    """Конвертация 2.38: сумы уходят с сумового счёта, а валюта приходит на валютный счёт заявки отдельными
+    операциями. Строку списания сумов связывают с операцией продажи сумов, строку зачисления валюты — с операцией
+    покупки валюты. Новых операций не создаётся; другая сторона всегда «не подтверждена», решает пользователь."""
+    from .treasury_models import FxConversion
+    leg = FxConversion.sell_ledger_id if target.direction == 'out' else FxConversion.buy_ledger_id
+    rows = s.execute(select(Ledger, FxConversion).join(FxConversion, leg == Ledger.id).where(
+        FxConversion.state == 'done', Ledger.account_id == account.id, Ledger.kind == target.direction,
+        Ledger.date == target.date, Ledger.amount == target.amount, Ledger.reversal_of.is_(None)))
+    for entry, conversion in rows:
+        if entry.id in used or entry.id in deleted or not s.scalar(effective_cashflows(s).where(Ledger.id == entry.id)):
+            continue
+        other = s.get(Account, conversion.to_account_id if target.direction == 'out' else conversion.from_account_id)
+        if not other or other.company_id != batch.company_id:
+            continue
+        yield entry, other, False
 
 
 def _token(user, line, batch, account, entry, other, confirmed):

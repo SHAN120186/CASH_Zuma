@@ -37,6 +37,7 @@ jobs:
       - run: python -m unittest tests.test_request_number_search -q
       - run: python -m unittest tests.test_request_form_rules -q
       - run: python -m unittest tests.test_treasury -q
+      - run: python -m unittest tests.test_treasury_legacy -q
       - run: python -m unittest tests.test_company_category_catalog -q
       - run: python -m unittest tests.test_request_batch_performance -q
       - run: python -m unittest tests.test_request_read_performance -q
@@ -135,6 +136,7 @@ jobs:
       - run: python -m unittest tests.test_request_number_search -q
       - run: python -m unittest tests.test_request_form_rules -q
       - run: python -m unittest tests.test_treasury -q
+      - run: python -m unittest tests.test_treasury_legacy -q
       - run: python -m unittest tests.test_company_category_catalog -q
       - run: python -m unittest tests.test_director_limits -q
       - run: python -m unittest tests.test_finance_author_workflow -q

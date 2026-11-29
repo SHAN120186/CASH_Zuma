@@ -151,22 +151,6 @@ const cardProblem = computed(() => {
     return N_('Выберите статью комиссии за оплату корпоративной картой.');
   return '';
 });
-const cardBalance = ref(null), cardBalanceError = ref('');
-let balanceTimer = null, balanceKey = '';
-watch(() => cardMode.value ? [form.value.account_id, cardFigures.value?.amount || '', form.value.card?.fee_percent ?? ''].join('|') : '', value => {
-  clearTimeout(balanceTimer); balanceKey = value;
-  const accountId = form.value.account_id;
-  if (!value || !accountId) { cardBalance.value = null; return; }
-  balanceTimer = setTimeout(async () => {
-    const params = new URLSearchParams({account_id: String(accountId)});
-    if (cardFigures.value && !cardFigures.value.error) { params.set('amount', cardFigures.value.amount); params.set('fee_percent', String(form.value.card?.fee_percent || '0').replace(',', '.')); }
-    if (state.id != null) params.set('request_id', String(state.id));
-    try {
-      const result = await props.api('/api/treasury/card-balance?' + params);
-      if (balanceKey === value) { cardBalance.value = result; cardBalanceError.value = ''; }
-    } catch (e) { if (balanceKey === value) { cardBalance.value = null; cardBalanceError.value = e.message; } }
-  }, 300);
-}, {immediate: true});
 const earliest = computed(() => minDue(dues.value, form.value.priority));
 const earliestLabel = computed(() => earliest.value ? earliest.value.split('-').reverse().join('.') : '');
 const title = computed(() => r ? tx('Изменить {number}', {number: r.number}) : number.value ? tx('Черновик {number}', {number: number.value}) : tx('Новая заявка на оплату'));
@@ -304,7 +288,7 @@ onMounted(async () => {
     } catch { cardLoadFailed.value = true; }
   }
 });
-onUnmounted(() => { document.removeEventListener('keydown', onKey); clearTimeout(timer); clearTimeout(partyTimer); clearTimeout(balanceTimer); partySequence++; });
+onUnmounted(() => { document.removeEventListener('keydown', onKey); clearTimeout(timer); clearTimeout(partyTimer); partySequence++; });
 </script>
 
 <template>
@@ -323,22 +307,17 @@ onUnmounted(() => { document.removeEventListener('keydown', onKey); clearTimeout
           <small v-if="!accountOptions.length" class="field-error">{{ cardMode ? tx('Нет корпоративной карты в выбранной валюте. Добавьте её в разделе «Банк и касса».') : tx('Нет счёта для выбранного канала и валюты.') }}</small></label>
         <section v-if="cardMode" class="wide treasury-card-editor" :aria-label="tx('Оплата корпоративной картой')">
           <div class="form-grid">
-            <label>{{ tx('Остаток по карте') }}<input :value="cardBalance ? money(cardBalance.balance) + ' ' + cardBalance.currency : '—'" readonly aria-readonly="true" tabindex="-1"></label>
-            <label>{{ tx('Доступно с учётом резервов') }}<input :value="cardBalance ? money(cardBalance.available) + ' ' + cardBalance.currency : '—'" readonly aria-readonly="true" tabindex="-1">
-              <small v-if="cardBalance && Number(cardBalance.reserved) > 0" class="sub">{{ tx('Зарезервировано утверждёнными заявками: {value}', {value: money(cardBalance.reserved)}) }}</small></label>
             <template v-if="form.card">
-              <label>{{ tx('Комиссия банка, %') }}<input v-model="form.card.fee_percent" inputmode="decimal" pattern="[0-9]+([.,][0-9]{1,2})?" required></label>
+              <label>{{ tx('Комиссия банка, % (необязательно)') }}<input v-model="form.card.fee_percent" inputmode="decimal" pattern="[0-9]+([.,][0-9]{1,2})?"></label>
               <label>{{ tx('Статья комиссии') }}<select v-model="form.card.fee_category_id"><option :value="null">{{ tx('Без комиссии') }}</option><option v-for="category in feeCategories" :key="category.id" :value="category.id">{{ category.name }}</option></select></label>
             </template>
           </div>
           <p v-if="cardFigures && !cardFigures.error" class="notice" aria-live="polite">{{ tx('Комиссия: {fee}. Всего спишется с карты: {total} {currency}.', {fee: money(cardFigures.fee_amount), total: money(cardFigures.total), currency: form.currency}) }}</p>
-          <p v-if="cardBalance && cardBalance.enough === false" class="warning" role="status">{{ tx('Сумма оплаты с комиссией больше доступного остатка карты на {shortage} {currency}. Оплату не проведут, пока карту не пополнят.', {shortage: money(cardBalance.shortage), currency: cardBalance.currency}) }}</p>
-          <p v-if="cardBalanceError" class="field-error" role="status">{{ tx(cardBalanceError) }}</p>
           <p v-if="cardProblem && (form.card || !cardLoadFailed)" class="field-error" role="status">{{ tx(cardProblem) }}</p>
           <p v-if="cardLoadFailed" class="sub">{{ tx('Параметры комиссии карты не загрузились: при сохранении останутся прежние.') }}</p>
-          <small class="sub">{{ tx('Остаток карты фиксируется в заявке при сохранении. Оплату и комиссию проводит расчётный бухгалтер, затем оплата попадает в реестр контроля бухгалтерии.') }}</small>
+          <small class="sub">{{ tx('Оплату картой и комиссию отмечает расчётный бухгалтер в карточке заявки.') }}</small>
         </section>
-        <p v-if="fxRequest" class="wide form-note treasury-fx-note">{{ tx('Валютная заявка: после согласования в карточке планируются конвертация сумов через блочный счёт, зачисление валюты и оплата поставщику, в том числе частями.') }}</p>
+        <p v-if="fxRequest" class="wide form-note treasury-fx-note">{{ tx('Валютная заявка: после утверждения валюту покупают кнопкой «Конвертация» в карточке заявки, затем заявку оплачивают обычным «Факт оплаты».') }}</p>
         <label>{{ tx('Отдел') }}<select v-model="form.department"><option value="">{{ tx('Выберите отдел') }}</option><option v-for="item in departmentOptions" :key="item.code" :value="item.code">{{lang==='uz'&&item.name_uz?item.name_uz:tx(item.name_ru)}}</option></select></label>
         <label>{{ tx('Статья расходов') }}<select v-model="form.category_id" required><option v-for="c in outcomeCategories" :key="c.id" :value="c.id">{{ c.name }}</option></select></label>
         <section v-if="form.cash_funding" class="wide cash-funding-editor" :aria-label="tx('Получение наличных из банка')">
