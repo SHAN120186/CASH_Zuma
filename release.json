@@ -1,7 +1,8 @@
 {
-  "version": "2.38.0",
+  "version": "2.38.1",
   "date": "2026-11-29",
   "changes": [
+    "Публикация на Render включается сама после зелёных проверок GitHub для main (раньше — только вручную).",
     "Раздел «Казначейство» убран: реестр контроля карт и отчёт по картам и валюте больше не нужны, всё делается в карточке заявки.",
     "Корпоративная карта: в заявке больше нет остатков карты, они видны в «Банк и касса». Процент комиссии необязателен. Для «Оплачено картой» нужна только дата; номер чека и комиссия — по желанию.",
     "Долларовая заявка: кнопка «Конвертация» в карточке утверждённой заявки покупает валюту одним шагом, без блочного счёта: счёт в сумах, сумма и курс. Видно, сколько нужно, куплено и не хватает; поставщику заявку оплачивают обычным «Факт оплаты».",
@@ -187,6 +188,7 @@
     "Длинные названия файлов и кнопки выбора шаблона переносятся на узком экране. В ТЭО дата архива отдельно обозначена и не подменяет начало финансового прогноза."
   ],
   "changes_uz": [
+    "Render’dagi nashr main uchun GitHub tekshiruvlari muvaffaqiyatli oʻtgach avtomatik boshlanadi (avval faqat qoʻlda).",
     "«Gʻaznachilik» boʻlimi olib tashlandi: kartalar nazorati reyestri va kartalar hamda valyuta boʻyicha hisobot endi kerak emas, hammasi ariza kartochkasida bajariladi.",
     "Korporativ karta: arizada karta qoldiqlari endi koʻrsatilmaydi, ular «Bank va kassa»da koʻrinadi. Komissiya foizi majburiy emas. Karta bilan toʻlovni belgilash uchun faqat sana kerak; chek raqami va komissiya ixtiyoriy.",
     "Dollar arizasi: tasdiqlangan ariza kartochkasidagi «Konvertatsiya» tugmasi valyutani bir qadamda, blok hisobsiz sotib oladi: soʻm hisobi, summa va kurs. Qancha kerakligi, qancha sotib olingani va qancha yetishmasligi koʻrinadi; yetkazib beruvchiga ariza oddiy «Toʻlov fakti» bilan toʻlanadi.",
