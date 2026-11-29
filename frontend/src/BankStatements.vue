@@ -51,6 +51,7 @@ watch(() => [preview.value, preview.value?.preview_token], () => {
   emit('draft-change', draft ? {id:draft.id, account:draft.account, companyId:props.companyId, token:draft.preview_token} : null);
 }, {flush:'sync'});
 const bankAccounts = computed(() => props.accounts.filter(a => a.kind === 'bank' && !a.archived));
+const uploadAccounts = computed(() => bankAccounts.value.filter(a => !a.hidden_from_list));
 const unreconciledAccounts = computed(() => bankAccounts.value.filter(a => Number(a.unreconciled_statements || 0) > 0));
 const account = computed(() => bankAccounts.value.find(a => String(a.id) === String(accountId.value)));
 const validSelection = computed(() => !!account.value && !!currency.value && account.value.currency === currency.value);
@@ -602,7 +603,7 @@ async function refreshUncertain() {
 function upload(event) {
   const file = event.target.files?.[0];
   event.target.value = '';
-  if (file) return prepareUpload(file, bankAccounts.value.length === 1 ? accountId.value : '');
+  if (file) return prepareUpload(file, uploadAccounts.value.length === 1 ? String(uploadAccounts.value[0].id) : '');
 }
 
 async function selectUploadAccount(event) {
@@ -709,14 +710,14 @@ async function confirmAndPost(event) {
     <div class="card-h"><h2 id="bank-statements-title">{{tx('Банковские выписки')}}</h2></div>
     <div class="card-b">
       <div v-if="canImport" class="bank-fields">
-        <button type="button" :disabled="busy || reprocessBusy || !bankAccounts.length" @click="fileInput?.click()">{{tx('Загрузить выписку')}}</button>
-        <input ref="fileInput" hidden type="file" accept=".xlsx,.xls,.html,.htm" :disabled="busy || reprocessBusy || !bankAccounts.length" @change="upload">
-        <span v-if="bankAccounts.length === 1" class="sub">{{account?.name}} · {{account?.currency}}</span>
+        <button type="button" :disabled="busy || reprocessBusy || !uploadAccounts.length" @click="fileInput?.click()">{{tx('Загрузить выписку')}}</button>
+        <input ref="fileInput" hidden type="file" accept=".xlsx,.xls,.html,.htm" :disabled="busy || reprocessBusy || !uploadAccounts.length" @change="upload">
+        <span v-if="uploadAccounts.length === 1" class="sub">{{uploadAccounts[0].name}} · {{uploadAccounts[0].currency}}</span>
       </div>
-      <p v-if="canImport && !bankAccounts.length" class="sub">{{tx('Для загрузки выписки нужен действующий банковский счёт.')}}</p>
+      <p v-if="canImport && !uploadAccounts.length" class="sub">{{tx('Для загрузки выписки нужен действующий банковский счёт.')}}</p>
       <p v-else-if="canImport && !preview && !postingResult && !pendingFile" class="sub">{{tx('Загрузите файл XLSX, XLS или HTML. Сайт рассчитает остатки и сверит платежи с заявками.')}}</p>
       <div v-if="pendingFile" class="bank-fields">
-        <label>{{tx('Выберите банковский счёт для этой выписки.')}}<select :value="''" :disabled="busy || reprocessBusy" @change="selectUploadAccount"><option value="" disabled>{{tx('Выберите счёт')}}</option><option v-for="a in bankAccounts" :key="a.id" :value="String(a.id)">{{a.name}} · {{a.currency}}</option></select></label>
+        <label>{{tx('Выберите банковский счёт для этой выписки.')}}<select :value="''" :disabled="busy || reprocessBusy" @change="selectUploadAccount"><option value="" disabled>{{tx('Выберите счёт')}}</option><option v-for="a in uploadAccounts" :key="a.id" :value="String(a.id)">{{a.name}} · {{a.currency}}</option></select></label>
         <span>{{pendingFile.name}}</span>
       </div>
       <p v-if="busy" role="status">{{tx('Обрабатываем выписку…')}}</p>

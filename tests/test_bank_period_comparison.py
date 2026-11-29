@@ -85,6 +85,9 @@ class PeriodComparisonTests(BankStatementTests):
             result=finance.post(url,json={'hidden':hidden},headers=headers)
             self.assertEqual(result.status_code,200,result.text)
             self.assertEqual(card(payer,auth),dict(original,hidden_from_list=hidden))
+            for client, session in ((finance,headers),(payer,auth)):
+                options=client.get('/api/bootstrap',headers=session).json()['accounts']
+                self.assertEqual(next(a for a in options if a['id']==self.acc)['hidden_from_list'],hidden)
         self.assertIn(self.acc,[a['id'] for a in self.client.get('/api/bootstrap').json()['accounts']])
 
     def test_card_uses_latest_visible_bank_day_and_keeps_ledger_independent(self):
