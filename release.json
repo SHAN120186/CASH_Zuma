@@ -1,7 +1,8 @@
 {
-  "version": "2.37.1",
+  "version": "2.37.2",
   "date": "2026-11-29",
   "changes": [
+    "Скрытые банковские счета исключены из выбора в новых заявках и загрузке выписок для всех сотрудников компании.",
     "После сторно действующий чек защищён от повторной оплаты другой заявки. Зачисление по конвертации и поступление в журнале проверяют один и тот же банковский документ.",
     "В валютном отчёте учитывается дата первой отправки заявки. В реестре карт можно открыть следующие оплаты кнопкой «Показать ещё».",
     "Вторая проверка казначейства уточнила остаток исходной заявки при частичной оплате, сверку комиссии карты и валютный отчёт на конец периода.",
@@ -180,6 +181,7 @@
     "Длинные названия файлов и кнопки выбора шаблона переносятся на узком экране. В ТЭО дата архива отдельно обозначена и не подменяет начало финансового прогноза."
   ],
   "changes_uz": [
+    "Kompaniyaning barcha xodimlari uchun yashirilgan bank hisoblari yangi ariza va bank koʻchirmasini yuklashda tanlovdan chiqarildi.",
     "Stornodan keyin faol chek bilan boshqa arizani takroran toʻlab boʻlmaydi. Konvertatsiya va jurnaldagi kirim bir xil bank hujjatini tekshiradi.",
     "Valyuta hisobotida ariza birinchi marta tasdiqlashga yuborilgan sana hisobga olinadi. Kartalar reyestrida keyingi toʻlovlar «Yana koʻrsatish» tugmasi orqali ochiladi.",
     "G‘aznachilikning ikkinchi tekshiruvida qisman to‘lovda asosiy ariza qoldig‘i, karta komissiyasini solishtirish va davr oxiridagi valyuta hisoboti aniqlashtirildi.",
