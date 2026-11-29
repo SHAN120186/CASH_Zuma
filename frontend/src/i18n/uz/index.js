@@ -15,11 +15,12 @@ import counterparties from './counterparties.js';
 import cashflowOsv, {patterns as cashflowOsvPatterns} from './cashflow_osv.js';
 import bankStatements from './bank_statements.js';
 import bankRuleAllocation from './bank_rule_allocation.js';
+import bankRequestLinks from './bank_request_links.js';
 import cashFunding from './cash_funding.js';
 import companyControls from './company_controls.js';
 import treasury, {patterns as treasuryPatterns} from './treasury.js';
 
-export const sources = {budgetImport, catalogs, common, app, reports, overview, requests, admin, server, counterparties, cashflow_osv: cashflowOsv, bank_statements:bankStatements, bank_rule_allocation:bankRuleAllocation, cash_funding:cashFunding,company_controls:companyControls,treasury};
-export const entries = Object.assign({}, budgetImport, catalogs, cashflowOsv, counterparties, server, admin, requests, overview, reports, app, common, bankStatements, bankRuleAllocation, cashFunding,companyControls,treasury);
+export const sources = {budgetImport, catalogs, common, app, reports, overview, requests, admin, server, counterparties, cashflow_osv: cashflowOsv, bank_statements:bankStatements, bank_rule_allocation:bankRuleAllocation, bank_request_links:bankRequestLinks, cash_funding:cashFunding,company_controls:companyControls,treasury};
+export const entries = Object.assign({}, budgetImport, catalogs, cashflowOsv, counterparties, server, admin, requests, overview, reports, app, common, bankStatements, bankRuleAllocation, bankRequestLinks, cashFunding,companyControls,treasury);
 export const patterns = [...cashflowOsvPatterns, ...commonPatterns, ...appPatterns, ...reportsPatterns,
   ...overviewPatterns, ...requestsPatterns, ...adminPatterns, ...serverPatterns, ...treasuryPatterns];
