@@ -504,11 +504,22 @@ def backdated_flags(s,r):
 
 # 2.39.0: кто переводил заявку в валюту на проверке, не согласует её на этапах финансового директора и директора.
 CURRENCY_PLAN_ACTION='Заявка переведена в валюту'
+# 2.40.0: смена банка оплаты не правка заявки — её нет в PARTICIPANT_ACTIONS и EDIT_ACTIONS (request_payment_account).
+PAYMENT_ACCOUNT_ACTION='Сменён банк оплаты'
 
 def converters_of(s,r):
     """Все, кто когда-либо переводил заявку в валюту (по журналу заявки)."""
-    return set(s.scalars(select(Audit.user_id).where(Audit.entity=='request',Audit.entity_id==str(r.id),
-                                                      Audit.action==CURRENCY_PLAN_ACTION,Audit.user_id.is_not(None))))
+    return converters_for(s,[r.id]).get(r.id,set())
+
+def converters_for(s,ids):
+    """То же для списка заявок одним запросом: {id заявки: {id пользователей}}."""
+    if not ids:return {}
+    result={}
+    for entity_id,user_id in s.execute(select(Audit.entity_id,Audit.user_id).where(
+            Audit.entity=='request',Audit.entity_id.in_([str(i) for i in ids]),Audit.action==CURRENCY_PLAN_ACTION,
+            Audit.user_id.is_not(None))):
+        result.setdefault(int(entity_id),set()).add(user_id)
+    return result
 
 def participant_journal(ids):
     """Exact request/legacy-document boundary shared by the two read paths."""
@@ -617,11 +628,13 @@ def request_budget_totals(s,category_ids,months):
     return result
 
 
-def request_reference_query(ids=None, *, department_key=None):
+def request_reference_query(ids=None, *, department_key=None, hidden_card_key=None):
     """Scoped references, optionally used as the paginated list query itself.
 
     A missing/foreign category remains an error in request_batch, rather than
     silently removing the request from the list or changing its total.
+    With ``hidden_card_key`` (2.40.0) column 7 is the request account's hidden
+    card flag, so lists show «old bank» without one query per request.
     """
     bank=aliased(Account);fee=aliased(Category)
     query=(select(PaymentRequest,Account,Category,CashFunding,bank,fee).select_from(PaymentRequest)
@@ -631,6 +644,10 @@ def request_reference_query(ids=None, *, department_key=None):
     if ids is not None:query=query.where(PaymentRequest.id.in_(ids))
     if department_key is not None:
         query=query.add_columns(Setting).outerjoin(Setting,Setting.key==department_key)
+        if hidden_card_key is not None:
+            hidden=aliased(Setting,name='hidden_card')
+            query=query.add_columns(hidden.value).outerjoin(hidden,and_(
+                hidden.key==literal(hidden_card_key,String).concat(cast(Account.id,String)),hidden.value=='1'))
     return query
 
 
@@ -640,13 +657,19 @@ def request_batch(s,requests,*,documents=None,journal_rows=None,references=None)
     from collections import defaultdict
     ids=[r.id for r in requests]
     if not ids:return None
-    if references is None:references=s.execute(request_reference_query(ids,department_key=setting_key(s,'departments')))
-    accounts={};categories={};fundings={};departments=None
+    from .request_payment_account import HIDDEN_CARD_KEY,hidden_card_ids
+    if references is None:references=s.execute(request_reference_query(ids,department_key=setting_key(s,'departments'),
+                                                                      hidden_card_key=setting_key(s,HIDDEN_CARD_KEY)))
+    accounts={};categories={};fundings={};departments=None;hidden_accounts=None
     for reference in references:
         _,account,category,funding,bank_account,fee_category=reference[:6]
         if departments is None and len(reference)>6:
             from .department_catalog import from_row
             departments=from_row(reference[6])['items']
+        if len(reference)>7:
+            # Старый банк (2.40.0): признак скрытой карточки счёта заявки пришёл тем же запросом.
+            if hidden_accounts is None:hidden_accounts=set()
+            if account and account.kind=='bank' and reference[7]=='1':hidden_accounts.add(account.id)
         if account:accounts[account.id]=account
         if category:categories[category.id]=category
         if funding:fundings[funding.request_id]=funding
@@ -655,6 +678,7 @@ def request_batch(s,requests,*,documents=None,journal_rows=None,references=None)
     category_ids={r.category_id for r in requests}
     category_ids.update(f.fee_category_id for f in fundings.values())
     for r in requests:get(s,Account,r.account_id);get(s,Category,r.category_id)
+    if hidden_accounts is None:hidden_accounts=hidden_card_ids(s,[accounts.get(r.account_id) for r in requests])
     months={str(r.due_date)[:7] for r in requests}
     totals=request_budget_totals(s,category_ids,months)
     docs=defaultdict(list);paid_dates=None
@@ -674,7 +698,7 @@ def request_batch(s,requests,*,documents=None,journal_rows=None,references=None)
             paid_dates.setdefault(rid,day)
     participant_history,paid_audits=request_participant_history(s,ids,journal_rows=journal_rows)
     # 2.39.0: кто перевёл заявку в валюту на проверке — одним запросом на список, а не по заявке.
-    return {'accounts':accounts,'categories':categories,'fundings':fundings,'participant_history':participant_history,'departments':departments if departments is not None else department_catalog(s)['items'],**totals,'documents':docs,'paid_dates':paid_dates,'paid_audits':paid_audits}
+    return {'accounts':accounts,'categories':categories,'fundings':fundings,'hidden_accounts':hidden_accounts,'participant_history':participant_history,'departments':departments if departments is not None else department_catalog(s)['items'],**totals,'documents':docs,'paid_dates':paid_dates,'paid_audits':paid_audits}
 
 
 def batch_budget_state(batch,r,account,extra=0,exclude_request=None):
@@ -767,6 +791,11 @@ def post_ledger(s,u,data,*,bank_statement_fact=False,bank_statement_import=False
         # Право и разделение обязанностей проверяются до любых сведений о заявке.
         req=get(s,PaymentRequest,data.request_id)
         check_payer(s,u,req)
+        if manual_payment:
+            # 2.40.0: списание по этой заявке уже учтено выпиской — его привязывают, а не платят второй раз.
+            # Проверка идёт после прав плательщика: посторонний не узнаёт о журнале банка.
+            from .payment_guards import refuse_posted_statement_debit
+            refuse_posted_statement_debit(s,req)
         # Manual payment is independent of statement review; approval, actual
         # funds and duplicate-payment checks below remain authoritative.
     if data.date>today():raise HTTPException(422,'Будущий платёж — это заявка или ожидаемое поступление, а не факт.')

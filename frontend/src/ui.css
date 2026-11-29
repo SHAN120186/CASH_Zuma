@@ -654,6 +654,7 @@ button:active:not(:disabled),.button:active{transform:translateY(1px)}
 .rq-kv{display:grid;grid-template-columns:max-content 1fr;gap:6px 18px;margin:14px 0;font-size:14px}
 .rq-kv dt{color:var(--mut);font-weight:700}
 .rq-kv dd{margin:0;overflow-wrap:anywhere}
+.rq-kv .rq-old-bank{margin-left:8px;white-space:normal}
 .rq-sec{margin:18px 0 8px;font-size:15px}
 .rq-docs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
 .rq-doc{border:1px solid var(--line);border-radius:14px;padding:12px;display:grid;gap:8px;align-content:start;min-width:0}

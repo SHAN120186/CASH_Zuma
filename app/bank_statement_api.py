@@ -11,7 +11,6 @@ from decimal import Decimal
 from hashlib import sha256
 import hmac
 import json
-import re
 from types import SimpleNamespace
 from urllib.parse import unquote
 
@@ -41,13 +40,13 @@ from .bank_statement_guard import (matching_payment_date, accounted_line_ids, se
     unreconciled_batch_ids, CREATED_BANK_STATUSES, REQUEST_PAID_BANK_STATUSES)
 from .bank_statement_interest import classify_interest, post_interest
 from .bank_statement_reprocess_payments import classify_reprocess_payments, process_reprocess_payments
+from .bank_statement_request_number import REQUEST_ID, PREDATES_APPROVAL, named_before_approval, number_matches, request_numbers
 from .bank_statement_expenses import annotate_expense_rows, sanitize_request_fields
 from .bank_statement_category_rules import annotate_budget_fallbacks, load_rules
 from .bank_statement_cash_funding import (CANDIDATE as FUNDING_CANDIDATE, MATCHED as FUNDING_MATCHED,
     binding as funding_binding, accounted_funding_line_ids, classify_cash_funding, process_cash_funding)
 
 router = APIRouter()
-REQUEST_ID = re.compile(r'(?<![A-Za-z0-9])CF-0*([1-9][0-9]*)(?![A-Za-z0-9])', re.I)
 DRAFT_REFRESH_ACTION = 'Обновлён предпросмотр банковской выписки'
 NEW_POSTING_STATUSES = {'auto_pay_candidate', 'income_candidate', 'fee_candidate', 'interest_candidate', 'outgoing_candidate'}
 LINK_POSTING_STATUSES = {'income_matched_candidate', 'fee_existing', 'interest_existing', 'other_matched_candidate', FUNDING_CANDIDATE}
@@ -207,9 +206,11 @@ def _can_read_requests(user):
 def _classify(s, lines, account, previous, user):
     """Match unique requests using planned or proven actual payment dates.
 
-    Approved requests still require the planned date. Paid requests can also
-    match the date of their active ledger payment; they are only linked, never
-    paid again. A request number in the purpose must agree when present.
+    Approved requests match the planned date, or (2.40.0) any bank date not
+    earlier than approval when the purpose names only that request (CF key).
+    Paid requests can also match the date of their active ledger payment; they
+    are only linked, never paid again. A request number in the purpose must
+    agree when present.
     """
     counts = Counter(line.fingerprint for line in lines)
     # Overlapping IABS reports can spell names differently or omit an INN.
@@ -253,7 +254,13 @@ def _classify(s, lines, account, previous, user):
                 and req.counterparty_inn == line.correspondent_inn
                 and req.amount == line.amount
                 and (req.due_date == line.date
-                     or (req.status == 'paid' and line.date in actual_dates.get(req.id, set()))))
+                     or (req.status == 'paid' and line.date in actual_dates.get(req.id, set()))
+                     or number_matches(line, req)))
+
+    def plausible(line, req):
+        # A debit naming an approved request before its approval is never a
+        # candidate, yet any other line for that request must stay in review.
+        return matches_request(line, req) or named_before_approval(line, req)
     used_batch = or_(BankStatementBatch.status == 'committed',
         (BankStatementBatch.status == 'preview') & BankStatementLine.classification.like('paid:%')
         & BankStatementLine.batch_id.not_in({line.batch_id for line in lines}))
@@ -268,13 +275,13 @@ def _classify(s, lines, account, previous, user):
     # Count all plausible pairs before choosing any. Even an already-linked
     # request or a duplicate bank row makes an otherwise identical pair unsafe.
     pairs = {line.id: [r for r in requests.values() if matches_request(line, r)] for line in lines}
-    reverse = Counter(r.id for matches in pairs.values() for r in matches)
+    reverse = Counter(r.id for line in lines for r in requests.values() if plausible(line, r))
     past_lines = s.scalars(select(BankStatementLine).join(BankStatementBatch,
         BankStatementBatch.id == BankStatementLine.batch_id).where(BankStatementBatch.status == 'committed',
         BankStatementLine.account_id == account.id, BankStatementLine.direction == 'out'))
     for past in past_lines:
         for req in requests.values():
-            if matches_request(past, req):
+            if plausible(past, req):
                 reverse[req.id] += 1
     for line in lines:
         if bank_document(line) in earlier_documents and not previous.get(line.fingerprint):
@@ -319,7 +326,13 @@ def _classify(s, lines, account, previous, user):
             line.status = 'review'; line.reason = 'В назначении указано несколько заявок.'; continue
         candidates = pairs[line.id]
         if len(candidates) != 1 or reverse[candidates[0].id] != 1:
-            line.status = 'review'; line.reason = 'Нет взаимно однозначного совпадения счёта, суммы, ИНН и даты заявки.'; continue
+            named = requests.get(next(iter(bank_ids))) if bank_ids else None
+            line.status = 'review'
+            line.reason = (PREDATES_APPROVAL if not candidates and named is not None
+                           and named_before_approval(line, named) and _can_read_requests(user)
+                           and can_view_request(s, user, named)
+                           else 'Нет взаимно однозначного совпадения счёта, суммы, ИНН и даты заявки.')
+            continue
         direct = candidates[0]
         if not _can_read_requests(user) or not can_view_request(s, user, direct):
             line.status = 'review'; line.reason = 'Нет взаимно однозначного совпадения счёта, суммы, ИНН и даты заявки.'; continue
@@ -479,6 +492,9 @@ def _evaluated(s, batch, lines, account, user, fee_category_id, *, reprocess=Fal
                         if key in ('status', 'reason', 'category_id', 'category_source', 'category_name', 'category_code', 'receipt_id', 'ledger_id', 'attach_receipt',
                                    'request_id', 'request_version', 'category_rule_ids', 'category_rule_status',
                                    'category_rule_revision', 'category_rule_budget_policy', 'category_rule_budget_over', 'intended_category_id', 'cash_funding')})
+        if not reprocess and row['status'] == 'review' and line.reason == PREDATES_APPROVAL:
+            # Just classified: the request number explains this debit best.
+            row['reason'] = PREDATES_APPROVAL
         rows.append(row)
     site_opening = (money(day_start_balance(s, account, batch.period_from))
                     if batch.period_from >= account.opening_date else None)
@@ -1151,7 +1167,11 @@ def candidates(id: int, request: Request, draft: bool = False):
             raise HTTPException(403, 'Для сопоставления нужен доступ к заявкам и операциям.')
         line = _draft_payment_line(s, id, user) if draft else _review_line(s, id)
         items = []
+        numbers = request_numbers(line.purpose)
         for req in _requests(s, line.account_id).values():
+            # 2.40.0: назначение называет другую заявку — эту ему не предлагаем.
+            if numbers and numbers != {req.id}:
+                continue
             if (req.status in ('approved', 'paid') and payee_candidate(line, req, draft)
                     and req.amount == line.amount and can_view_request(s, user, req)):
                 if draft:
@@ -1234,6 +1254,9 @@ def match(id: int, data: MatchInput, request: Request, draft: bool = False):
             raise HTTPException(409, 'Заявка изменилась или её счёт, сумма либо ИНН не совпадают.')
         if draft and req.status != 'paid':
             raise HTTPException(409, 'В черновике можно связать только уже оплаченную заявку.')
+        numbers = request_numbers(line.purpose)
+        if numbers and numbers != {req.id}:
+            raise HTTPException(409, 'В назначении указан номер другой заявки.')
         prior = s.scalar(select(BankStatementLine.id).join(BankStatementBatch,
             BankStatementBatch.id == BankStatementLine.batch_id).where(or_(BankStatementBatch.status == 'committed',
             (BankStatementBatch.status == 'preview') & BankStatementLine.classification.like('paid:%')),

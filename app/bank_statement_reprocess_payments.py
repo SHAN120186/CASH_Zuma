@@ -4,7 +4,6 @@ This module never grants write or payment rights. Preview is read-only. The
 caller must check the preview token and call the processor inside the shared
 write transaction and the *whole-statement* reconciliation savepoint.
 """
-import re
 from collections import Counter
 from types import SimpleNamespace
 
@@ -12,14 +11,13 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from .bank_statement_models import BankStatementBatch, BankStatementLine
+from .bank_statement_request_number import (REQUEST_ID, PREDATES_APPROVAL, named_before_approval,
+    number_matches, request_numbers)
 from .db import Ledger, PaymentRequest
 from .requests_api import can_view_request
 from .section_access import can_edit_section
 from .security import perms_of
 from .services import effective_cashflows, get, money, post_ledger
-
-
-REQUEST_ID = re.compile(r'(?<![A-Za-z0-9])CF-0*([1-9][0-9]*)(?![A-Za-z0-9])', re.I)
 
 
 def classify_reprocess_payments(s, batch, lines, account, user):
@@ -44,11 +42,16 @@ def classify_reprocess_payments(s, batch, lines, account, user):
     old_request_ids.update(line.request_id for line in lines if line.request_id is not None)
     all_lines = list(lines) + previous
     # All statuses, including hidden and already associated records, count
-    # towards ambiguity, just as on the first statement import.
+    # towards ambiguity, just as on the first statement import. The CF key
+    # (2.40.0) adds approved requests named alone in the purpose, paid by the
+    # bank not earlier than approval; a debit naming one before its approval
+    # is never a candidate but still makes another line for it ambiguous.
     pairs = {line.id: [req for req in requests if line.direction == 'out' and line.correspondent_inn
              and req.counterparty_inn == line.correspondent_inn and req.amount == line.amount
-             and req.due_date == line.date] for line in all_lines}
+             and (req.due_date == line.date or number_matches(line, req))] for line in all_lines}
     reverse = Counter(req.id for values in pairs.values() for req in values)
+    reverse.update(req.id for line in all_lines for req in requests if named_before_approval(line, req))
+    by_id = {req.id: req for req in requests}
     fingerprints = Counter(line.fingerprint for line in all_lines)
     result = {}
     for line in lines:
@@ -60,6 +63,11 @@ def classify_reprocess_payments(s, batch, lines, account, user):
             continue
         choices = pairs[line.id]
         if len(choices) != 1 or reverse[choices[0].id] != 1:
+            numbers = request_numbers(line.purpose)
+            named = by_id.get(next(iter(numbers))) if len(numbers) == 1 else None
+            if (not choices and named is not None and named_before_approval(line, named)
+                    and can_view_request(s, user, named)):
+                result[line.id] = {'status': 'review', 'reason': PREDATES_APPROVAL}
             continue
         req = choices[0]
         bank_ids = {int(value) for value in REQUEST_ID.findall(line.purpose or '')}

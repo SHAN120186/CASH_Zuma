@@ -39,6 +39,10 @@ jobs:
       - run: python -m unittest tests.test_treasury -q
       - run: python -m unittest tests.test_treasury_legacy -q
       - run: python -m unittest tests.test_treasury_plan -q
+      - run: python -m unittest tests.test_payment_guards -q
+      - run: python -m unittest tests.test_request_payment_account -q
+      - run: python -m unittest tests.test_bank_statement_cf_match -q
+      - run: python -m unittest tests.test_bank_statement_request_links -q
       - run: python -m unittest tests.test_company_category_catalog -q
       - run: python -m unittest tests.test_request_batch_performance -q
       - run: python -m unittest tests.test_request_read_performance -q
@@ -139,6 +143,10 @@ jobs:
       - run: python -m unittest tests.test_treasury -q
       - run: python -m unittest tests.test_treasury_legacy -q
       - run: python -m unittest tests.test_treasury_plan -q
+      - run: python -m unittest tests.test_payment_guards -q
+      - run: python -m unittest tests.test_request_payment_account -q
+      - run: python -m unittest tests.test_bank_statement_cf_match -q
+      - run: python -m unittest tests.test_bank_statement_request_links -q
       - run: python -m unittest tests.test_company_category_catalog -q
       - run: python -m unittest tests.test_director_limits -q
       - run: python -m unittest tests.test_finance_author_workflow -q

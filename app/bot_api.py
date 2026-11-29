@@ -774,7 +774,8 @@ def responsible(r, account, company, users, members, acting=None, past=None, fun
     services.check_payer). Nobody else is reminded: a reminder must lead to a possible action.
     Pending requests: accountant check, finance, then the director only when the route snapshot
     requires one; nobody acts twice in one request and nobody who edited it or its files in this round
-    (``past`` = services.round_participants). Payment: only when every required stage is done, never by
+    (``past`` = services.round_participants; at the finance and director stages also everyone who converted
+    the request to currency, 2.39.0). Payment: only when every required stage is done, never by
     its author, editors or financial approvers in any round. A bank or corporate-card checker may pay
     (``past`` = services.all_participants with include_check=False for bank and card payments)."""
     acting = acting or {}
@@ -861,15 +862,22 @@ def pending_items(s, user_id=None, company_id=None):
     # Every change of a request (creation, edit, decision, payment reversal) is audited
     # with entity='request'; the latest one is when it entered its current stage.
     entered = {}
+    # 2.40.0: смена банка оплаты не меняет этап заявки и не сбрасывает срок ожидания.
+    from .services import PAYMENT_ACCOUNT_ACTION
     for entity_id, stamp in s.execute(select(Audit.entity_id, func.max(Audit.created_at))
-                                      .where(Audit.entity == 'request').group_by(Audit.entity_id)):
+                                      .where(Audit.entity == 'request', Audit.action != PAYMENT_ACCOUNT_ACTION)
+                                      .group_by(Audit.entity_id)):
         if str(entity_id).isdigit():
             entered[int(entity_id)] = stamp
 
     items = []
     current = tashkent_today()
-    for r in s.scalars(select(PaymentRequest).where(PaymentRequest.status.in_(['pending', 'approved']), PaymentRequest.account_id.in_(list(accounts)))
-                       .order_by(PaymentRequest.id)):
+    open_requests = list(s.scalars(select(PaymentRequest).where(PaymentRequest.status.in_(['pending', 'approved']),
+                                                               PaymentRequest.account_id.in_(list(accounts))).order_by(PaymentRequest.id)))
+    # 2.39.0: кто переводил заявку в валюту, не согласует её — одним запросом на всех, а не по заявке.
+    from .services import converters_for
+    converters = converters_for(s, [r.id for r in open_requests if r.status == 'pending' and approval_stage(r) != 'check'])
+    for r in open_requests:
         if r.status == 'approved' and r.due_date > current:
             continue  # payment is due later; the payer is reminded from the due date
         account = accounts.get(r.account_id)
@@ -879,9 +887,8 @@ def pending_items(s, user_id=None, company_id=None):
         funding=fundings.get(r.id)
         include_check=not(funding and funding.state=='unfunded') and account.kind not in ('bank','card')
         past = all_participants(s, r, include_check=include_check) if r.status == 'approved' else round_participants(s, r)
-        if r.status == 'pending' and approval_stage(r) != 'check':
-            from .services import converters_of
-            past = set(past) | converters_of(s, r)  # переводил заявку в валюту — не согласует её (2.39.0)
+        if r.id in converters:
+            past = set(past) | converters[r.id]
         stage, people = responsible(r, account, company, users, members, acting, past,funding)
         if funding and r.status=='approved':
             people=[u for u in people if funding_reminder_sections(s,u,company,members,acting)]

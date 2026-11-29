@@ -13,6 +13,7 @@ import BankPaymentDate from './BankPaymentDate.vue';
 import BankStatementPostingSummary from './BankStatementPostingSummary.vue';
 import BankStatementResolution from './BankStatementResolution.vue';
 import BankStatementCategoryRules from './BankStatementCategoryRules.vue';
+import BankStatementRequestLinks from './BankStatementRequestLinks.vue';
 import {statementCategoryName} from './cashflow/statementCategory.js';
 import CashFundingBankCaption from './CashFundingBankCaption.vue';
 
@@ -940,6 +941,7 @@ async function confirmAndPost(event) {
 
       </details>
       <BankStatementHistory :api="api" :company-id="companyId" :can-view="canViewHistory || canImport || canReview" :can-view-cash-flow="canViewCashFlow" :can-apply-rules="canPost" :refresh-key="savedRefresh" @cash-flow="emit('cash-flow',$event)" @changed="refreshResolution(true,N_('Статьи банковских операций обновлены. Данные выписки и отчётов обновляются.'))"/>
+      <BankStatementRequestLinks :api="api" :company-id="companyId" :can-view="canReview || canPost" @changed="refreshResolution(true,N_('Заявки закрыты учтёнными списаниями. Данные выписки и отчётов обновляются.'))"/>
       <details v-if="canPost" class="review-list" ref="reprocessPanel">
         <summary>{{tx('Повторная проверка загруженной выписки')}}</summary>
         <p v-if="oldBatchesLoaded && !oldBatches.length" class="sub">{{tx('Выписок со строками для повторной проверки нет.')}}</p>
