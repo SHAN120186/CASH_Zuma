@@ -862,8 +862,11 @@ def pending_items(s, user_id=None, company_id=None):
     # Every change of a request (creation, edit, decision, payment reversal) is audited
     # with entity='request'; the latest one is when it entered its current stage.
     entered = {}
+    # 2.40.0: смена банка оплаты не меняет этап заявки и не сбрасывает срок ожидания.
+    from .services import PAYMENT_ACCOUNT_ACTION
     for entity_id, stamp in s.execute(select(Audit.entity_id, func.max(Audit.created_at))
-                                      .where(Audit.entity == 'request').group_by(Audit.entity_id)):
+                                      .where(Audit.entity == 'request', Audit.action != PAYMENT_ACCOUNT_ACTION)
+                                      .group_by(Audit.entity_id)):
         if str(entity_id).isdigit():
             entered[int(entity_id)] = stamp
 
