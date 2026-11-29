@@ -16,7 +16,7 @@ from .bank_statement_incoming import opening_matches, approved_decision_matches
 from .bank_statement_models import BankStatementBatch, BankStatementLine
 from .category_catalog import catalog
 from .clock import today
-from .db import Ledger, PaymentRequest
+from .db import Account, Ledger, PaymentRequest
 from .bank_statement_permissions import can_post_statement
 from .bank_statement_category_rules import load_rules, resolve_rule
 from .security import perms_of
@@ -84,6 +84,11 @@ def classify_unallocated_out(s, batch, lines, account, user, outgoing_category_i
     documents = Counter((line.account_id, line.date, line.document_number)
                         for line in bank_rows if line.document_number)
     requests = list(s.scalars(select(PaymentRequest).where(PaymentRequest.account_id == account.id)))
+    # 2.40.0: заявка могла остаться на старом банке компании, а платёж прошёл через этот счёт.
+    other_bank_requests = list(s.scalars(select(PaymentRequest).join(Account, Account.id == PaymentRequest.account_id).where(
+        Account.company_id == account.company_id, Account.kind == 'bank', Account.currency == account.currency,
+        PaymentRequest.account_id != account.id, PaymentRequest.status.in_(('draft', 'pending', 'approved', 'returned')),
+        PaymentRequest.counterparty_inn != '')))
     ledger = list(s.scalars(select(Ledger).where(or_(Ledger.account_id == account.id,
                                                      Ledger.to_account_id == account.id))))
     ledger_by_id = {entry.id: entry for entry in ledger}
@@ -146,6 +151,10 @@ def classify_unallocated_out(s, batch, lines, account, user, outgoing_category_i
                and not already_paid_by_another_bank_document(req,line)
                for req in requests):
             result['reason'] = 'Похожая заявка требует проверки перед списанием.'; continue
+        other = next((req for req in other_bank_requests if req.amount == line.amount
+                      and req.counterparty_inn == line.correspondent_inn), None)
+        if other is not None:
+            result['reason'] = f'Похожая заявка CF-{other.id:05d} на другом банковском счёте: смените банк оплаты заявки или сопоставьте строку.'; continue
         similar = [other for other in prior_rows if _key(other) == _key(line)]
         def proven_prior(other):
             entry=ledger_by_id.get(other.ledger_id)

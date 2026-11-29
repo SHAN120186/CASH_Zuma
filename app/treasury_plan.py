@@ -56,12 +56,38 @@ def uzs_needs_director(s, req, plan):
     return policy == 'always' or (policy == 'threshold' and plan.uzs_amount > threshold)
 
 
+def _converted_needing_director(s, req):
+    """Перевод снят правкой, но заявка осталась валютной: нужен ли был директор по сумме в сумах.
+
+    Берётся последняя запись журнала о переводе или возврате в сумы; запись о переводе хранит
+    uzs_director (с 2.40.0) или director_required (2.39.0)."""
+    from .db import Audit
+    account = get(s, Account, req.account_id)
+    if account.currency == 'UZS':
+        return False
+    row = s.execute(select(Audit.action, Audit.detail).where(
+        Audit.entity == 'request', Audit.entity_id == str(req.id),
+        Audit.action.in_(('Заявка переведена в валюту', 'Заявка возвращена в сумы'))).order_by(Audit.id.desc()).limit(1)).first()
+    if row is None or row[0] != 'Заявка переведена в валюту':
+        return False
+    try:
+        detail = json.loads(row[1] or '{}')
+    except ValueError:
+        return True
+    return bool(detail.get('uzs_director', detail.get('director_required', True)))
+
+
 def keep_director(s, req):
     """Маршрут валютной заявки, переведённой из сумов, не теряет директора, нужного по сумме в сумах:
-    вызывается после каждого пересчёта снимка (повторная отправка, правка)."""
+    вызывается после каждого пересчёта снимка (повторная отправка, правка), в том числе когда правка
+    уже сняла перевод. Усиление записывает новый момент снимка: «Вернуть в сумы» тогда не восстановит
+    более слабый прежний снимок."""
+    if requires_director(req):
+        return
     plan = plan_for(s, req.id)
-    if is_current(plan, req) and not requires_director(req) and uzs_needs_director(s, req, plan):
-        req.route_policy, req.route_threshold = 'always', None
+    needed = uzs_needs_director(s, req, plan) if is_current(plan, req) else _converted_needing_director(s, req)
+    if needed:
+        req.route_policy, req.route_threshold, req.route_at = 'always', None, now()
 
 
 
@@ -190,7 +216,8 @@ def create_plan(id: int, data: PlanIn, request: Request):
         log(s, user, 'Заявка переведена в валюту', 'request', req.id, json.dumps({
             'from': {'account': source.name, 'amount': money(plan.uzs_amount), 'currency': 'UZS'},
             'to': {'account': target.name, 'amount': money(converted), 'currency': target.currency},
-            'rate': plan.rate, 'director_required': requires_director(req), 'version': req.version}, ensure_ascii=False))
+            'rate': plan.rate, 'director_required': requires_director(req), 'uzs_director': old_required,
+            'version': req.version}, ensure_ascii=False))
         return treasury_view(s, user, req)
 
 

@@ -507,8 +507,17 @@ CURRENCY_PLAN_ACTION='Заявка переведена в валюту'
 
 def converters_of(s,r):
     """Все, кто когда-либо переводил заявку в валюту (по журналу заявки)."""
-    return set(s.scalars(select(Audit.user_id).where(Audit.entity=='request',Audit.entity_id==str(r.id),
-                                                      Audit.action==CURRENCY_PLAN_ACTION,Audit.user_id.is_not(None))))
+    return converters_for(s,[r.id]).get(r.id,set())
+
+def converters_for(s,ids):
+    """То же для списка заявок одним запросом: {id заявки: {id пользователей}}."""
+    if not ids:return {}
+    result={}
+    for entity_id,user_id in s.execute(select(Audit.entity_id,Audit.user_id).where(
+            Audit.entity=='request',Audit.entity_id.in_([str(i) for i in ids]),Audit.action==CURRENCY_PLAN_ACTION,
+            Audit.user_id.is_not(None))):
+        result.setdefault(int(entity_id),set()).add(user_id)
+    return result
 
 def participant_journal(ids):
     """Exact request/legacy-document boundary shared by the two read paths."""

@@ -295,6 +295,57 @@ class CurrencyPlanTests(treasury.TreasuryTests):
         self.assertEqual(self.revert(rid).status_code, 409)
 
 
+    # ---------------------------------------------------------------- 2.40.0: директор не теряется, когда правка снимает перевод
+    def second_category(self, uzs, usd):
+        created = self.post('/api/categories', {'name': 'Сырьё по импортному контракту', 'type': 'outcome', 'activity': 'operating'})
+        self.assertEqual(created.status_code, 200, created.text)
+        with unit(True) as s:
+            c = s.get(Category, created.json()['id'])
+            c.director_policy, c.director_threshold_uzs, c.director_threshold_usd = 'threshold', uzs, usd
+        return created.json()['id']
+
+    def test_category_change_after_conversion_keeps_the_director(self):
+        self.fx_setup()
+        self.threshold_policy(10_000_000_000, 2_000_000)
+        other = self.second_category(10_000_000_000, 2_000_000)
+        rid = self.uzs_request()
+        self.planned(rid)
+        body = {**self.request_body('10000', purpose='Оплата инвойса INV-118 поставщику сырья', account=self.usd, category=other,
+                                    counterparty='Supplier GmbH'),
+                'version': self.version_of(rid), 'reason': 'Статья уточнена по договору поставки', 'status': 'pending'}
+        edited = self.client.put(f'/api/requests/{rid}', json=body, headers=self.h)
+        self.assertEqual(edited.status_code, 200, edited.text)
+        self.assertEqual(self.plans(), 0)
+        self.assertTrue(self.required(rid), 'the plan is gone, but the director needed by the sum amount stays')
+
+    def test_amount_edit_after_return_keeps_the_director(self):
+        self.fx_setup()
+        self.threshold_policy(10_000_000_000, 2_000_000)
+        rid = self.uzs_request()
+        self.planned(rid)
+        returned = self.post(f'/api/requests/{rid}/decision', {'action': 'return', 'note': 'Уточните сумму инвойса'}, *self.stage_user('check'))
+        self.assertEqual(returned.status_code, 200, returned.text)
+        body = {**self.request_body('9999.99', purpose='Оплата инвойса INV-118 поставщику сырья', account=self.usd, counterparty='Supplier GmbH'),
+                'version': self.version_of(rid), 'reason': 'Сумма по уточнённому инвойсу', 'status': 'draft'}
+        edited = self.client.put(f'/api/requests/{rid}', json=body, headers=self.h)
+        self.assertEqual(edited.status_code, 200, edited.text)
+        self.assertEqual(self.plans(), 0)
+        self.assertEqual(self.post(f'/api/requests/{rid}/decision', {'action': 'submit'}).status_code, 200)
+        self.assertTrue(self.required(rid))
+        self.assertEqual(self.check(rid).status_code, 200)
+        self.assertEqual(self.finance_approve(rid).status_code, 200)
+        self.assertEqual(self.row(rid)['approval_stage'], 'director')
+
+    def test_reverted_request_edited_in_sums_follows_the_sum_policy(self):
+        self.fx_setup()
+        self.threshold_policy(20_000_000_000, 500_000)  # в сумах директор не нужен
+        rid = self.uzs_request()
+        self.planned(rid)
+        self.assertEqual(self.revert(rid).status_code, 200)
+        self.return_and_resubmit(rid)
+        self.assertFalse(self.required(rid), 'after «Вернуть в сумы» the UZS policy applies again')
+
+
 def load_tests(loader, tests, pattern):
     return unittest.TestSuite(CurrencyPlanTests(name) for name in CurrencyPlanTests.__dict__ if name.startswith('test_'))
 

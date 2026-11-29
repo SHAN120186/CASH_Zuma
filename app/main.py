@@ -892,6 +892,9 @@ def add_ledger(data:LedgerIn,request:Request):
             linked=get(s,PaymentRequest,data.request_id)
             if get(s,Account,linked.account_id).kind=='card':
                 raise HTTPException(409,'Оплата корпоративной картой проводится в карточке заявки: там учитываются комиссия и остаток карты.')
+            # 2.40.0: списание по этой заявке уже учтено выпиской «Не распределено» — его привязывают, а не платят ещё раз.
+            from .payment_guards import refuse_posted_statement_debit
+            refuse_posted_statement_debit(s,linked)
         if data.category_id and get(s,Category,data.category_id).activity=='conversion':
             raise HTTPException(422,'Служебная статья конвертации валют ставится только этапами конвертации в валютной заявке.')
         t=post_ledger(s,u,data,manual_payment=True)
