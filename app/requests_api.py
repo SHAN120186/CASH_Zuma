@@ -83,9 +83,15 @@ def request_actions(s, u, r, batch=None, director_limit=None):
     if editable and r.status in OPEN_STATUSES:
         actions.append('documents')
     if stage and has_role(u, STAGE_ROLE[stage]) and u.id not in round_participants(s, r, batch=batch) and (('approve' in perms and stage!='check') or (stage=='check' and 'request_check' in perms)):
-        from .treasury_plan import converter_of
         # 2.39.0: кто перевёл заявку в валюту на проверке, не согласует её на следующих этапах.
-        if stage == 'check' or converter_of(s, r) != u.id:
+        if stage == 'check':
+            converter = None
+        elif batch is not None and 'fx_converters' in batch:
+            converter = batch['fx_converters'].get(r.id)
+        else:
+            from .treasury_plan import converter_of
+            converter = converter_of(s, r)
+        if converter != u.id:
             actions.append('check' if stage == 'check' else 'approve')
     if (('approve' in perms and r.status in ('pending', 'approved')) or (stage == 'check' and 'request_check' in perms and has_role(u, 'accountant'))) and not own_only:
         actions.append('return')

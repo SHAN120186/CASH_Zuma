@@ -664,7 +664,10 @@ def request_batch(s,requests,*,documents=None,journal_rows=None,references=None)
         for rid,day in s.execute(select(Ledger.request_id,Ledger.date).where(Ledger.request_id.in_(paid_to_read))):
             paid_dates.setdefault(rid,day)
     participant_history,paid_audits=request_participant_history(s,ids,journal_rows=journal_rows)
-    return {'accounts':accounts,'categories':categories,'fundings':fundings,'participant_history':participant_history,'departments':departments if departments is not None else department_catalog(s)['items'],**totals,'documents':docs,'paid_dates':paid_dates,'paid_audits':paid_audits}
+    # 2.39.0: кто перевёл заявку в валюту на проверке — одним запросом на список, а не по заявке.
+    from .treasury_models import RequestFxPlan
+    converters=dict(s.execute(select(RequestFxPlan.request_id,RequestFxPlan.created_by).where(RequestFxPlan.request_id.in_(ids))).all()) if ids else {}
+    return {'accounts':accounts,'categories':categories,'fundings':fundings,'participant_history':participant_history,'departments':departments if departments is not None else department_catalog(s)['items'],**totals,'documents':docs,'paid_dates':paid_dates,'paid_audits':paid_audits,'fx_converters':converters}
 
 
 def batch_budget_state(batch,r,account,extra=0,exclude_request=None):
