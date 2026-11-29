@@ -8,6 +8,7 @@ import {tx, N_, formatDate, lang} from '../i18n/index.js';
 import CashFundingPanel from './CashFundingPanel.vue';
 import CashFundingBatchPanel from './CashFundingBatchPanel.vue';
 import TreasuryPanel from './TreasuryPanel.vue';
+import RequestBankMatches from './RequestBankMatches.vue';
 import {treasuryKind} from './treasury.js';
 
 const props = defineProps({
@@ -269,6 +270,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKey));
           <button v-if="can('submit')" type="button" :disabled="busy || missing.length > 0" @click="submit">{{ tx('Отправить на согласование') }}</button>
           <button v-if="can('pay')" type="button" :disabled="busy" @click="emit('record-payment', r)">{{ tx('Факт оплаты') }}</button>
         </div>
+        <RequestBankMatches v-if="can('pay') && r.channel === 'bank'" :api="api" :request="r" :money="money" @busy="busy = $event" @changed="treasuryChanged" />
 
         <form v-if="options.length" class="rq-decision card" @submit.prevent="decide">
           <h3>{{ tx('Решение') }}</h3>
