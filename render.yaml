@@ -6,7 +6,8 @@ services:
     plan: free
     region: frankfurt
     dockerfilePath: ./Dockerfile
-    autoDeployTrigger: off
+    # Решение владельца 29.11.2026: Render публикует коммит main только после зелёных проверок GitHub.
+    autoDeployTrigger: checksPass
     # Liveness does not poll Neon and keep its free compute awake continuously.
     # Startup checks the database before opening the listening socket.
     healthCheckPath: /health
