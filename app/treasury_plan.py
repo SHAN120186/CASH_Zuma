@@ -7,9 +7,11 @@
 «Конвертацией» в карточке (форма заполнена сумами и курсом отсюда), поставщику платят «Факт оплаты».
 
 Перевод — действие этапа проверки, а не правка заявки: бухгалтер не становится «последним редактором»
-и сам проверяет заявку дальше. Маршрут согласования пересчитывается по политике статьи в новой валюте и
-только усиливается: если до перевода нужен был директор, он остаётся. «Вернуть в сумы» на той же
-проверке восстанавливает счёт, сумму и прежний снимок маршрута точно.
+и сам проверяет заявку дальше, но согласовать её на следующих этапах уже не может (в том числе по ВрИО).
+Маршрут согласования пересчитывается по политике статьи в новой валюте и только усиливается: если по сумме
+в сумах нужен директор, он остаётся — и при повторной отправке после возврата, и при правке. «Вернуть в
+сумы» на той же проверке восстанавливает счёт и сумму; прежний снимок маршрута — если маршрут с тех пор не
+пересчитывали, иначе берётся снимок статьи в сумах, и он не слабее текущего.
 """
 import json
 
@@ -20,8 +22,8 @@ from sqlalchemy import select
 from .db import Account, Category, now, unit
 from .section_access import can_edit_section
 from .security import act_as, has_role, perms_of, session_user
-from .services import (approval_stage, category_policy, check_request_version, get, log, money, requires_director,
-                       round_participants)
+from .services import (approval_stage, category_policy, check_request_version, get, local_date, log, money,
+                       requires_director, round_participants)
 from .treasury import (Input, _visible, conversions_of, currency_for, is_fx, is_uzs_bank, number, rate_text, rate_value,
                        treasury_view)
 from .treasury_models import RequestFxPlan
@@ -41,6 +43,31 @@ class PlanCancelIn(Input):
 
 def plan_for(s, request_id):
     return s.scalar(select(RequestFxPlan).where(RequestFxPlan.request_id == request_id))
+
+
+def is_current(plan, req):
+    """План описывает заявку, пока её счёт и сумма — те, что получились при переводе."""
+    return plan is not None and plan.to_account_id == req.account_id and plan.currency_amount == req.amount
+
+
+def uzs_needs_director(s, req, plan):
+    """Нужен ли директор по политике статьи для суммы заявки в сумах до перевода."""
+    policy, threshold = category_policy(get(s, Category, req.category_id), 'UZS')
+    return policy == 'always' or (policy == 'threshold' and plan.uzs_amount > threshold)
+
+
+def keep_director(s, req):
+    """Маршрут валютной заявки, переведённой из сумов, не теряет директора, нужного по сумме в сумах:
+    вызывается после каждого пересчёта снимка (повторная отправка, правка)."""
+    plan = plan_for(s, req.id)
+    if is_current(plan, req) and not requires_director(req) and uzs_needs_director(s, req, plan):
+        req.route_policy, req.route_threshold = 'always', None
+
+
+def converter_of(s, req):
+    """Кто перевёл заявку в валюту: он выбрал курс и сумму и поэтому не согласует её на следующих этапах."""
+    plan = plan_for(s, req.id)
+    return plan.created_by if plan is not None else None
 
 
 def _funded(s, req):
@@ -91,15 +118,20 @@ def plan_json(s, user, req):
     from .requests_api import names_of
     from .treasury import can_see_accounts
     author = names_of(s, [plan.created_by]).get(plan.created_by, '')
-    current = plan.to_account_id == req.account_id and plan.currency_amount == req.amount
+    current = is_current(plan, req)
     # Курс и сумовой счёт видят финансовое руководство и бухгалтерия (как подробности конвертации 2.38);
     # автор видит, что заявку перевели в валюту, и свою сумму в сумах.
     detailed = can_see_accounts(user)
     return {'uzs_amount': money(plan.uzs_amount), 'rate': plan.rate if detailed else None,
             'from_account_id': plan.from_account_id if detailed else None,
             'from_account': (source.name if source else '') if detailed else '', 'currency_amount': money(plan.currency_amount),
-            'by': author, 'at': str(plan.created_at)[:10] if plan.created_at else None, 'current': current,
-            'can_revert': current and at_check(req) and may_plan(s, user, req) and not conversions_of(s, req.id)}
+            'by': author, 'at': str(local_date(plan.created_at)) if plan.created_at else None, 'current': current,
+            'can_revert': (current and at_check(req) and may_plan(s, user, req) and not conversions_of(s, req.id)
+                           and _revert_target_ok(source, req))}
+
+
+def _revert_target_ok(source, req):
+    return source is not None and is_uzs_bank(source) and not source.archived and req.due_date >= source.opening_date
 
 
 def _require_checker(s, user, req):
@@ -154,9 +186,10 @@ def create_plan(id: int, data: PlanIn, request: Request):
         plan = RequestFxPlan(company_id=source.company_id, request_id=req.id, from_account_id=source.id, uzs_amount=req.amount,
                              rate=rate_text(rate), to_account_id=target.id, currency_amount=converted,
                              old_route_policy=req.route_policy, old_route_threshold=req.route_threshold,
-                             old_route_at=req.route_at, created_by=user.id)
+                             old_route_at=req.route_at, category_id=req.category_id, created_by=user.id)
         req.account_id, req.amount = target.id, converted
         _route_in(s, req, target.currency, old_required)
+        plan.converted_route_at = req.route_at
         s.add(plan)
         s.flush()
         log(s, user, 'Заявка переведена в валюту', 'request', req.id, json.dumps({
@@ -182,11 +215,25 @@ def cancel_plan(id: int, data: PlanCancelIn, request: Request):
         if conversions_of(s, req.id):
             raise HTTPException(409, 'Под заявку уже куплена валюта.')
         source = get(s, Account, plan.from_account_id)
+        target = get(s, Account, req.account_id)
+        if not is_uzs_bank(source) or source.company_id != target.company_id:
+            raise HTTPException(409, 'Прежний сумовой счёт заявки больше не подходит. Верните заявку автору, чтобы выбрать счёт.')
         if source.archived:
             raise HTTPException(409, 'Сумовой счёт заявки в архиве. Верните заявку автору, чтобы выбрать счёт.')
-        target = get(s, Account, req.account_id)
+        if req.due_date < source.opening_date:
+            raise HTTPException(409, 'Плановая дата заявки раньше начала учёта сумового счёта. Верните заявку автору, чтобы выбрать счёт.')
+        was_required = requires_director(req)
+        untouched = req.category_id == plan.category_id and req.route_at == plan.converted_route_at
         req.account_id, req.amount = source.id, plan.uzs_amount
-        req.route_policy, req.route_threshold, req.route_at = plan.old_route_policy, plan.old_route_threshold, plan.old_route_at
+        if untouched:
+            # Маршрут не пересчитывали после перевода: прежний снимок восстанавливается точно.
+            req.route_policy, req.route_threshold, req.route_at = plan.old_route_policy, plan.old_route_threshold, plan.old_route_at
+        else:
+            # Маршрут пересчитывали (повторная отправка после возврата): снимок статьи в сумах, не слабее текущего.
+            req.route_policy, req.route_threshold = category_policy(get(s, Category, req.category_id), 'UZS')
+            req.route_at = now()
+            if was_required and not requires_director(req):
+                req.route_policy, req.route_threshold = 'always', None
         s.delete(plan)
         s.flush()
         log(s, user, 'Заявка возвращена в сумы', 'request', req.id, json.dumps({
@@ -199,7 +246,7 @@ def cancel_plan(id: int, data: PlanCancelIn, request: Request):
 def forget_stale_plan(s, request):
     """Правка заявки (сумма или счёт) делает план неверным: он удаляется вместе с подсказкой покупки."""
     plan = plan_for(s, request.id)
-    if plan is not None and (plan.to_account_id != request.account_id or plan.currency_amount != request.amount):
+    if plan is not None and (not is_current(plan, request) or plan.category_id != request.category_id):
         s.delete(plan)
 
 

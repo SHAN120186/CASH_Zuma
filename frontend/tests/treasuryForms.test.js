@@ -748,7 +748,7 @@ test('checker converts a sum request: bank rate, currency account, one request w
   model(control(panel.container, 'Курс банка, сумов за 1 USD'), ' 12 800 ');
   await settle();
   assert.equal(control(panel.container, 'Сумма заявки, USD').props.value, '10 000.00');
-  assert.match(text(panel.container), /Заявка станет валютной: 128 000 000 сум ÷ 12 800 = 10 000\.00 USD на счёт «Synthetic USD bank»\./);
+  assert.match(text(panel.container), /Заявка станет валютной: 128 000 000 сум ÷ 12 800 = 10 000\.00 USD на счёт «Synthetic USD bank»\. Дальше её согласуют в USD\./);
   const first = submitForm(panel.container), second = panel.state.submit();
   await Promise.all([first, second]);
   await settle();

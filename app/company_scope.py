@@ -192,6 +192,7 @@ def check_object(s, obj):
         refs.extend((cls,value) for cls,value in ((PaymentRequest,obj.request_id),(Category,obj.fee_category_id)) if value is not None)
     if isinstance(obj, RequestFxPlan):
         refs.extend([(PaymentRequest,obj.request_id),(Account,obj.from_account_id),(Account,obj.to_account_id)])
+        if obj.category_id is not None:refs.append((Category,obj.category_id))
     if isinstance(obj, ReportArchiveFile):
         refs.append((ReportArchive, obj.archive_id))
     if isinstance(obj, (BusinessSourceFile, BusinessGeneration)):

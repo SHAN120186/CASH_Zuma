@@ -161,5 +161,9 @@ class RequestFxPlan(Base):
     old_route_policy = Column(String(10), nullable=True)
     old_route_threshold = Column(BigInteger, nullable=True)
     old_route_at = Column(DateTime, nullable=True)
+    # Статья и момент снимка маршрута, записанные переводом: «Вернуть в сумы» восстанавливает прежний
+    # снимок, только если маршрут с тех пор не пересчитывали (правка, повторная отправка).
+    category_id = Column(Integer, ForeignKey('categories.id'), nullable=True)
+    converted_route_at = Column(DateTime, nullable=True)
     created_by = Column(Integer, ForeignKey('users.id'), nullable=False)
     created_at = Column(DateTime, nullable=False, default=now)

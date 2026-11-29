@@ -209,6 +209,92 @@ class CurrencyPlanTests(treasury.TreasuryTests):
         self.assertEqual(self.revert(rid, author).status_code, 403)
 
 
+    # ---------------------------------------------------------------- находки независимой проверки
+    def threshold_policy(self, uzs, usd):
+        with unit(True) as s:
+            c = s.get(Category, self.cat)
+            c.director_policy, c.director_threshold_uzs, c.director_threshold_usd = 'threshold', uzs, usd
+
+    def required(self, rid):
+        with unit() as s:
+            return requires_director(s.get(PaymentRequest, rid))
+
+    def return_and_resubmit(self, rid):
+        returned = self.post(f'/api/requests/{rid}/decision', {'action': 'return', 'note': 'Уточните реквизиты поставщика'}, *self.stage_user('check'))
+        self.assertEqual(returned.status_code, 200, returned.text)
+        resubmitted = self.post(f'/api/requests/{rid}/decision', {'action': 'submit'})
+        self.assertEqual(resubmitted.status_code, 200, resubmitted.text)
+        self.assertEqual(self.row(rid)['approval_stage'], 'check')
+
+    def test_return_and_resubmit_keep_the_director_needed_by_the_sum_amount(self):
+        self.fx_setup()
+        self.threshold_policy(10_000_000_000, 2_000_000)  # 100 млн сумов / 20 000 USD
+        rid = self.uzs_request()
+        self.planned(rid)
+        self.assertTrue(self.required(rid))
+        self.return_and_resubmit(rid)
+        self.assertEqual(self.row(rid)['currency'], 'USD')
+        self.assertTrue(self.required(rid), 'resubmission re-snapshots the USD route but keeps the director')
+        self.assertEqual(self.check(rid).status_code, 200)
+        self.assertEqual(self.finance_approve(rid).status_code, 200)
+        self.assertEqual(self.row(rid)['approval_stage'], 'director')
+
+    def test_revert_after_resubmission_never_weakens_the_route(self):
+        self.fx_setup()
+        self.threshold_policy(20_000_000_000, 500_000)  # в сумах директор не нужен, в долларах по порогу — нужен
+        rid = self.uzs_request()
+        self.assertFalse(self.required(rid))
+        self.planned(rid)
+        self.assertTrue(self.required(rid))
+        self.return_and_resubmit(rid)
+        reverted = self.revert(rid)
+        self.assertEqual(reverted.status_code, 200, reverted.text)
+        self.assertEqual(self.row(rid)['currency'], 'UZS')
+        self.assertTrue(self.required(rid), 'the route was re-taken after conversion: the revert keeps the stricter route')
+
+    def test_category_change_drops_the_plan_so_revert_cannot_restore_another_route(self):
+        self.fx_setup()
+        other = self.post('/api/categories', {'name': 'Оборудование цеха', 'type': 'outcome', 'activity': 'operating'})
+        self.assertEqual(other.status_code, 200, other.text)
+        rid = self.uzs_request()
+        self.planned(rid)
+        body = {**self.request_body('10000', purpose='Оплата инвойса INV-118 поставщику сырья', account=self.usd,
+                                    category=other.json()['id'], counterparty='Supplier GmbH'),
+                'version': self.version_of(rid), 'reason': 'Статья уточнена по договору поставки', 'status': 'pending'}
+        edited = self.client.put(f'/api/requests/{rid}', json=body, headers=self.h)
+        self.assertEqual(edited.status_code, 200, edited.text)
+        self.assertEqual(self.plans(), 0)
+        self.assertEqual(self.revert(rid).status_code, 409)
+        self.assertEqual(self.row(rid)['currency'], 'USD')
+
+    def test_whoever_converted_does_not_approve_later_stages_even_acting_as_accountant(self):
+        self.fx_setup()
+        finance = self.stage_user('finance')
+        checker = self.stage_user('check')
+        delegation = self.client.post('/api/delegations', headers=self.h, json={
+            'user_id': self.user_id('reviewer'), 'replaced_user_id': self.user_id('checker'), 'role': 'accountant',
+            'starts_on': self.date, 'ends_on': self.date, 'reason': 'Отпуск бухгалтера по графику'})
+        self.assertEqual(delegation.status_code, 200, delegation.text)
+        finance[0].close()
+        self.approver = acting = self.relogin('reviewer')
+        rid = self.uzs_request()
+        self.planned(rid, acting)
+        self.assertEqual(self.post(f'/api/requests/{rid}/decision', {'action': 'check'}, *checker).status_code, 200)
+        self.assertEqual(self.row(rid)['approval_stage'], 'finance')
+        self.assertNotIn('approve', self.history_row(rid, acting)['actions'])
+        refused = self.post(f'/api/requests/{rid}/decision', {'action': 'approve', 'note': 'Подтверждаю необходимость расхода'}, *acting)
+        self.assertEqual(refused.status_code, 403, refused.text)
+        self.assertIn('перевёл заявку в валюту', refused.json()['detail'])
+
+    def test_revert_button_hides_when_the_sum_account_is_archived(self):
+        self.fx_setup()
+        rid = self.uzs_request()
+        self.planned(rid)
+        self.set_archived(self.uzs)
+        self.assertFalse(self.treasury(rid, self.stage_user('check'))['fx']['plan']['can_revert'])
+        self.assertEqual(self.revert(rid).status_code, 409)
+
+
 def load_tests(loader, tests, pattern):
     return unittest.TestSuite(CurrencyPlanTests(name) for name in CurrencyPlanTests.__dict__ if name.startswith('test_'))
 

@@ -46,7 +46,7 @@ onUnmounted(() => { alive = false; emit('busy', false); });
 <template>
   <section class="treasury-panel" :aria-label="tx('Валюта оплаты')">
     <div class="panel-head"><h3>{{ tx('Валюта оплаты') }}</h3></div>
-    <p class="sub">{{ tx('Если поставщику платят в долларах или евро, переведите заявку в валюту до передачи финансовому директору: финансовый директор и директор утвердят сумму в валюте.') }}</p>
+    <p class="sub">{{ tx('Если поставщику платят в долларах или евро, переведите заявку в валюту до передачи финансовому директору: дальше её согласуют в валюте.') }}</p>
     <p v-if="!uzs.accounts.length" class="warning">{{ tx('Нет валютного банковского счёта. Добавьте его в «Банк и касса».') }}</p>
     <div v-else-if="!open" class="actions"><button type="button" :disabled="busy" @click="start">{{ tx('Конвертировать') }}</button></div>
     <form v-if="open && uzs.accounts.length" class="treasury-action" @submit.prevent="submit">
@@ -59,7 +59,7 @@ onUnmounted(() => { alive = false; emit('busy', false); });
       </div>
       <p v-if="ambiguousRate(form.rate)" class="warning" role="status">{{ tx('Курс с запятой перед тремя цифрами неоднозначен. Напишите его как 12 800 или 12800,50.') }}</p>
       <p v-else-if="lowRate" class="warning" role="status">{{ tx('Курс — сколько сумов стоит 1 единица валюты; меньше 100 сумов он не бывает. Проверьте курс: «12.800» пишут как 12 800.') }}</p>
-      <p v-if="ready" class="notice plan-sum" aria-live="polite">{{ tx('Заявка станет валютной: {uzs} сум ÷ {rate} = {amount} {currency} на счёт «{account}». Финансовый директор и директор утвердят сумму в {currency}.', {
+      <p v-if="ready" class="notice plan-sum" aria-live="polite">{{ tx('Заявка станет валютной: {uzs} сум ÷ {rate} = {amount} {currency} на счёт «{account}». Дальше её согласуют в {currency}.', {
         uzs: shown(uzs.amount, 'UZS'), rate: String(form.rate).trim(), amount: shown(preview.currency, currency), currency, account: target?.name || ''}) }}</p>
       <p v-if="error" class="error" role="alert">{{ tx(error) }}</p>
       <div class="form-actions"><button type="button" class="secondary" :disabled="busy" @click="open = false">{{ tx('Отмена') }}</button>
