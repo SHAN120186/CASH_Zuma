@@ -12,7 +12,7 @@ from .db import (unit, now, User, Account, Category, PaymentRequest, RequestDocu
 from .security import (session_user, perms_of, has_role, payment_channels, pay_right, ROLES, COMPANY_ROLES)
 from .services import (get, log, money, amount, today, approval_stage, round_participants, all_participants, route_complete,
                        DOCUMENT_KINDS, REQUIRED_DOCUMENTS, REQUIRED_DOCUMENTS_BY_CHANNEL, REQUEST_DEPARTMENTS,
-                       THRESHOLD_FIELDS, category_policy, request_json, request_journal, request_batch, request_reference_query)
+                       THRESHOLD_FIELDS, category_policy, converters_of, request_json, request_journal, request_batch, request_reference_query)
 from .workdays import due_minimums, LEAD_DAYS
 from .company_scope import setting_key
 from .workflow_setup import DEFAULT_THRESHOLDS
@@ -83,15 +83,13 @@ def request_actions(s, u, r, batch=None, director_limit=None):
     if editable and r.status in OPEN_STATUSES:
         actions.append('documents')
     if stage and has_role(u, STAGE_ROLE[stage]) and u.id not in round_participants(s, r, batch=batch) and (('approve' in perms and stage!='check') or (stage=='check' and 'request_check' in perms)):
-        # 2.39.0: кто перевёл заявку в валюту на проверке, не согласует её на следующих этапах.
+        # 2.39.0: кто переводил заявку в валюту на проверке, не согласует её на следующих этапах.
         if stage == 'check':
-            converter = None
-        elif batch is not None and 'fx_converters' in batch:
-            converter = batch['fx_converters'].get(r.id)
+            converters = set()
         else:
-            from .treasury_plan import converter_of
-            converter = converter_of(s, r)
-        if converter != u.id:
+            history = (batch or {}).get('participant_history', {}).get(r.id)
+            converters = history['converters'] if history is not None and 'converters' in history else converters_of(s, r)
+        if u.id not in converters:
             actions.append('check' if stage == 'check' else 'approve')
     if (('approve' in perms and r.status in ('pending', 'approved')) or (stage == 'check' and 'request_check' in perms and has_role(u, 'accountant'))) and not own_only:
         actions.append('return')

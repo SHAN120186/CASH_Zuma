@@ -502,9 +502,17 @@ def backdated_flags(s,r):
         late_posted = bool(row and entered and row.date < local_date(entered))
     return late_created, late_posted
 
+# 2.39.0: кто переводил заявку в валюту на проверке, не согласует её на этапах финансового директора и директора.
+CURRENCY_PLAN_ACTION='Заявка переведена в валюту'
+
+def converters_of(s,r):
+    """Все, кто когда-либо переводил заявку в валюту (по журналу заявки)."""
+    return set(s.scalars(select(Audit.user_id).where(Audit.entity=='request',Audit.entity_id==str(r.id),
+                                                      Audit.action==CURRENCY_PLAN_ACTION,Audit.user_id.is_not(None))))
+
 def participant_journal(ids):
     """Exact request/legacy-document boundary shared by the two read paths."""
-    actions=set(PARTICIPANT_ACTIONS+LEGACY_DOCUMENT_ACTIONS+EDIT_ACTIONS+('Действие по заявке: return','Оплата заявки'))
+    actions=set(PARTICIPANT_ACTIONS+LEGACY_DOCUMENT_ACTIONS+EDIT_ACTIONS+('Действие по заявке: return','Оплата заявки',CURRENCY_PLAN_ACTION))
     journal=or_(and_(Audit.entity=='request',Audit.entity_id.in_([str(rid) for rid in ids])),
                 and_(Audit.entity=='request_document',Audit.action.in_(LEGACY_DOCUMENT_ACTIONS),
                      or_(*(Audit.detail.like(f'request={rid};%') for rid in ids))))
@@ -547,10 +555,10 @@ def request_participant_history(s,ids,*,journal_rows=None):
     ids=set(ids)
     if not ids:return {},{}
     from collections import defaultdict
-    history={rid:{'all':set(),'without_check':set(),'round':set()} for rid in ids}
+    history={rid:{'all':set(),'without_check':set(),'round':set(),'converters':set()} for rid in ids}
     string_ids={str(rid):rid for rid in ids}
     prefixes={f'request={rid}':rid for rid in ids}
-    actions=set(PARTICIPANT_ACTIONS+LEGACY_DOCUMENT_ACTIONS+EDIT_ACTIONS+('Действие по заявке: return','Оплата заявки'))
+    actions=set(PARTICIPANT_ACTIONS+LEGACY_DOCUMENT_ACTIONS+EDIT_ACTIONS+('Действие по заявке: return','Оплата заявки',CURRENCY_PLAN_ACTION))
     journal=participant_journal(ids)
     rows=s.execute(select(Audit.id,Audit.entity,Audit.entity_id,Audit.action,Audit.user_id,Audit.created_at,
                           case((Audit.entity=='request_document',Audit.detail),else_='')).where(
@@ -564,6 +572,7 @@ def request_participant_history(s,ids,*,journal_rows=None):
         if entity=='request' and action=='Оплата заявки' and created_at is not None:
             paid[rid]=min(created_at,paid.get(rid,created_at))
         if user_id is None:continue
+        if entity=='request' and action==CURRENCY_PLAN_ACTION:history[rid]['converters'].add(user_id)
         if action in PARTICIPANT_ACTIONS+LEGACY_DOCUMENT_ACTIONS:
             history[rid]['all'].add(user_id)
             if action!='Действие по заявке: check':history[rid]['without_check'].add(user_id)
@@ -665,9 +674,7 @@ def request_batch(s,requests,*,documents=None,journal_rows=None,references=None)
             paid_dates.setdefault(rid,day)
     participant_history,paid_audits=request_participant_history(s,ids,journal_rows=journal_rows)
     # 2.39.0: кто перевёл заявку в валюту на проверке — одним запросом на список, а не по заявке.
-    from .treasury_models import RequestFxPlan
-    converters=dict(s.execute(select(RequestFxPlan.request_id,RequestFxPlan.created_by).where(RequestFxPlan.request_id.in_(ids))).all()) if ids else {}
-    return {'accounts':accounts,'categories':categories,'fundings':fundings,'participant_history':participant_history,'departments':departments if departments is not None else department_catalog(s)['items'],**totals,'documents':docs,'paid_dates':paid_dates,'paid_audits':paid_audits,'fx_converters':converters}
+    return {'accounts':accounts,'categories':categories,'fundings':fundings,'participant_history':participant_history,'departments':departments if departments is not None else department_catalog(s)['items'],**totals,'documents':docs,'paid_dates':paid_dates,'paid_audits':paid_audits}
 
 
 def batch_budget_state(batch,r,account,extra=0,exclude_request=None):

@@ -64,11 +64,6 @@ def keep_director(s, req):
         req.route_policy, req.route_threshold = 'always', None
 
 
-def converter_of(s, req):
-    """Кто перевёл заявку в валюту: он выбрал курс и сумму и поэтому не согласует её на следующих этапах."""
-    plan = plan_for(s, req.id)
-    return plan.created_by if plan is not None else None
-
 
 def _funded(s, req):
     from .cash_funding import funding_for
