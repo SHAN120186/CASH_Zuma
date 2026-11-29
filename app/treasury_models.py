@@ -1,4 +1,8 @@
-"""Казначейство: оплата корпоративной картой, конвертация сумов в валюту и части валютной оплаты.
+"""Корпоративные карты и валютные заявки: оплата картой, конвертация сумов в валюту.
+
+CurrencyConversion и PaymentSplit — документы версии 2.37 (блочный счёт, частичная оплата). С 2.38.0 новые
+такие документы не создаются, прежние сохраняются вместе с их операциями. Новая простая конвертация —
+FxFunding: сумовая заявка, прикреплённая к валютной заявке.
 
 Все суммы — целые сотые доли валюты своего счёта. Остатки по-прежнему считаются
 только по журналу Ledger; эти таблицы хранят параметры документов и ссылки на
@@ -99,3 +103,37 @@ class PaymentSplit(Base):
     parent_amount_before = Column(BigInteger, nullable=False)
     created_by = Column(Integer, ForeignKey('users.id'), nullable=False)
     created_at = Column(DateTime, nullable=False, default=now)
+
+
+class FxFunding(Base):
+    """Сумовая заявка, прикреплённая к валютной заявке, и проведённая по ней конвертация (2.38.0).
+
+    Сумовая заявка согласуется как обычная. Конвертация закрывает её: сумы уходят с её счёта служебной
+    статьёй конвертации, необязательная комиссия банка — отдельным расходом, валюта приходит на счёт
+    валютной заявки. Отмена конвертации сторнирует эти операции и возвращает сумовую заявку к оплате.
+    """
+    __tablename__ = 'treasury_fx_fundings'
+    id = Column(Integer, primary_key=True)
+    company_id = Column(Integer, ForeignKey('companies.id'), nullable=False)
+    fx_request_id = Column(Integer, ForeignKey('payment_requests.id'), nullable=False)
+    uzs_request_id = Column(Integer, ForeignKey('payment_requests.id'), nullable=False, unique=True)
+    state = Column(String(12), nullable=False, default='attached')  # attached / converted
+    uzs_account_id = Column(Integer, ForeignKey('accounts.id'), nullable=True)
+    currency_account_id = Column(Integer, ForeignKey('accounts.id'), nullable=True)
+    converted_date = Column(Date, nullable=True)
+    rate = Column(String(24), nullable=True)            # сумов за единицу валюты
+    uzs_amount = Column(BigInteger, nullable=True)      # сумы на покупку валюты (сумма сумовой заявки)
+    fee_amount = Column(BigInteger, nullable=True)      # комиссия банка в сумах, если указана
+    fee_category_id = Column(Integer, ForeignKey('categories.id'), nullable=True)
+    currency_amount = Column(BigInteger, nullable=True)  # зачислено на валютный счёт
+    reference = Column(String(120), nullable=False, default='')
+    note = Column(Text, nullable=False, default='')
+    sell_ledger_id = Column(Integer, ForeignKey('ledger.id'), nullable=True, unique=True)
+    fee_ledger_id = Column(Integer, ForeignKey('ledger.id'), nullable=True, unique=True)
+    buy_ledger_id = Column(Integer, ForeignKey('ledger.id'), nullable=True, unique=True)
+    converted_by = Column(Integer, ForeignKey('users.id'), nullable=True)
+    converted_at = Column(DateTime, nullable=True)
+    version = Column(Integer, nullable=False, default=1)
+    created_by = Column(Integer, ForeignKey('users.id'), nullable=False)
+    created_at = Column(DateTime, nullable=False, default=now)
+    __mapper_args__ = {'version_id_col': version}
