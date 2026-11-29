@@ -231,6 +231,8 @@ export default {
   'Ошибочную оплату картой отменяет финансовый директор, директор или администратор.': 'Xato karta toʻlovini moliya direktori, direktor yoki administrator bekor qiladi.',
   'Параметры оплаты картой изменились. Обновите карточку.': 'Karta toʻlovi parametrlari oʻzgardi. Kartochkani yangilang.',
   'Операция оплаты уже сторнирована.': 'Toʻlov operatsiyasi allaqachon storno qilingan.',
+  'Некорректная позиция в реестре оплат.': 'Toʻlovlar reyestridagi oʻrin notoʻgʻri.',
+  'На этой карте уже учтена оплата с таким номером чека.': 'Bu kartada shu chek raqami bilan toʻlov allaqachon hisobga olingan.',
   'Неизвестный статус проверки.': 'Nomaʼlum tekshiruv holati.',
   'Сверку оплат корпоративной картой отмечает расчётный бухгалтер.': 'Korporativ karta toʻlovlari solishtiruvini hisob-kitob buxgalteri belgilaydi.',
   'Оплата картой ещё не проведена.': 'Karta toʻlovi hali qayd etilmagan.',

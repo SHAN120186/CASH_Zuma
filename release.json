@@ -1,7 +1,9 @@
 {
-  "version": "2.37.0",
+  "version": "2.37.1",
   "date": "2026-11-29",
   "changes": [
+    "После сторно действующий чек защищён от повторной оплаты другой заявки. Зачисление по конвертации и поступление в журнале проверяют один и тот же банковский документ.",
+    "В валютном отчёте учитывается дата первой отправки заявки. В реестре карт можно открыть следующие оплаты кнопкой «Показать ещё».",
     "Вторая проверка казначейства уточнила остаток исходной заявки при частичной оплате, сверку комиссии карты и валютный отчёт на конец периода.",
     "Канал оплаты «Корпоративная карта»: в заявке видны остаток карты, комиссия и итог списания, остаток фиксируется при сохранении. Оплату и комиссию проводит расчётный бухгалтер двумя операциями; сумма с комиссией не может превышать остаток карты.",
     "Раздел «Казначейство»: реестр контроля оплат корпоративными картами для бухгалтерии (сверка с выпиской и закрывающими документами) и отчёт «Движение по корп. картам и валютным заявкам».",
@@ -178,6 +180,8 @@
     "Длинные названия файлов и кнопки выбора шаблона переносятся на узком экране. В ТЭО дата архива отдельно обозначена и не подменяет начало финансового прогноза."
   ],
   "changes_uz": [
+    "Stornodan keyin faol chek bilan boshqa arizani takroran toʻlab boʻlmaydi. Konvertatsiya va jurnaldagi kirim bir xil bank hujjatini tekshiradi.",
+    "Valyuta hisobotida ariza birinchi marta tasdiqlashga yuborilgan sana hisobga olinadi. Kartalar reyestrida keyingi toʻlovlar «Yana koʻrsatish» tugmasi orqali ochiladi.",
     "G‘aznachilikning ikkinchi tekshiruvida qisman to‘lovda asosiy ariza qoldig‘i, karta komissiyasini solishtirish va davr oxiridagi valyuta hisoboti aniqlashtirildi.",
     "«Korporativ karta» toʻlov kanali: arizada karta qoldigʻi, komissiya va jami yechiladigan summa koʻrinadi, qoldiq saqlashda qayd etiladi. Toʻlov va komissiyani hisob-kitob buxgalteri ikki operatsiya bilan qayd etadi; komissiya bilan summa karta qoldigʻidan oshmasligi kerak.",
     "«Gʻaznachilik» boʻlimi: buxgalteriya uchun korporativ karta toʻlovlari nazorati reyestri (koʻchirma va yopuvchi hujjatlar bilan solishtirish) hamda kartalar va valyuta arizalari boʻyicha harakat hisoboti.",
