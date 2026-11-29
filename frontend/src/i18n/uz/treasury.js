@@ -369,10 +369,20 @@ export default {
   'Сумы с блочного счёта возвращает финансовый директор, директор или администратор.': 'Blok hisobdagi soʻmlarni moliya direktori, direktor yoki administrator qaytaradi.',
   'На блочном счёте по этой заявке не осталось сумов. Обновите карточку.': 'Bu ariza boʻyicha blok hisobda soʻm qolmadi. Kartochkani yangilang.',
   'Возврат вносят фактической датой банка, без будущей даты.': 'Qaytarish bankdagi haqiqiy sana bilan kiritiladi, kelajakdagi sana bilan emas.',
+  'Сумма «Придёт» отличается от расчёта по курсу ({amount} {currency}) больше чем на 2%. Проверьте курс и сумму или оставьте курс пустым, если банк зачислил другую сумму.': '«Tushadi» summasi kurs boʻyicha hisobdan ({amount} {currency}) 2% dan koʻproq farq qiladi. Kurs va summani tekshiring yoki bank boshqa summani kiritgan boʻlsa, kursni boʻsh qoldiring.',
+  'Курс с запятой перед тремя цифрами неоднозначен. Напишите его как 12 800 или 12800,50.': 'Uchta raqam oldidan vergul qoʻyilgan kurs ikki xil tushuniladi. Uni 12 800 yoki 12800,50 koʻrinishida yozing.',
+  'С этой конвертацией куплено бы больше двух сумм заявки. Проверьте курс и суммы.': 'Bu konvertatsiya bilan ariza summasidan ikki baravar koʻp valyuta sotib olingan boʻlardi. Kurs va summalarni tekshiring.',
+  'Конвертация проведена. Валюты пока не хватает: проведите ещё одну конвертацию, затем оплачивайте заявку.': 'Konvertatsiya qayd etildi. Valyuta hali yetarli emas: yana bitta konvertatsiya qiling, keyin arizani toʻlang.',
+  'Из них {value} {currency} куплено конвертацией версии 2.37 (через блочный счёт).': 'Shundan {value} {currency} 2.37 versiyasidagi konvertatsiya bilan (blok hisob orqali) sotib olingan.',
+  'Это операция конвертации валюты: сторно отменит всю конвертацию — сумы, комиссию и валюту — исходной датой. Если валюту уже потратили, сторно не пройдёт.': 'Bu valyuta konvertatsiyasi operatsiyasi: storno butun konvertatsiyani — soʻmlar, komissiya va valyutani — asl sana bilan bekor qiladi. Valyuta allaqachon sarflangan boʻlsa, storno oʻtmaydi.',
 };
 
 // Сообщения сервера с числами и названиями: значения пользователей не переводятся.
 export const patterns = [
+  [/^Дата возврата не может быть раньше перевода на блочный счёт и зачисления валюты \((\S+)\)\.$/,
+    'Qaytarish sanasi blok hisobga oʻtkazma va valyuta tushgan sanadan ($1) oldin boʻlishi mumkin emas.'],
+  [/^Зачисленная валюта отличается от суммы по курсу \((\S+)\) больше чем на 2%\. Проверьте курс и сумму «Придёт» или оставьте курс пустым, если банк зачислил другую сумму\.$/,
+    'Kiritilgan valyuta kurs boʻyicha summadan ($1) 2% dan koʻproq farq qiladi. Kurs va «Tushadi» summasini tekshiring yoki bank boshqa summani kiritgan boʻlsa, kursni boʻsh qoldiring.'],
   [/^Недостаточно средств на корпоративной карте «(.+)» на (\S+): остаток (\S+) (\S+), требуется (\S+) \S+ \(сумма оплаты (\S+) \+ комиссия (\S+)\)\. Оплата не проведена: пополните карту и повторите\.$/,
     '«$1» korporativ kartasida $2 sanaga mablagʻ yetarli emas: qoldiq $3 $4, $5 $4 kerak (toʻlov summasi $6 + komissiya $7). Toʻlov qayd etilmadi: kartani toʻldiring va qayta urinib koʻring.'],
   [/^На блочном счёте по этой конвертации (\S+) UZS, требуется (\S+) UZS \(покупка (\S+) \+ комиссия (\S+)\)\. Проверьте курс и сумму или переведите недостающие сумы новой конвертацией\.$/,

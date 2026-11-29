@@ -331,6 +331,10 @@ class TreasuryTests(base.SiteTests):
                 response = self.card_pay(rid, client=who)
                 self.assertEqual(response.status_code, 403, response.text)
                 self.assertIn(message, response.json()['detail'])
+        # Права проверяются раньше суммы: из отказа посторонний не узнаёт остаток карты.
+        probe = self.card_pay(own, client=employee, fee_amount='99999999')
+        self.assertEqual(probe.status_code, 403, probe.text)
+        self.assertNotIn('остаток', probe.json()['detail'])
         self.assertEqual(self.entries(self.card), [])
         # Проверка реквизитов бухгалтером совместима с оплатой, как в банковском канале.
         checker = self.stage_user('check')
@@ -538,6 +542,7 @@ class TreasuryTests(base.SiteTests):
         self.assertEqual((view['kind'], fx['currency'], fx['account_id'], fx['amount'], fx['bought'], fx['missing'], fx['conversions']),
                          ('fx', 'USD', self.usd, '5000.00', '0.00', '5000.00', []))
         self.assertEqual((fx['can_convert'], fx['convert_after_approval'], fx['can_cancel']), (True, False, False))
+        version = self.version_of(rid)
         response = self.convert(rid, fee_amount='50000', fee_category_id=self.fx_fee, reference='FX-DEAL-1', note='Покупка валюты под инвойс')
         self.assertEqual(response.status_code, 200, response.text)
         fx = response.json()['fx']
@@ -575,8 +580,17 @@ class TreasuryTests(base.SiteTests):
         self.assertIn('документ банка FX-DEAL-1', sell.note)
         self.assertEqual(self.balance(self.uzs), 20000000000 - 6400000000 - 5000000)
         self.assertEqual(self.balance(self.usd), 500000)
-        # Конвертация не меняет заявку: она утверждена и ждёт обычного «Факт оплаты».
+        # Заявка остаётся утверждённой и ждёт обычного «Факт оплаты», но получает новую версию:
+        # повтор той же формы (потерянный ответ, двойной клик, вторая вкладка) вторую конвертацию не проводит.
         self.assertEqual(self.row(rid)['status'], 'approved')
+        self.assertGreater(self.version_of(rid), version)
+        self.assertEqual(response.json()['version'], self.version_of(rid))
+        replay = self.convert(rid, request_version=version)
+        self.assertEqual(replay.status_code, 409, replay.text)
+        self.assertEqual(replay.json()['detail'], 'Заявка изменилась. Обновите карточку.')
+        with unit() as s:
+            self.assertEqual(s.scalar(select(func.count()).select_from(FxConversion)), 1)
+        self.assertEqual((self.balance(self.uzs), self.balance(self.usd)), (20000000000 - 6400000000 - 5000000, 500000))
         entry = next(h for h in self.history(rid) if h['action'] == 'Получена валюта по конвертации')
         self.assertIn('FX-DEAL-1', entry['detail'])
         self.assertIn('12800.00', entry['detail'])
@@ -632,6 +646,24 @@ class TreasuryTests(base.SiteTests):
         self.assertEqual(len({c['id'] for c in fx['conversions']}), 3)
         self.assertEqual(self.balance(self.usd), 900001)
         self.assertEqual(self.balance(self.uzs), 20000000000 - 2570100000 - 2556000000 - 6400006400)
+        # Курс и вписанная вручную другая зачисленная сумма: в документе курс расчётный, без противоречия суммам.
+        fx = self.converted(rid, uzs_amount='1280000.00', rate='12 800', currency_amount='99')
+        self.assertEqual((fx['conversions'][3]['rate'], fx['conversions'][3]['currency_amount']), ('12929.2929', '99.00'))
+        # Опечатка в «Придёт» при указанном курсе (лишние нули) не проводится: расхождение больше 2%.
+        typo = self.convert(rid, uzs_amount='1280000.00', rate='12 800', currency_amount='1000')
+        self.assertEqual(typo.status_code, 422, typo.text)
+        self.assertIn('больше чем на 2%', typo.json()['detail'])
+        # Курс «12,800» (запятая перед тремя цифрами) неоднозначен и не читается как 12,8.
+        ambiguous = self.convert(rid, uzs_amount='1280000.00', rate='12,800')
+        self.assertEqual(ambiguous.status_code, 422, ambiguous.text)
+        self.assertIn('неоднозначен', ambiguous.json()['detail'])
+        # Покупка больше двух сумм заявки (5 000 USD) — ошибка в курсе или сумме.
+        too_much = self.convert(rid, uzs_amount='128000000.00', rate='12 800')
+        self.assertEqual(too_much.status_code, 422, too_much.text)
+        self.assertIn('больше двух сумм заявки', too_much.json()['detail'])
+        # Та же сумма, что и по курсу, сохраняет введённый курс.
+        fx = self.converted(rid, uzs_amount='1280000.00', rate='12 800', currency_amount='100.00')
+        self.assertEqual((fx['conversions'][4]['rate'], fx['conversions'][4]['currency_amount']), ('12800.00', '100.00'))
         with unit() as s:
             # Служебные статьи создаются один раз и переиспользуются.
             self.assertEqual(sorted(c.type for c in s.scalars(select(Category).where(Category.activity == 'conversion'))), ['income', 'outcome'])
@@ -756,6 +788,11 @@ class TreasuryTests(base.SiteTests):
                 response = self.convert(rid, client=accountant, uzs_amount='12800000.00')
                 self.assertEqual(response.status_code, 403, response.text)
                 self.assertIn(message, response.json()['detail'])
+        # Право вести операции (write) само по себе конвертацию не даёт: оператор её не вносит.
+        operator = self.make_user('operator', 'fx_operator')
+        self.addCleanup(operator[0].close)
+        self.assertFalse(self.treasury(rid, operator)['fx']['can_convert'])
+        self.assertEqual(self.convert(rid, client=operator, uzs_amount='12800000.00').status_code, 403)
         self.assertEqual(self.treasury(rid)['fx']['conversions'], [])
         # Конвертацию вносят расчётный бухгалтер, финансовый директор, директор и администратор.
         for who in (self.payer_client(), self.stage_user('finance'), self.stage_user('director'), (self.client, self.h)):
@@ -840,6 +877,92 @@ class TreasuryTests(base.SiteTests):
         fx = self.converted(rid, uzs_amount='12800000.00', reference='FX-DEAL-1', date=str(today() - timedelta(days=1)))
         self.assertEqual((fx['bought'], [c['reference'] for c in fx['conversions']]), ('2000.00', ['FX-DEAL-1', 'FX-DEAL-1']))
         self.assertEqual(self.balance(self.usd), 200000)
+
+    def test_bank_statement_lines_link_to_conversion_legs_without_new_operations(self):
+        """Строку выписки о списании сумов связывают с продажей сумов, строку зачисления валюты — с покупкой валюты."""
+        from app.bank_statement_models import BankStatementBatch, BankStatementLine
+        from app.db import now
+        self.fx_setup()
+        rid = self.fx_request('5000')
+        conversion = self.converted(rid, fee_amount='50000', fee_category_id=self.fx_fee, reference='PP-77')['conversions'][0]
+        sell, buy, fee = self.legs(conversion['id'])
+        day = date.fromisoformat(self.date)
+        with unit(True) as s:
+            admin = s.scalar(select(User).where(User.username == 'admin'))
+            lines = {}
+            for key, account, currency, number, direction, value in (('uzs', self.uzs, 'UZS', '20208000000000000001', 'out', sell.amount),
+                                                                    ('usd', self.usd, 'USD', '20208840000000000002', 'in', buy.amount)):
+                batch = BankStatementBatch(company_id=self.company, account_id=account, created_by=admin.id, filename='synthetic.xls',
+                    sha256=key[0] * 64, account_number=number, owner_name='Synthetic Company', owner_inn='300000001', currency=currency,
+                    period_from=day, period_to=day, opening=0, closing=0, debit_total=0, credit_total=0, balance_matches=True,
+                    declared_totals_match=True, source_ready=True, status='committed', committed_at=now())
+                s.add(batch)
+                s.flush()
+                line = BankStatementLine(company_id=self.company, batch_id=batch.id, account_id=account, line=1, date=day,
+                    direction=direction, amount=value, document_number='PP-77', correspondent_mfo='00014',
+                    correspondent_account='20208000900000000003', correspondent_name='Synthetic bank conversion desk',
+                    correspondent_inn='300000002', purpose='Покупка иностранной валюты', fingerprint=key[0] * 63 + '1',
+                    occurrence=1, status='review', reason='', include_in_daily=True, uncertain=False)
+                s.add(line)
+                s.flush()
+                lines[key] = line.id
+            ledger_count = s.scalar(select(func.count()).select_from(Ledger))
+        for key, expected, source, target in (('uzs', sell.id, 'Сумовой расчётный счёт', 'Валютный счёт USD'),
+                                              ('usd', buy.id, 'Сумовой расчётный счёт', 'Валютный счёт USD')):
+            found = self.client.get(f"/api/bank-statements/lines/{lines[key]}/transfer-candidates", headers=self.h)
+            self.assertEqual(found.status_code, 200, found.text)
+            items = found.json()['items']
+            self.assertEqual([i['ledger_id'] for i in items], [expected])
+            self.assertEqual((items[0]['from_account'], items[0]['to_account'], items[0]['counterparty_account_confirmed']),
+                             (source, target, False))
+            linked = self.client.post(f"/api/bank-statements/lines/{lines[key]}/transfer-link", headers=self.h, json={
+                'ledger_id': expected, 'token': items[0]['token'], 'reason': 'Сверено с выпиской банка по конвертации', 'confirm': True})
+            self.assertEqual(linked.status_code, 200, linked.text)
+        with unit() as s:
+            self.assertEqual(s.scalar(select(func.count()).select_from(Ledger)), ledger_count)
+            self.assertEqual({(s.get(BankStatementLine, i).status, s.get(BankStatementLine, i).ledger_id) for i in lines.values()},
+                             {('manual_transfer_match', sell.id), ('manual_transfer_match', buy.id)})
+        # Комиссия и отменённая конвертация связью перевода не предлагаются.
+        self.assertIsNotNone(fee)
+        # Отмена конвертации снова требует сверки обеих выписок, как обычное «Сторно» связанной операции.
+        from app.bank_statement_guard import unreconciled_statements
+        with unit() as s:
+            before = {a: len(unreconciled_statements(s, s.get(Account, a))) for a in (self.uzs, self.usd)}
+        cancelled = self.cancel(rid, conversion)
+        self.assertEqual(cancelled.status_code, 200, cancelled.text)
+        with unit() as s:
+            after = {a: len(unreconciled_statements(s, s.get(Account, a))) for a in (self.uzs, self.usd)}
+        self.assertTrue(all(after[a] > before[a] for a in after), (before, after))
+
+    def test_review_guards_rate_floor_overdraft_cancel_and_protected_reversal_delete(self):
+        from app.main import ledger_edit_token
+        self.fx_setup()
+        rid = self.fx_request('5000')
+        # «12.800» (точка как разделитель тысяч) читается как 12,8 сума за доллар: курс меньше 100 не принимается.
+        low = self.convert(rid, uzs_amount='1920000.00', rate='12.800')
+        self.assertEqual(low.status_code, 422, low.text)
+        self.assertIn('меньше 100', low.json()['detail'])
+        self.assertEqual(self.convert(rid, uzs_amount='0.01', rate='0.0001').status_code, 422)
+        # Разрешённый овердрафт не позволяет отменой «вернуть» уже потраченную валюту в минус.
+        with unit(True) as s:
+            s.get(Account, self.usd).allow_overdraft = True
+        conversion = self.converted(rid)['conversions'][0]
+        self.assertEqual(self.pay_fx(rid).status_code, 200)
+        spent = self.cancel(rid, conversion)
+        self.assertEqual(spent.status_code, 409, spent.text)
+        self.assertIn('ушёл бы в минус', spent.json()['detail'])
+        self.assertEqual(self.state_of(conversion['id']), 'done')
+        # Через удаление строки сторно защищённую операцию конвертации не удалить.
+        other = self.fx_request('5000')
+        second = self.converted(other)['conversions'][0]
+        self.assertEqual(self.cancel(other, second).status_code, 200)
+        sell = self.legs(second['id'])[0]
+        with unit() as s:
+            reversal = s.scalar(select(Ledger).where(Ledger.reversal_of == sell.id))
+            token = ledger_edit_token(reversal)
+        removed = self.client.request('DELETE', f'/api/ledger/{reversal.id}', headers=self.h,
+                                      json={'reason': 'Попытка удалить защищённую операцию', 'expected': token})
+        self.assertEqual(removed.status_code, 409, removed.text)
 
     def test_euro_request_buys_euro_on_its_own_account(self):
         self.fx_setup()

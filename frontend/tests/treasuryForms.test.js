@@ -140,6 +140,60 @@ test('a currency amount typed by hand survives a new rate; clearing it returns t
   assert.match(text(form.container), /Считается по курсу; можно поправить\./);
 });
 
+test('a hand-typed currency amount more than 2% away from the rate is held back with a warning', async t => {
+  const calls = [];
+  const form = mountForm(t, async (url, options) => { calls.push({url, options}); return {}; });
+  await settle();
+  type(control(form.container, 'Сумма, сум'), '12800000');
+  model(control(form.container, 'Курс, сумов за 1 USD'), '12800');
+  await settle();
+  type(control(form.container, 'Придёт, USD'), '100 000');
+  await settle();
+  assert.match(text(form.container), /Сумма «Придёт» отличается от расчёта по курсу \(1 000\.00 USD\) больше чем на 2%\./);
+  assert.equal(submitButton(form.container).props.disabled, true);
+  type(control(form.container, 'Придёт, USD'), '990');
+  await settle();
+  assert.doesNotMatch(text(form.container), /больше чем на 2%/);
+  assert.equal(submitButton(form.container).props.disabled, false);
+  await form.state.submit();
+  assert.equal(body(calls[0]).currency_amount, '990.00');
+});
+
+test('an ambiguous «12,800» rate and a purchase over twice the request are held back with warnings', async t => {
+  const form = mountForm(t, async () => ({}), {request: {...fxTarget, amount: '5000.00', bought: '0.00'}});
+  await settle();
+  type(control(form.container, 'Сумма, сум'), '64000000');
+  model(control(form.container, 'Курс, сумов за 1 USD'), '12,800');
+  await settle();
+  assert.match(text(form.container), /Курс с запятой перед тремя цифрами неоднозначен\./);
+  assert.equal(submitButton(form.container).props.disabled, true);
+  model(control(form.container, 'Курс, сумов за 1 USD'), '1 280');
+  await settle();
+  assert.match(text(form.container), /куплено бы больше двух сумм заявки/);
+  assert.equal(submitButton(form.container).props.disabled, true);
+  model(control(form.container, 'Курс, сумов за 1 USD'), '12 800');
+  await settle();
+  assert.doesNotMatch(text(form.container), /больше двух сумм|неоднозначен/);
+  assert.equal(submitButton(form.container).props.disabled, false);
+});
+
+test('hidden bank cards are not offered as the sum account; a version conflict asks the card to reload', async t => {
+  const hidden = [{id: 99, name: 'A old hidden bank', kind: 'bank', currency: 'UZS', archived: false, hidden_from_list: true}, ...accounts];
+  const stale = [];
+  const form = mountForm(t, async () => { const e = new Error('Заявка изменилась. Обновите карточку.'); e.status = 409; throw e; },
+    {accounts: hidden, onStale: () => stale.push(true)});
+  await settle();
+  assert.equal(form.state.form.from_account_id, 1);
+  assert.ok(!all(form.container, node => node.tag === 'option').some(node => text(node).includes('A old hidden bank')));
+  type(control(form.container, 'Сумма, сум'), '12800000');
+  model(control(form.container, 'Курс, сумов за 1 USD'), '12800');
+  await settle();
+  await form.state.submit();
+  await settle();
+  assert.equal(stale.length, 1);
+  assert.match(text(form.container), /Заявка изменилась\. Обновите карточку\./);
+});
+
 test('the bank fee is optional; an entered fee shows its expense category and is sent with it', async t => {
   const calls = [];
   const form = mountForm(t, async (url, options) => { calls.push({url, options}); return {}; });
@@ -296,7 +350,7 @@ test('the conversion form inside the currency request uses the request account a
   await settle();
   const form = component(panel, conversionForm);
   assert.ok(form, 'the form opens inside the request card');
-  assert.deepEqual({...form.props.request}, fxTarget);
+  assert.deepEqual({...form.props.request}, {...fxTarget, amount: '10000.00', bought: '5000.00'});
   assert.match(text(panel.container), /Конвертация сумов в USD/);
   assert.equal(button(panel.container, 'Конвертация'), undefined, 'the button hides while the form is open');
   button(panel.container, 'Отмена').props.onClick();
@@ -411,6 +465,23 @@ test('without the right to return, the 2.37 block account leftover is only shown
   await settle();
   assert.match(text(panel.container), /остались 600 сум/);
   assert.equal(button(panel.container, 'Вернуть сумы на расчётный счёт'), undefined);
+});
+
+test('the pill follows the request status; 2.37 currency is explained; a partial purchase asks for another conversion', async t => {
+  const paid = mountFx(t, async () => ({}), {request: {...fxRequest, status: 'paid'}, fx: fx({bought: '0.00', missing: '0.00', conversions: [], can_convert: false})});
+  await settle();
+  assert.equal(text(pill(paid.container)), 'Заявка оплачена');
+  const legacy = mountFx(t, async () => ({}), {fx: fx({bought: '1992.00', missing: '8008.00', legacy_bought: '1992.00', conversions: []})});
+  await settle();
+  assert.match(text(legacy.container), /Из них 1 992\.00 USD куплено конвертацией версии 2\.37/);
+  const changed = [];
+  const panel = mountFx(t, async () => ({}), {onChanged: value => changed.push(value)});
+  await settle();
+  button(panel.container, 'Конвертация').props.onClick();
+  await settle();
+  component(panel, conversionForm).vnode.props.onDone(view('fx', {fx: fx({missing: '4000.00'})}));
+  await settle();
+  assert.match(text(panel.container), /Валюты пока не хватает: проведите ещё одну конвертацию/);
 });
 
 test('a card request shows the amount and the planned fee but no card balances', async t => {

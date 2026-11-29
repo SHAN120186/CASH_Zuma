@@ -33,7 +33,11 @@ export function cardAmounts(amount, feePercent) {
 }
 
 // Конвертация: сколько валюты (центы) придёт за сумы (тийины) по курсу «сумов за единицу», округление половины вверх.
+// «12,800»: запятая как разделитель тысяч. Прочитать его как 12,8 — значит купить в тысячу раз больше валюты (как на сервере).
+export const ambiguousRate = rate => /^\d{1,3}(?:,\d{3})+$/.test(String(rate ?? '').replace(/[\s\u00a0\u202f]/g, ''));
+
 export function conversionPreview(uzsAmount, rate) {
+  if (ambiguousRate(rate)) return {error: N_('Курс с запятой перед тремя цифрами неоднозначен. Напишите его как 12 800 или 12800,50.')};
   const uzs = units(uzsAmount), price = scaled(rate, 4);
   if (uzs == null || uzs <= 0n) return {error: N_('Укажите сумму в сумах.')};
   if (price == null || price <= 0n) return {error: N_('Укажите курс: сумов за единицу валюты, до четырёх знаков после запятой.')};

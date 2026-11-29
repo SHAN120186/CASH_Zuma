@@ -5,10 +5,10 @@
 import unittest
 from datetime import date, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 import tests.test_site as base
-from app.db import Account, Ledger, User, unit
+from app.db import Account, Ledger, PaymentRequest, User, unit
 from app.services import account_balance, today
 from app.treasury_models import CurrencyConversion
 
@@ -32,18 +32,19 @@ class LegacyBlockAccountTests(base.SiteTests):
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
 
-    def legacy_setup(self, state='blocked'):
+    def legacy_setup(self, state='blocked', author=None):
         self.uzs = self.account('Сумовой расчётный счёт', 'bank', 'UZS', '50000000.00')
         self.usd = self.account('Валютный счёт USD', 'bank', 'USD', '0.00')
         fee = self.post('/api/categories', {'name': 'Комиссия банка за конвертацию', 'type': 'outcome', 'activity': 'operating'})
         self.assertEqual(fee.status_code, 200, fee.text)
         body = self.request_body('2000', purpose='Оплата инвойса нерезиденту', account=self.usd, counterparty='Supplier GmbH')
-        created = self.post('/api/requests', body)
+        client, headers = author or (None, None)
+        created = self.post('/api/requests', body, client, headers)
         self.assertEqual(created.status_code, 200, created.text)
         rid = created.json()['id']
         for kind in ('internal', 'contract'):
-            self.assertEqual(self.upload(rid, kind).status_code, 200)
-        self.assertEqual(self.post(f'/api/requests/{rid}/decision', {'action': 'submit'}).status_code, 200)
+            self.assertEqual(self.upload(rid, kind, client, headers).status_code, 200)
+        self.assertEqual(self.post(f'/api/requests/{rid}/decision', {'action': 'submit'}, client, headers).status_code, 200)
         self.assertEqual(self.approve(rid).status_code, 200)
         self.assertEqual(self.row(rid)['status'], 'approved')
         with unit(True) as s:
@@ -124,6 +125,37 @@ class LegacyBlockAccountTests(base.SiteTests):
             conversion = s.get(CurrencyConversion, self.conversion)
             self.assertEqual((conversion.state, conversion.returned_uzs), ('credited', 6_000_000))
         self.assertEqual(self.balance(self.block), UZS_TO_BLOCK - 6_000_000)
+
+    def test_requester_without_account_access_does_not_see_the_uzs_leftover(self):
+        author = self.make_user('employee', 'requester')
+        rid = self.legacy_setup(author=author)
+        self.assertIsNone(self.treasury(rid, author)['fx']['legacy'])
+        self.assertEqual(self.treasury(rid)['fx']['legacy']['leftover'], '25600000.00')
+        self.assertEqual(self.legacy_return(rid, author).status_code, 403)
+
+    def test_a_2_37_plan_without_money_does_not_block_changing_the_request_account(self):
+        self.uzs = self.account('Сумовой расчётный счёт', 'bank', 'UZS', '50000000.00')
+        self.usd = self.account('Валютный счёт USD', 'bank', 'USD', '0.00')
+        second = self.account('Второй валютный счёт USD', 'bank', 'USD', '0.00')
+        fee = self.post('/api/categories', {'name': 'Комиссия банка за конвертацию', 'type': 'outcome', 'activity': 'operating'}).json()['id']
+        body = self.request_body('2000', purpose='Оплата инвойса нерезиденту', account=self.usd, counterparty='Supplier GmbH')
+        created = self.post('/api/requests', body)
+        self.assertEqual(created.status_code, 200, created.text)
+        rid = created.json()['id']
+        with unit(True) as s:
+            admin = s.scalar(select(User).where(User.username == 'admin'))
+            uzs = s.get(Account, self.uzs)
+            s.add(CurrencyConversion(company_id=uzs.company_id, request_id=rid, source_account_id=uzs.id, target_account_id=self.usd,
+                                     planned_amount=200000, planned_rate='12800.00', planned_uzs=UZS_TO_BLOCK, fee_percent='0.00',
+                                     planned_fee=0, block_amount=UZS_TO_BLOCK, fee_category_id=fee, state='planned', created_by=admin.id))
+        edited = self.client.put(f'/api/requests/{rid}', headers=self.h,
+                                 json={**self.request_body('2000', purpose='Оплата инвойса нерезиденту', account=second,
+                                                           counterparty='Supplier GmbH'), 'version': self.version_of(rid),
+                                       'reason': 'Оплата пойдёт со второго валютного счёта'})
+        self.assertEqual(edited.status_code, 200, edited.text)
+        with unit() as s:
+            self.assertEqual(s.scalar(select(func.count()).select_from(CurrencyConversion)), 0)
+            self.assertEqual(s.get(PaymentRequest, rid).account_id, second)
 
     def test_return_date_cannot_precede_the_block_transfer(self):
         rid = self.legacy_setup()

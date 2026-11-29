@@ -16,8 +16,8 @@ from sqlalchemy import select
 from .db import Account, Ledger, unit
 from .security import act_with_right, session_user
 from .services import get, log, money, today, validate_running_balance
-from .treasury import (Input, _free_reference, _visible, can_cancel_conversion, conversion_leftover, number,
-                       treasury_view)
+from .treasury import (Input, _free_reference, _visible, can_cancel_conversion, can_see_accounts, conversion_leftover,
+                       number, treasury_view)
 from .treasury_models import CurrencyConversion
 
 router = APIRouter()
@@ -39,6 +39,9 @@ def leftovers(s, request_id):
 
 def legacy_json(s, user, req):
     """Остаток на блочном счёте для карточки валютной заявки или None, если прежних остатков нет."""
+    # Суммы в сумах по конвертации видят финансовое руководство и бухгалтерия (как и подробности конвертации).
+    if not can_see_accounts(user):
+        return None
     found = leftovers(s, req.id)
     if not found:
         return None

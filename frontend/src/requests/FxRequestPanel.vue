@@ -19,9 +19,13 @@ let alive = true;
 function working(value) { busy.value = value; emit('busy', value); }
 function done(result) {
   open.value = false;
-  notice.value = N_('Конвертация проведена: валюта пришла на счёт заявки. Теперь заявку можно оплатить кнопкой «Факт оплаты».');
+  const left = result?.fx?.missing;
+  notice.value = positive(left) ? N_('Конвертация проведена. Валюты пока не хватает: проведите ещё одну конвертацию, затем оплачивайте заявку.')
+    : N_('Конвертация проведена: валюта пришла на счёт заявки. Теперь заявку можно оплатить кнопкой «Факт оплаты».');
   emit('changed', result);
 }
+// Открытая заявка ещё ждёт валюту; оплаченная — уже оплачена; у снятой или отклонённой отметки нет.
+const OPEN = ['draft', 'pending', 'approved', 'returned'];
 function startCancel(conversion) { cancelling.value = conversion; reason.value = ''; notice.value = ''; error.value = ''; open.value = false; }
 async function cancel() {
   if (busy.value || !cancelling.value) return;
@@ -68,11 +72,13 @@ onUnmounted(() => { alive = false; emit('busy', false); });
 <template>
   <section class="treasury-panel" :aria-label="tx('Конвертация под заявку')">
     <div class="panel-head"><h3>{{ tx('Конвертация под заявку') }}</h3>
-      <span class="pill" :class="positive(fx.missing) ? 'warn' : 'good'">{{ positive(fx.missing) ? tx('Не хватает {value} {currency}', {value: shown(fx.missing, fx.currency), currency: fx.currency}) : tx('Валюта куплена') }}</span></div>
+      <span v-if="request.status === 'paid'" class="pill good">{{ tx('Заявка оплачена') }}</span>
+      <span v-else-if="OPEN.includes(request.status)" class="pill" :class="positive(fx.missing) ? 'warn' : 'good'">{{ positive(fx.missing) ? tx('Не хватает {value} {currency}', {value: shown(fx.missing, fx.currency), currency: fx.currency}) : tx('Валюта куплена') }}</span></div>
     <div class="treasury-tiles">
       <div class="tile"><div class="k">{{ tx('Нужно по заявке') }}</div><div class="v num">{{ shown(fx.amount, fx.currency) }} <small>{{ fx.currency }}</small></div></div>
       <div class="tile"><div class="k">{{ tx('Куплено конвертацией') }}</div><div class="v num">{{ shown(fx.bought, fx.currency) }} <small>{{ fx.currency }}</small></div></div>
     </div>
+    <p v-if="fx.legacy_bought" class="sub">{{ tx('Из них {value} {currency} куплено конвертацией версии 2.37 (через блочный счёт).', {value: shown(fx.legacy_bought, fx.currency), currency: fx.currency}) }}</p>
     <ul v-if="fx.conversions.length" class="fx-list">
       <li v-for="c in fx.conversions" :key="c.id">
         <span>{{ dateRu(c.date) }}<template v-if="c.uzs_amount"> · {{ shown(c.uzs_amount, 'UZS') }} UZS → </template><template v-else> · </template><b class="num">{{ shown(c.currency_amount, c.currency) }} {{ c.currency }}</b></span>
@@ -105,8 +111,8 @@ onUnmounted(() => { alive = false; emit('busy', false); });
     <div v-if="open && fx.can_convert" class="treasury-action">
       <h4>{{ tx('Конвертация сумов в {currency}', {currency: fx.currency}) }}</h4>
       <ConversionForm :api="api" :accounts="accounts" :categories="categories"
-        :request="{id: fx.request_id, version: request.version, number: fx.number, account: fx.account, currency: fx.currency}"
-        @close="open = false" @done="done" @busy="working" />
+        :request="{id: fx.request_id, version: request.version, number: fx.number, account: fx.account, currency: fx.currency, amount: fx.amount, bought: fx.bought}"
+        @close="open = false" @done="done" @busy="working" @stale="emit('changed')" />
     </div>
   </section>
 </template>

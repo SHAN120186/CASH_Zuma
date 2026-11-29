@@ -5,7 +5,7 @@
 // (app/treasury.py, POST /api/treasury/requests/{id}/conversions).
 import {ref, computed, watch, onUnmounted} from 'vue';
 import {tx, N_} from '../i18n/index.js';
-import {conversionPreview, plainAmount, units, shown} from '../requests/treasury.js';
+import {ambiguousRate, conversionPreview, plainAmount, units, shown} from '../requests/treasury.js';
 import {tashkentToday} from '../requests/cashFunding.js';
 import MoneyInput from '../MoneyInput.vue';
 
@@ -13,14 +13,19 @@ const props = defineProps({
   api: {type: Function, required: true},
   accounts: {type: Array, default: () => []},
   categories: {type: Array, default: () => []},
-  // Валютная заявка, под которую покупают валюту: {id, version, number, account, currency}. Валюта приходит на её счёт.
+  // Валютная заявка, под которую покупают валюту: {id, version, number, account, currency, amount, bought}. Валюта приходит на её счёт.
   request: {type: Object, required: true},
 });
-const emit = defineEmits(['close', 'done', 'busy']);
+const emit = defineEmits(['close', 'done', 'busy', 'stale']);
 const busy = ref(false), error = ref('');
 let alive = true;
 
-const sources = computed(() => props.accounts.filter(a => a.kind === 'bank' && a.currency === 'UZS' && !a.archived));
+// Скрытые карточкой счета («Скрыть карточку») не предлагаются, как и в других денежных формах; без видимых — все.
+const sources = computed(() => {
+  const all = props.accounts.filter(a => a.kind === 'bank' && a.currency === 'UZS' && !a.archived);
+  const visible = all.filter(a => !a.hidden_from_list);
+  return visible.length ? visible : all;
+});
 const feeCategories = computed(() => props.categories
   .filter(c => c.type === 'outcome' && !c.retired && !['unclassified', 'conversion'].includes(c.activity))
   .sort((a, b) => Number(!/комисс/i.test(a.name)) - Number(!/комисс/i.test(b.name)) || a.name.localeCompare(b.name)));
@@ -41,8 +46,23 @@ function typedCurrency(value) { form.value.currency_amount = value; manualCurren
 
 const hasFee = computed(() => (units(form.value.fee_amount) ?? 0n) > 0n);
 const credited = computed(() => units(form.value.currency_amount));
+// Вписанная вручную сумма «Придёт» при указанном курсе может отличаться от расчёта не больше чем на 2% (как на сервере):
+// так лишний ноль не проведёт несуществующую валюту.
+const farFromRate = computed(() => {
+  const byRate = units(preview.value.currency || '');
+  if (!manualCurrency.value || !byRate || credited.value == null) return false;
+  const diff = credited.value > byRate ? credited.value - byRate : byRate - credited.value;
+  return diff * 50n > byRate;
+});
+// Покупка больше двух сумм заявки — почти наверняка ошибка в курсе или сумме (сервер проверяет так же).
+const tooMuch = computed(() => {
+  const need = units(props.request.amount ?? ''), bought = units(props.request.bought ?? '0') ?? 0n;
+  const now = credited.value ?? units(preview.value.currency || '');
+  return need != null && now != null && bought + now > 2n * need;
+});
 const ready = computed(() => Boolean(form.value.from_account_id && units(form.value.uzs_amount) > 0n
-  && ((credited.value ?? 0n) > 0n || !preview.value.error) && (!hasFee.value || form.value.fee_category_id)));
+  && ((credited.value ?? 0n) > 0n || !preview.value.error) && (!hasFee.value || form.value.fee_category_id)
+  && !farFromRate.value && !tooMuch.value));
 
 async function submit() {
   if (busy.value) return;
@@ -57,8 +77,12 @@ async function submit() {
     const result = await props.api(`/api/treasury/requests/${props.request.id}/conversions`,
       {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
     if (alive) emit('done', result);
-  } catch (e) { if (alive) error.value = e.message; }
-  finally { if (alive) { busy.value = false; emit('busy', false); } }
+  } catch (e) {
+    if (!alive) return;
+    error.value = e.message;
+    // Заявку изменили (например, другой бухгалтер уже провёл конвертацию): карточка перечитывает данные и версию.
+    if ([409, 428].includes(e.status)) emit('stale');
+  } finally { if (alive) { busy.value = false; emit('busy', false); } }
 }
 onUnmounted(() => { alive = false; emit('busy', false); });
 </script>
@@ -81,6 +105,9 @@ onUnmounted(() => { alive = false; emit('busy', false); });
       <label>{{ tx('Номер документа банка (необязательно)') }}<input v-model="form.reference" maxlength="120" :disabled="busy"></label>
       <label class="wide">{{ tx('Комментарий (необязательно)') }}<textarea v-model="form.note" maxlength="1000" rows="2" :disabled="busy"></textarea></label>
     </div>
+    <p v-if="ambiguousRate(form.rate)" class="warning" role="status">{{ tx('Курс с запятой перед тремя цифрами неоднозначен. Напишите его как 12 800 или 12800,50.') }}</p>
+    <p v-if="tooMuch" class="warning" role="status">{{ tx('С этой конвертацией куплено бы больше двух сумм заявки. Проверьте курс и суммы.') }}</p>
+    <p v-if="farFromRate" class="warning" role="status">{{ tx('Сумма «Придёт» отличается от расчёта по курсу ({amount} {currency}) больше чем на 2%. Проверьте курс и сумму или оставьте курс пустым, если банк зачислил другую сумму.', {amount: shown(preview.currency, currency), currency}) }}</p>
     <p v-if="ready" class="notice conversion-sum" aria-live="polite">{{ tx('Со счёта «{source}» уйдёт {uzs} сум{fee} → на счёт «{target}» придёт {amount} {currency}.', {
       source: source?.name || '', uzs: shown(form.uzs_amount, 'UZS'), target: request.account, currency,
       amount: shown(form.currency_amount || preview.currency || '0', currency),

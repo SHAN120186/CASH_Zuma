@@ -870,7 +870,7 @@ def ledger_list(request:Request,include_deleted:bool=False,date_from:Optional[da
                  'reference':t.reference,'note':t.note,'request_id':t.request_id,'receipt_id':t.receipt_id,
                  'can_attach_document':can_attach_document(u,t),
                  'category_id':t.category_id,'to_account_id':t.to_account_id,
-                 'cash_funding_protected':t.id in funding_legs,'can_reverse':(t.id not in funding_legs or t.id in conversion_legs) and not t.reversal_of and t.id not in reversed_ids,
+                 'cash_funding_protected':t.id in funding_legs,'conversion_leg':t.id in conversion_legs,'can_reverse':(t.id not in funding_legs or t.id in conversion_legs) and not t.reversal_of and t.id not in reversed_ids,
                  'edit_token':ledger_edit_token(t),'deleted':t.id in deleted_ids,'can_delete':u.role=='admin' and t.id not in deleted_ids and t.id not in funding_legs,
                  'can_edit':u.role=='admin' and t.id not in deleted_ids and not t.reversal_of and t.id not in reversed_ids and t.id not in funding_legs,
                  'reversal_of':t.reversal_of,'reversed':t.id in reversed_ids} for t in entries]
@@ -1005,6 +1005,8 @@ def delete_ledger(id:int,data:LedgerDeleteIn,request:Request):
         if ledger_edit_token(clicked)!=data.expected:raise HTTPException(409,'Операция уже изменена. Обновите данные.')
         registry=ledger_deletion_registry(s)
         t=get(s,Ledger,clicked.reversal_of) if clicked.reversal_of else clicked
+        # Через сторно нельзя удалить защищённую операцию документа (конвертация, получение наличных).
+        if t.id!=clicked.id:require_independent_ledger(s,t)
         if str(t.id) in registry:raise HTTPException(409,'Операция уже удалена.')
         before={k:str(getattr(t,k)) for k in ('account_id','to_account_id','category_id','kind','amount','date','counterparty','reference','note','request_id','receipt_id')}
         inv=s.scalar(select(Ledger).where(Ledger.reversal_of==t.id))

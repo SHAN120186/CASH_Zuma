@@ -22,13 +22,14 @@
 """
 import datetime as dt
 import json
+import re
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from types import SimpleNamespace
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select, union_all
+from sqlalchemy import func, select, union_all
 from sqlalchemy.orm.attributes import flag_modified
 
 from .db import Account, Category, Ledger, PaymentRequest, Setting, now, unit
@@ -85,13 +86,25 @@ def fee_of(base, percent):
     return int((Decimal(base) * percent / 100).quantize(Decimal('1'), rounding=ROUND_HALF_UP))
 
 
+# «12,800» — запятая как разделитель тысяч (так пишут курс в английском формате): прочитать его как 12,8
+# значит купить в тысячу раз больше валюты. Такой курс просят записать однозначно.
+AMBIGUOUS_RATE = re.compile(r'^\d{1,3}(?:,\d{3})+$')
+# Сумов за доллар или евро не бывает меньше 100: «12.800» (точка как разделитель тысяч) или «0,0001» — ошибка ввода.
+MIN_RATE = Decimal('100')
+
+
 def rate_value(value):
+    compact = str(value).replace(' ', '').replace('\u00a0', '').replace('\u202f', '')
+    if AMBIGUOUS_RATE.match(compact):
+        raise HTTPException(422, 'Курс с запятой перед тремя цифрами неоднозначен. Напишите его как 12 800 или 12800,50.')
     try:
         rate = Decimal(str(value).replace(' ', '').replace(' ', '').replace(' ', '').replace(',', '.'))
         if not rate.is_finite() or rate <= 0 or rate > Decimal('10000000') or rate != rate.quantize(Decimal('.0001')):
             raise ValueError()
     except (InvalidOperation, ValueError, TypeError):
         raise HTTPException(422, 'Курс конвертации — положительное число сумов за единицу валюты, не более четырёх знаков после запятой.')
+    if rate < MIN_RATE:
+        raise HTTPException(422, 'Курс — сколько сумов стоит 1 единица валюты; меньше 100 сумов он не бывает. Проверьте курс: «12.800» пишут как 12 800.')
     return rate
 
 
@@ -367,6 +380,11 @@ def after_request_saved(s, user, request, data, *, provided=True):
         raise HTTPException(409, 'По заявке уже есть частичная оплата: счёт и валюту заявки менять нельзя.')
     for conversion in s.scalars(select(CurrencyConversion).where(CurrencyConversion.request_id == request.id,
                                                                  CurrencyConversion.state != 'cancelled')):
+        if conversion.state == 'planned' and conversion.block_ledger_id is None:
+            # План 2.37 не двигал деньги, а этапов блочного счёта больше нет: при смене счёта план снимается.
+            if conversion.target_account_id != request.account_id:
+                s.delete(conversion)
+            continue
         if conversion.target_account_id != request.account_id:
             raise HTTPException(409, 'По заявке есть конвертация на другой валютный счёт. Сначала отмените её, затем меняйте счёт заявки.')
     if any(c.to_account_id != request.account_id for c in conversions_of(s, request.id)):
@@ -439,6 +457,9 @@ def _reverse_legs(s, user, leg_ids, reason, label):
                      counterparty=original.counterparty, note=reason, creator_id=user.id))
         original.request_id = None
         s.flush()
+        # Связанная с выпиской операция снова требует сверки этой выписки, как и при обычном «Сторно».
+        from .bank_statement_guard import refresh_reconciliation_after_reversal
+        refresh_reconciliation_after_reversal(s, user, original)
         log(s, user, label, 'ledger', original.id, reason)
 
 
@@ -578,9 +599,10 @@ class ConversionCancelIn(Input):
 
 
 def can_convert(user):
-    """Конвертацию вносит расчётный бухгалтер или тот, кто ведёт операции (финансовый директор, директор,
-    администратор): та же пара разделов «Заявки» и «Операции», что и для оплаты картой."""
-    return bool({'write', 'pay_bank'} & perms_of(user)) and can_edit_section(user, 'requests', 'ledger')
+    """Конвертацию вносит расчётный бухгалтер (pay_bank) или руководство — финансовый директор, директор,
+    администратор (request_delete), при открытых для изменения разделах «Заявки» и «Операции», как и оплату картой.
+    Право ведения операций (write) само по себе конвертацию не даёт: например, у оператора."""
+    return bool({'pay_bank', 'request_delete'} & perms_of(user)) and can_edit_section(user, 'requests', 'ledger')
 
 
 def can_cancel_conversion(user):
@@ -604,18 +626,31 @@ def conversion_json(conversion, accounts, detailed=True):
             'request_id': conversion.request_id, 'number': number(conversion.request_id) if conversion.request_id else None}
 
 
+def legacy_credited(s, req):
+    """Валюта, зачисленная под заявку прежней (2.37) конвертацией и ещё не истраченная частями прежней частичной оплаты."""
+    legacy = sum(c.credited_amount or 0 for c in s.scalars(select(CurrencyConversion).where(
+        CurrencyConversion.request_id == req.id, CurrencyConversion.state == 'credited')))
+    if legacy:
+        paid_parts = s.scalar(select(func.coalesce(func.sum(PaymentRequest.amount), 0)).join(
+            PaymentSplit, PaymentSplit.child_request_id == PaymentRequest.id).where(
+            PaymentSplit.parent_request_id == req.id, PaymentRequest.status == 'paid')) or 0
+        legacy = max(legacy - paid_parts, 0)
+    return legacy
+
+
 def fx_json(s, user, req, account):
     conversions = conversions_of(s, req.id)
     accounts = {a.id: a for a in s.scalars(select(Account).where(Account.id.in_(
         {c.from_account_id for c in conversions} | {c.to_account_id for c in conversions})))} if conversions else {}
     bought = sum(c.currency_amount for c in conversions)
     # Валюта, купленная документами прежней версии (2.37), тоже входит в «Куплено».
-    bought += sum(c.credited_amount or 0 for c in s.scalars(select(CurrencyConversion).where(
-        CurrencyConversion.request_id == req.id, CurrencyConversion.state == 'credited')))
+    legacy_bought = legacy_credited(s, req)
+    bought += legacy_bought
     detailed = can_see_accounts(user)
     open_request = req.status in ('draft', 'pending', 'approved', 'returned')
     return {'request_id': req.id, 'number': number(req.id), 'currency': account.currency, 'account_id': account.id,
             'account': account.name, 'amount': money(req.amount), 'bought': money(bought),
+            'legacy_bought': money(legacy_bought) if legacy_bought else None,
             'missing': money(max(req.amount - bought, 0)) if open_request else '0.00',
             'conversions': [conversion_json(c, accounts, detailed) for c in conversions],
             'can_convert': convertible(req) and not account.archived and can_convert(user),
@@ -658,7 +693,7 @@ def create_conversion(id: int, data: ConversionIn, request: Request):
             raise HTTPException(409, 'Валюту покупают под утверждённую заявку, прошедшую все этапы согласования.')
         if req.version != data.request_version:
             raise HTTPException(409, 'Заявка изменилась. Обновите карточку.')
-        act_with_right(user, 'pay_bank' if 'pay_bank' in perms_of(user) else 'write')
+        act_with_right(user, 'pay_bank' if 'pay_bank' in perms_of(user) else 'request_delete')
         day = data.date
         if day > today():
             raise HTTPException(422, 'Конвертацию вносят фактической датой банка, без будущей даты.')
@@ -673,7 +708,22 @@ def create_conversion(id: int, data: ConversionIn, request: Request):
             currency_minor = currency_for(uzs_minor, rate)
             if currency_minor <= 0:
                 raise HTTPException(422, 'По этому курсу валюты получается ноль. Проверьте курс.')
-        rate_shown = rate_text(rate) if rate is not None else effective_rate(uzs_minor, currency_minor)
+        if rate is not None:
+            by_rate = currency_for(uzs_minor, rate)
+            # Опечатка в «Придёт» (лишний ноль) провела бы несуществующую валюту: расхождение с курсом больше 2% — отказ.
+            if abs(currency_minor - by_rate) * 50 > by_rate:
+                raise HTTPException(422, f'Зачисленная валюта отличается от суммы по курсу ({money(by_rate)}) больше чем на 2%. '
+                                         'Проверьте курс и сумму «Придёт» или оставьте курс пустым, если банк зачислил другую сумму.')
+        # Покупка больше двух сумм заявки — почти наверняка ошибка в курсе или сумме, а не реальная сделка.
+        already = sum(c.currency_amount for c in conversions_of(s, req.id)) + legacy_credited(s, req)
+        if already + currency_minor > 2 * req.amount:
+            raise HTTPException(422, 'С этой конвертацией куплено бы больше двух сумм заявки. Проверьте курс и суммы.')
+        # Курс сохраняется введённым, только если валюта посчитана по нему; вписанная вручную зачисленная сумма
+        # даёт расчётный курс, чтобы курс и суммы в документе не противоречили друг другу.
+        if rate is not None and currency_minor == currency_for(uzs_minor, rate):
+            rate_shown = rate_text(rate)
+        else:
+            rate_shown = effective_rate(uzs_minor, currency_minor)
         fee = _optional_fee(data.fee_amount)
         fee_category = None
         if fee:
@@ -765,6 +815,11 @@ def cancel_conversion(s, user, conversion, reason, clicked):
                   'Сторно операции конвертации')
     validate_running_balance(s, target)
     validate_running_balance(s, source)
+    # Даже при разрешённом овердрафте потраченную валюту отменой не «возвращают» в минус счёта.
+    if target.allow_overdraft and account_balance(s, target, today()) < 0:
+        raise HTTPException(409, f'Валюту этой конвертации уже потратили: счёт «{target.name}» ушёл бы в минус. Отмена не проведена.')
+    # Резервы других утверждённых заявок здесь намеренно не проверяются: отмена возвращает счёт к состоянию до
+    # конвертации, а другие валютные заявки обычно и так ждут свою валюту (CASHFLOW_RULES_RU.md).
     conversion.state = 'cancelled'
     conversion.cancel_reason = reason
     conversion.cancelled_by = user.id
