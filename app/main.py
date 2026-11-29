@@ -1476,6 +1476,8 @@ app.include_router(bank_payment_date_router)
 app.include_router(historical_bank_requests_router)
 from .bank_statement_distinct_income import router as distinct_bank_income_router
 app.include_router(distinct_bank_income_router)
+from .request_bank_matches import router as request_bank_matches_router
+app.include_router(request_bank_matches_router)
 
 from .department_catalog import router as department_router
 app.include_router(department_router)

@@ -9,6 +9,7 @@ import CashFundingPanel from './CashFundingPanel.vue';
 import CashFundingBatchPanel from './CashFundingBatchPanel.vue';
 import TreasuryPanel from './TreasuryPanel.vue';
 import PaymentAccountDialog from './PaymentAccountDialog.vue';
+import RequestBankMatches from './RequestBankMatches.vue';
 import {treasuryKind} from './treasury.js';
 import {fundsWarning} from './paymentAccount.js';
 
@@ -291,6 +292,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKey));
         </div>
         <PaymentAccountDialog v-if="changingBank && can('change_bank')" :api="api" :request="r" :accounts="accounts"
           @busy="busy = $event" @done="bankChanged" @cancel="changingBank = false" @stale="bankStale" />
+        <RequestBankMatches v-if="can('pay') && r.channel === 'bank'" :api="api" :request="r" :money="money" @busy="busy = $event" @changed="treasuryChanged" />
 
         <form v-if="options.length" class="rq-decision card" @submit.prevent="decide">
           <h3>{{ tx('Решение') }}</h3>
