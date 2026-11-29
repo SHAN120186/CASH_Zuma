@@ -112,6 +112,11 @@ def request_actions(s, u, r, batch=None, director_limit=None):
             and not account.archived:
         # 2.39.0: на проверке бухгалтер может перевести сумовую заявку в валюту (карточка, «Конвертировать»).
         actions.append('currency_plan')
+    if r.status == 'approved' and account is not None and account.kind == 'bank':
+        # 2.40.0: «Сменить банк оплаты» у заявки со старого банка (карточка скрыта); признак — из общего batch.
+        from .request_payment_account import can_offer
+        if can_offer(s, u, r, account, funding, batch):
+            actions.append('change_bank')
     if funding:
         allowed=capabilities(s,u,r,funding,batch=batch)
         if allowed['can_withdraw']:actions.append('cash_withdraw')
@@ -125,6 +130,9 @@ def request_actions(s, u, r, batch=None, director_limit=None):
 
 def request_view(s, u, r, batch=None):
     data = request_json(s, r, batch=batch)
+    from .request_payment_account import request_account_hidden
+    # 2.40.0: «Старый банк (карточка скрыта)» — без отдельного запроса в списке.
+    data['account_hidden'] = data['account_kind'] == 'bank' and request_account_hidden(s, r, batch=batch)
     if data.get('cash_funding'):
         from .cash_funding import funding_for,capabilities
         funding=batch['fundings'].get(r.id) if batch else funding_for(s,r.id)
@@ -156,7 +164,8 @@ PEOPLE_FIELDS = ('creator_id', 'last_editor_id', 'checked_by', 'finance_approved
 
 
 def card_reference_query(s, id):
-    query=request_reference_query([id],department_key=setting_key(s,'departments'))
+    from .request_payment_account import HIDDEN_CARD_KEY
+    query=request_reference_query([id],department_key=setting_key(s,'departments'),hidden_card_key=setting_key(s,HIDDEN_CARD_KEY))
     # As names_of: historical names may outlive company membership. Only names
     # linked to this scoped request are selected, never other user attributes.
     for field in PEOPLE_FIELDS:
@@ -208,7 +217,7 @@ def request_card(id: int, request: Request):
         r=reference[0]
         docs,rows,names=card_evidence(s,id)
         data = request_view(s, u, r, batch=request_batch(s,[r],documents=docs,journal_rows=rows,references=[reference]))
-        names.update({getattr(r,field):name for field,name in zip(PEOPLE_FIELDS,reference[7:]) if name is not None})
+        names.update({getattr(r,field):name for field,name in zip(PEOPLE_FIELDS,reference[8:]) if name is not None})
         show_ip = 'audit' in perms_of(u)
         data['people'] = {k: names.get(getattr(r, k), '') for k in ('creator_id', 'last_editor_id', 'checked_by', 'finance_approved_by', 'approved_by')}
         data['documents_list'] = [document_json(d, names) for d in docs]

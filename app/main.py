@@ -286,10 +286,8 @@ def company_choices(request:Request):
         return {'companies':[{'id':c.id,'code':c.code,'name':c.name,'active':c.active} for c in available_companies(s,user,include_inactive=True)],'user':user_json(user),'csrf':session.csrf}
 
 def hidden_bank_cards(s, accounts):
-    keys = {setting_key(s, f'hidden_account_card_{a.id}'): a.id for a in accounts if a.kind == 'bank'}
-    if not keys:
-        return set()
-    return {keys[key] for key in s.scalars(select(Setting.key).where(Setting.key.in_(keys), Setting.value == '1'))}
+    from .request_payment_account import hidden_card_ids
+    return hidden_card_ids(s, accounts)
 
 
 @app.get('/api/bootstrap')
@@ -355,7 +353,8 @@ def set_account_card_visibility(id:int,data:CardVisibilityIn,request:Request):
         account=get(s,Account,id)
         if account.kind!='bank' or account.archived:
             raise HTTPException(409,'Изменить видимость можно только у действующего банковского счёта.')
-        key=setting_key(s,f'hidden_account_card_{id}')
+        from .request_payment_account import HIDDEN_CARD_KEY
+        key=setting_key(s,f'{HIDDEN_CARD_KEY}{id}')
         setting=s.get(Setting,key)
         if data.hidden and setting is None:
             s.add(Setting(key=key,value='1'))
@@ -487,7 +486,8 @@ def requests_list(request:Request,date_from:Optional[date]=None,date_to:Optional
         perms=perms_of(u);channels=payment_channels(perms);checker='request_check' in perms
         if not ({'request','view'} & perms or channels or checker):raise HTTPException(403,'Недостаточно прав для просмотра заявок.')
         if date_from and date_to and date_from>date_to:raise HTTPException(422,'Начало периода позже окончания.')
-        query=request_reference_query(department_key=setting_key(s,'departments')).where(PaymentRequest.status!='deleted')
+        from .request_payment_account import HIDDEN_CARD_KEY
+        query=request_reference_query(department_key=setting_key(s,'departments'),hidden_card_key=setting_key(s,HIDDEN_CARD_KEY)).where(PaymentRequest.status!='deleted')
         if 'view' not in perms:
             # Граница та же, что у карточки заявки: свои заявки, заявки к оплате своего канала
             # и очередь проверки расчётного бухгалтера — по правам, включая замещение.
@@ -542,7 +542,7 @@ def requests_list(request:Request,date_from:Optional[date]=None,date_to:Optional
             page_rows=s.execute(ordered.limit(500)).all()
             requests=[row[0] for row in page_rows]
         from .services import request_batch
-        batch=request_batch(s,requests,references=[row[:7] for row in page_rows])
+        batch=request_batch(s,requests,references=[row[:8] for row in page_rows])
         items=[request_view(s,u,r,batch=batch) for r in requests]
         return {'items':items,'total':total,'page':page,'page_size':page_size} if paginated else items
 @app.get('/api/budget-check')
@@ -554,11 +554,15 @@ def budget_check(request:Request,account_id:int,category_id:int,value:str=Query(
         if c.type!='outcome':raise HTTPException(422,'Бюджет показывается для расходной статьи.')
         return budget_card(s,c.id,str(day)[:7],a.currency,amount(value))
 
-def request_target(s,data):
+def request_target(s,data,current_account_id=None):
     """Счёт определяет компанию, канал оплаты и валюту заявки: значения формы должны с ним совпадать."""
     if data.company_id!=s.info['company_id']:raise HTTPException(409,'Компания заявки не совпадает с выбранной. Обновите раздел.')
     a=get(s,Account,data.account_id);c=get(s,Category,data.category_id)
     if a.archived:raise HTTPException(409,'Счёт в архиве.')
+    if a.kind=='bank' and a.id!=current_account_id:
+        # 2.40.0: старый банк (карточка скрыта) не выбирается для новой заявки; заявка, уже стоящая на нём, его сохраняет.
+        from .request_payment_account import card_hidden
+        if card_hidden(s,a):raise HTTPException(409,'Карточка этого банковского счёта скрыта: выберите действующий банк.')
     if a.kind!=data.channel:raise HTTPException(422,'Канал оплаты не совпадает со счётом: банковская заявка оплачивается с банковского счёта, кассовая — из кассы.')
     if a.currency!=data.currency:raise HTTPException(422,'Валюта заявки не совпадает с валютой счёта списания.')
     if c.type!='outcome':raise HTTPException(422,'Для заявки на оплату выберите расходную статью.')
@@ -631,7 +635,7 @@ def edit_request(id:int,data:RequestEdit,request:Request):
         if r.status=='rejected':raise HTTPException(409,'Отклонённая заявка хранится только для чтения. Создайте новую заявку.')
         if r.status not in ('draft','pending','returned'):raise HTTPException(409,'Редактирование доступно до утверждения. Утверждённую заявку сначала верните на доработку.')
         if r.creator_id!=u.id:act_with_right(u,'request_edit')
-        a,c=request_target(s,data);n=amount(data.amount)
+        a,c=request_target(s,data,r.account_id);n=amount(data.amount)
         before=request_json(s,r)
         party_changed = r.counterparty.strip()!=data.counterparty.strip()
         # Legacy clients omit INN: retain it only while the beneficiary stays the same.
@@ -1432,6 +1436,8 @@ app.include_router(bot_router)
 
 from .requests_api import router as requests_router
 app.include_router(requests_router)
+from .request_payment_account import router as request_payment_account_router
+app.include_router(request_payment_account_router)
 from .cash_funding import router as cash_funding_router
 from .cash_funding_payments import router as cash_funding_payments_router
 app.include_router(cash_funding_payments_router)

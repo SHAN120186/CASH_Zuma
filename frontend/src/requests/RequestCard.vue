@@ -8,7 +8,9 @@ import {tx, N_, formatDate, lang} from '../i18n/index.js';
 import CashFundingPanel from './CashFundingPanel.vue';
 import CashFundingBatchPanel from './CashFundingBatchPanel.vue';
 import TreasuryPanel from './TreasuryPanel.vue';
+import PaymentAccountDialog from './PaymentAccountDialog.vue';
 import {treasuryKind} from './treasury.js';
+import {fundsWarning} from './paymentAccount.js';
 
 const props = defineProps({
   api: {type: Function, required: true},
@@ -23,6 +25,7 @@ const emit = defineEmits(['close', 'changed', 'edit', 'record-payment', 'payment
 
 const r = ref(null), error = ref(''), busy = ref(false), notice = ref(''), dialog = ref(null), rules = ref(props.dues);
 const decision = ref({action: '', note: '', date: ''}), showHistory = ref({}), removing = ref(null), removeReason = ref('');
+const changingBank = ref(false);
 const MK = {done: '✓', now: '●', bad: '✕', skip: '–', '': ''};
 const PILL = {pending: 'warn', approved: 'good', paid: 'fact', returned: 'warn', cancelled: 'gray', draft: 'gray', rejected: 'bad'};
 
@@ -106,6 +109,22 @@ async function fundingChanged(row, result) {
 
 // Оплата картой и конвертация под валютную заявку возвращают свой ответ; карточку и список читаем заново.
 async function treasuryChanged() {
+  await load(true);
+  emit('changed');
+}
+
+// 2.40.0: банк оплаты сменён — карточка остаётся открытой с новым счётом и предупреждением о деньгах.
+async function bankChanged(result) {
+  changingBank.value = false; error.value = '';
+  notice.value = [tx('Банк оплаты изменён: «{account}».', {account: result?.account?.name || ''}),
+    fundsWarning(result?.funds, r.value?.currency, props.money)].filter(Boolean).join(' ');
+  await load(true);
+  emit('changed');
+}
+
+async function bankStale(message) {
+  changingBank.value = false; notice.value = '';
+  error.value = tx(message) + ' ' + tx('Карточка обновлена.');
   await load(true);
   emit('changed');
 }
@@ -213,7 +232,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKey));
           <template v-if="r.counterparty_inn"><dt>{{ tx('ИНН контрагента') }}</dt><dd>{{ r.counterparty_inn }}</dd></template>
           <template v-if="r.department"><dt>{{ tx('Отдел') }}</dt><dd>{{lang==='uz'&&r.department_name_uz?r.department_name_uz:(r.department_label||tx(DEPARTMENTS[r.department]||r.department))}}</dd></template>
           <dt>{{ tx('Статья') }}</dt><dd>{{ r.category }}</dd>
-          <dt>{{ tx('Канал и счёт') }}</dt><dd>{{ tx(CHANNELS[r.channel] || r.channel) }} · {{ r.account }}</dd>
+          <dt>{{ tx('Канал и счёт') }}</dt><dd>{{ tx(CHANNELS[r.channel] || r.channel) }} · {{ r.account }}<span v-if="r.account_hidden" class="pill warn rq-old-bank">{{ tx('Старый банк (карточка скрыта)') }}</span></dd>
           <dt>{{ tx('Плановая дата') }}</dt><dd>{{ dateRu(r.date) }} · {{ tx('{priority} приоритет', {priority: tx(PRIORITIES[r.priority])}) }}</dd>
           <dt>{{ tx('Назначение платежа') }}</dt><dd>{{ r.purpose }}</dd>
           <template v-if="r.project"><dt>{{ tx('Проект') }}</dt><dd>{{ r.project }}</dd></template>
@@ -268,7 +287,10 @@ onUnmounted(() => document.removeEventListener('keydown', onKey));
           <button v-if="can('edit')" type="button" class="secondary" :disabled="busy" @click="emit('edit', r)">{{ tx('Изменить') }}</button>
           <button v-if="can('submit')" type="button" :disabled="busy || missing.length > 0" @click="submit">{{ tx('Отправить на согласование') }}</button>
           <button v-if="can('pay')" type="button" :disabled="busy" @click="emit('record-payment', r)">{{ tx('Факт оплаты') }}</button>
+          <button v-if="can('change_bank') && !changingBank" type="button" class="secondary" :disabled="busy" @click="changingBank = true; notice = ''">{{ tx('Сменить банк оплаты') }}</button>
         </div>
+        <PaymentAccountDialog v-if="changingBank && can('change_bank')" :api="api" :request="r" :accounts="accounts"
+          @busy="busy = $event" @done="bankChanged" @cancel="changingBank = false" @stale="bankStale" />
 
         <form v-if="options.length" class="rq-decision card" @submit.prevent="decide">
           <h3>{{ tx('Решение') }}</h3>
