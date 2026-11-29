@@ -606,7 +606,12 @@ async function upload(event) {
   event.target.value = '';
   if (!file) return;
   const selectedId = uploadAccounts.value.length === 1 ? String(uploadAccounts.value[0].id) : '';
-  if (selectedId) { accountId.value = selectedId; await nextTick(); }
+  if (selectedId && accountId.value !== selectedId) {
+    const company = props.companyId;
+    accountId.value = selectedId;
+    await nextTick();
+    if (props.companyId !== company || accountId.value !== selectedId) return;
+  }
   return prepareUpload(file, selectedId);
 }
 
