@@ -17,14 +17,14 @@ from .db import (Company, CompanyUser, User, Account, Category, Counterparty,
                  BusinessProject, BusinessSourceFile, BusinessGeneration, FinancialStatementSource, IfrsRatingSource,
                  CashFlowOsvSource, CashFlowOsvPreview, CashFunding, CashFundingPaymentGroup, CashFundingPaymentItem)
 from .bank_statement_models import BankStatementBatch, BankStatementLine
-from .treasury_models import CardPayment, CurrencyConversion, FxFunding, PaymentSplit
+from .treasury_models import CardPayment, CurrencyConversion, FxConversion, PaymentSplit
 
 # Вложения заявок принадлежат компании через свою заявку (criteria ниже), а не собственным полем.
 DIRECT = (Account, Category, Counterparty, CashPlan, PlanNote, PlanImportBatch, BudgetImportBatch,
           ImportBatch, Audit, ModelVersion, ReportSchedule, Delegation, ReportArchive, ReportArchiveFile,
           BusinessProject, BusinessSourceFile, BusinessGeneration, FinancialStatementSource, IfrsRatingSource,
           CashFlowOsvSource, CashFlowOsvPreview, BankStatementBatch, BankStatementLine, CashFunding,
-          CashFundingPaymentGroup, CashFundingPaymentItem, CardPayment, CurrencyConversion, PaymentSplit, FxFunding)
+          CashFundingPaymentGroup, CashFundingPaymentItem, CardPayment, CurrencyConversion, PaymentSplit, FxConversion)
 
 
 def active_delegations(s, user_id, company_id=None):
@@ -187,10 +187,9 @@ def check_object(s, obj):
         if obj.block_account_id is not None:refs.append((Account,obj.block_account_id))
     if isinstance(obj, PaymentSplit):
         refs.extend([(PaymentRequest,obj.parent_request_id),(PaymentRequest,obj.child_request_id)])
-    if isinstance(obj, FxFunding):
-        refs.extend([(PaymentRequest,obj.fx_request_id),(PaymentRequest,obj.uzs_request_id)])
-        refs.extend((cls,value) for cls,value in ((Account,obj.uzs_account_id),(Account,obj.currency_account_id),
-                                                  (Category,obj.fee_category_id)) if value is not None)
+    if isinstance(obj, FxConversion):
+        refs.extend([(Account,obj.from_account_id),(Account,obj.to_account_id)])
+        refs.extend((cls,value) for cls,value in ((PaymentRequest,obj.request_id),(Category,obj.fee_category_id)) if value is not None)
     if isinstance(obj, ReportArchiveFile):
         refs.append((ReportArchive, obj.archive_id))
     if isinstance(obj, (BusinessSourceFile, BusinessGeneration)):

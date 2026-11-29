@@ -2,7 +2,7 @@
 
 CurrencyConversion и PaymentSplit — документы версии 2.37 (блочный счёт, частичная оплата). С 2.38.0 новые
 такие документы не создаются, прежние сохраняются вместе с их операциями. Новая простая конвертация —
-FxFunding: сумовая заявка, прикреплённая к валютной заявке.
+FxConversion: сумы → валюта по курсу одним шагом.
 
 Все суммы — целые сотые доли валюты своего счёта. Остатки по-прежнему считаются
 только по журналу Ledger; эти таблицы хранят параметры документов и ссылки на
@@ -105,34 +105,35 @@ class PaymentSplit(Base):
     created_at = Column(DateTime, nullable=False, default=now)
 
 
-class FxFunding(Base):
-    """Сумовая заявка, прикреплённая к валютной заявке, и проведённая по ней конвертация (2.38.0).
+class FxConversion(Base):
+    """Конвертация (2.38.0): сумы со своего счёта → валюта на валютный счёт по курсу, одним шагом.
 
-    Сумовая заявка согласуется как обычная. Конвертация закрывает её: сумы уходят с её счёта служебной
-    статьёй конвертации, необязательная комиссия банка — отдельным расходом, валюта приходит на счёт
-    валютной заявки. Отмена конвертации сторнирует эти операции и возвращает сумовую заявку к оплате.
+    Сумы уходят служебной статьёй «Конвертация валюты: продажа сумов», валюта приходит статьёй
+    «Конвертация валюты: покупка валюты» — это обмен между своими счетами, а не расход и доход.
+    Необязательная комиссия банка — отдельный расход по выбранной статье. request_id — валютная
+    заявка, под которую покупали валюту (если конвертацию провели из её карточки).
     """
-    __tablename__ = 'treasury_fx_fundings'
+    __tablename__ = 'treasury_fx_conversions'
     id = Column(Integer, primary_key=True)
     company_id = Column(Integer, ForeignKey('companies.id'), nullable=False)
-    fx_request_id = Column(Integer, ForeignKey('payment_requests.id'), nullable=False)
-    uzs_request_id = Column(Integer, ForeignKey('payment_requests.id'), nullable=False, unique=True)
-    state = Column(String(12), nullable=False, default='attached')  # attached / converted
-    uzs_account_id = Column(Integer, ForeignKey('accounts.id'), nullable=True)
-    currency_account_id = Column(Integer, ForeignKey('accounts.id'), nullable=True)
-    converted_date = Column(Date, nullable=True)
-    rate = Column(String(24), nullable=True)            # сумов за единицу валюты
-    uzs_amount = Column(BigInteger, nullable=True)      # сумы на покупку валюты (сумма сумовой заявки)
-    fee_amount = Column(BigInteger, nullable=True)      # комиссия банка в сумах, если указана
+    request_id = Column(Integer, ForeignKey('payment_requests.id'), nullable=True)
+    date = Column(Date, nullable=False)
+    from_account_id = Column(Integer, ForeignKey('accounts.id'), nullable=False)
+    to_account_id = Column(Integer, ForeignKey('accounts.id'), nullable=False)
+    uzs_amount = Column(BigInteger, nullable=False)       # списано сумов на покупку
+    rate = Column(String(24), nullable=False)             # сумов за единицу валюты
+    currency_amount = Column(BigInteger, nullable=False)  # зачислено валюты
+    fee_amount = Column(BigInteger, nullable=False, default=0)
     fee_category_id = Column(Integer, ForeignKey('categories.id'), nullable=True)
-    currency_amount = Column(BigInteger, nullable=True)  # зачислено на валютный счёт
     reference = Column(String(120), nullable=False, default='')
     note = Column(Text, nullable=False, default='')
+    state = Column(String(12), nullable=False, default='done')  # done / cancelled
     sell_ledger_id = Column(Integer, ForeignKey('ledger.id'), nullable=True, unique=True)
     fee_ledger_id = Column(Integer, ForeignKey('ledger.id'), nullable=True, unique=True)
     buy_ledger_id = Column(Integer, ForeignKey('ledger.id'), nullable=True, unique=True)
-    converted_by = Column(Integer, ForeignKey('users.id'), nullable=True)
-    converted_at = Column(DateTime, nullable=True)
+    cancel_reason = Column(Text, nullable=False, default='')
+    cancelled_by = Column(Integer, ForeignKey('users.id'), nullable=True)
+    cancelled_at = Column(DateTime, nullable=True)
     version = Column(Integer, nullable=False, default=1)
     created_by = Column(Integer, ForeignKey('users.id'), nullable=False)
     created_at = Column(DateTime, nullable=False, default=now)

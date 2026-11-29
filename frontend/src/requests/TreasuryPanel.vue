@@ -1,12 +1,13 @@
 <script setup>
-// Казначейство в карточке заявки: загружает состояние с сервера и показывает панель
-// корпоративной карты или цепочку валютной заявки. Действия доступны по полям can_* ответа сервера.
+// Карточка заявки: панель оплаты корпоративной картой или конвертации под валютную заявку.
+// Действия доступны по полям can_* ответа сервера.
 import {ref, watch, onUnmounted} from 'vue';
 import {tx} from '../i18n/index.js';
 import CardPaymentPanel from './CardPaymentPanel.vue';
-import CurrencyChainPanel from './CurrencyChainPanel.vue';
+import FxRequestPanel from './FxRequestPanel.vue';
 
-const props = defineProps({api: {type: Function, required: true}, request: {type: Object, required: true}, money: {type: Function, required: true}});
+const props = defineProps({api: {type: Function, required: true}, request: {type: Object, required: true}, money: {type: Function, required: true},
+  accounts: {type: Array, default: () => []}, categories: {type: Array, default: () => []}});
 const emit = defineEmits(['busy', 'changed', 'open-request', 'loaded']);
 const data = ref(null), error = ref(''), loading = ref(false);
 let alive = true, generation = 0;
@@ -25,7 +26,7 @@ watch(data, value => emit('loaded', value));
 onUnmounted(() => { alive = false; generation++; });
 
 function changed(result) {
-  // Данные заменяет только ответ в форме карточки казначейства; отметка реестра или конфликт версий — повод перечитать.
+  // Данные заменяет только ответ в форме этой карточки; иначе (конфликт версий, ответ без данных) — перечитать.
   if (result?.request_id === props.request.id && result.kind) data.value = result;
   else load();
   emit('changed', result);
@@ -33,10 +34,10 @@ function changed(result) {
 </script>
 
 <template>
-  <p v-if="loading && !data" class="sub" role="status">{{ tx('Загружаем данные казначейства…') }}</p>
+  <p v-if="loading && !data" class="sub" role="status">{{ tx('Загружаем…') }}</p>
   <p v-if="error" class="error" role="alert">{{ tx(error) }}</p>
   <CardPaymentPanel v-if="data?.kind === 'card' && data.card" :api="api" :request="request" :card="data.card" :money="money"
     @busy="emit('busy', $event)" @changed="changed" />
-  <CurrencyChainPanel v-if="data?.kind === 'fx' && data.fx" :api="api" :request="request" :fx="data.fx" :money="money"
-    @busy="emit('busy', $event)" @changed="changed" @open-request="emit('open-request', $event)" />
+  <FxRequestPanel v-if="data?.kind === 'fx' && data.fx" :api="api" :request="request" :fx="data.fx" :money="money"
+    :accounts="accounts" :categories="categories" @busy="emit('busy', $event)" @changed="changed" />
 </template>

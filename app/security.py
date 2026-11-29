@@ -155,15 +155,6 @@ def role_perms(user):
     return perms_of(user) if value is None else value
 
 
-def treasury_visible(user):
-    """Реестр контроля карт и отчёт казначейства: бухгалтерия и финансовое руководство по своей роли,
-    при открытых разделах «Заявки» и «Операции»."""
-    modes = getattr(user, '_sections', None)
-    if modes and user.role != 'admin' and any(modes.get(name, 'hidden') == 'hidden' for name in ('requests', 'ledger')):
-        return False
-    return bool({'view', 'pay_bank', 'request_check'} & role_perms(user))
-
-
 def require_permission(user, permission):
     """Require one right, or one of the explicitly listed equivalent rights."""
     rights = (permission,) if isinstance(permission, str) else permission
@@ -308,7 +299,7 @@ def user_json(user):
     return {'id':user.id,'username':user.username,'name':user.name,'role':role or user.role,
             'holding_role':holding,'company_role':role,'role_label':label,'acting':acting,
             'roles':sorted({x for x in [role,*[a['role'] for a in acting]] if x}),
-            'permissions':sorted(perms_of(user)),'sections':getattr(user,'_sections',None),'treasury':treasury_visible(user),
+            'permissions':sorted(perms_of(user)),'sections':getattr(user,'_sections',None),
             'active':user.active,'must_change_password':bool(user.must_change_password)}
 
 

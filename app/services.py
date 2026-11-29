@@ -732,6 +732,11 @@ def require_unused_conversion_document(s, account_ids, reference, day):
     )
     if s.scalar(select(Conversion.id).where(match).limit(1)) is not None:
         raise HTTPException(409, 'Этот банковский документ уже учтён. Повторный денежный факт заблокирован.')
+    from .treasury_models import FxConversion
+    if s.scalar(select(FxConversion.id).where(FxConversion.state == 'done', FxConversion.date == day, FxConversion.reference == reference,
+                                              or_(FxConversion.from_account_id.in_(account_ids), FxConversion.to_account_id.in_(account_ids)))
+                .limit(1)) is not None:
+        raise HTTPException(409, 'Этот банковский документ уже учтён конвертацией. Повторный денежный факт заблокирован.')
 
 
 def post_ledger(s,u,data,*,bank_statement_fact=False,bank_statement_import=False,manual_payment=False,

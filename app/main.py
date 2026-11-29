@@ -823,7 +823,8 @@ def ledger_list(request:Request,include_deleted:bool=False,date_from:Optional[da
         if include_deleted and u.role!='admin':raise HTTPException(403,'Удалённые операции доступны администратору холдинга.')
         deleted_ids=deleted_ledger_ids(s)
         from .cash_funding import protected_ledger_ids
-        funding_legs=protected_ledger_ids(s)
+        from .treasury import conversion_leg_ids
+        funding_legs=protected_ledger_ids(s);conversion_legs=conversion_leg_ids(s)
         if date_from and date_to and date_from>date_to:raise HTTPException(422,'Начало периода позже окончания.')
         query=select(Ledger).join(Account,Account.id==Ledger.account_id).outerjoin(Category,Category.id==Ledger.category_id)
         if not include_deleted:query=query.where(Ledger.id.not_in(deleted_ids))
@@ -855,7 +856,7 @@ def ledger_list(request:Request,include_deleted:bool=False,date_from:Optional[da
                  'reference':t.reference,'note':t.note,'request_id':t.request_id,'receipt_id':t.receipt_id,
                  'can_attach_document':can_attach_document(u,t),
                  'category_id':t.category_id,'to_account_id':t.to_account_id,
-                 'cash_funding_protected':t.id in funding_legs,'can_reverse':t.id not in funding_legs and not t.reversal_of and t.id not in reversed_ids,
+                 'cash_funding_protected':t.id in funding_legs,'can_reverse':(t.id not in funding_legs or t.id in conversion_legs) and not t.reversal_of and t.id not in reversed_ids,
                  'edit_token':ledger_edit_token(t),'deleted':t.id in deleted_ids,'can_delete':u.role=='admin' and t.id not in deleted_ids and t.id not in funding_legs,
                  'can_edit':u.role=='admin' and t.id not in deleted_ids and not t.reversal_of and t.id not in reversed_ids and t.id not in funding_legs,
                  'reversal_of':t.reversal_of,'reversed':t.id in reversed_ids} for t in entries]
@@ -968,6 +969,11 @@ def reverse(id:int,data:ReverseIn,request:Request):
         if not (act_as(u,own) if own in ('finance','director') else (act_as(u,'finance') or act_as(u,'director'))):
             raise HTTPException(403,'Сторно выполняет финансовый директор или директор компании.')
         t=get(s,Ledger,id)
+        # Сторно любой операции конвертации отменяет конвертацию целиком: сумы, комиссию и валюту.
+        from .treasury import cancel_conversion,conversion_by_ledger
+        conversion=conversion_by_ledger(s,t.id)
+        if conversion is not None:
+            return {'id':cancel_conversion(s,u,conversion,data.reason,t.id).id}
         inv=reverse_ledger_entry(s,u,t,data.reason)
         return {'id':inv.id}
 

@@ -32,9 +32,10 @@ from sqlalchemy import select, union_all
 from .db import Account, Category, Ledger, PaymentRequest, Setting, now, unit
 from .security import act_with_right, perms_of, role_perms, session_user
 from .section_access import can_edit_section
-from .services import (account_balance, all_participants, amount, budget_state, check_payer, get, local_date, log, money,
-                       reversal_reference, require_unused_conversion_document, route_complete, today, validate_running_balance)
-from .treasury_models import CardPayment, CurrencyConversion, FxFunding, PaymentSplit
+from .services import (account_balance, all_participants, amount, budget_state, check_payer, enforce_reserved_funds, get,
+                       local_date, log, money, reversal_reference, require_unused_conversion_document, route_complete, today,
+                       validate_running_balance)
+from .treasury_models import CardPayment, CurrencyConversion, FxConversion, PaymentSplit
 
 router = APIRouter()
 
@@ -168,7 +169,7 @@ def treasury_ledger_ids(s):
     """Операции документов карт и конвертаций (и прежних, и новых): одна выборка, без загрузки объектов."""
     columns = [CardPayment.payment_ledger_id, CardPayment.fee_ledger_id, CurrencyConversion.block_ledger_id,
                CurrencyConversion.sell_ledger_id, CurrencyConversion.buy_ledger_id, CurrencyConversion.fee_ledger_id,
-               CurrencyConversion.return_ledger_id, FxFunding.sell_ledger_id, FxFunding.fee_ledger_id, FxFunding.buy_ledger_id]
+               CurrencyConversion.return_ledger_id, FxConversion.sell_ledger_id, FxConversion.fee_ledger_id, FxConversion.buy_ledger_id]
     query = union_all(*[select(column.label('ledger_id')).where(column.is_not(None)) for column in columns])
     return {row[0] for row in s.execute(query)}
 
@@ -177,13 +178,16 @@ def card_for(s, request_id):
     return s.scalar(select(CardPayment).where(CardPayment.request_id == request_id))
 
 
-def funding_of(s, uzs_request_id):
-    """Связь сумовой заявки с валютной (если сумовая заявка прикреплена)."""
-    return s.scalar(select(FxFunding).where(FxFunding.uzs_request_id == uzs_request_id))
+def conversion_leg_ids(s):
+    """Операции действующих конвертаций 2.38: их «Сторно» в журнале отменяет конвертацию целиком."""
+    columns = [FxConversion.sell_ledger_id, FxConversion.fee_ledger_id, FxConversion.buy_ledger_id]
+    query = union_all(*[select(column.label('ledger_id')).where(column.is_not(None), FxConversion.state == 'done') for column in columns])
+    return {row[0] for row in s.execute(query)}
 
 
-def fundings_of(s, fx_request_id):
-    return list(s.scalars(select(FxFunding).where(FxFunding.fx_request_id == fx_request_id).order_by(FxFunding.id)))
+def conversions_of(s, request_id):
+    return list(s.scalars(select(FxConversion).where(FxConversion.request_id == request_id, FxConversion.state == 'done')
+                          .order_by(FxConversion.date, FxConversion.id)))
 
 
 def conversion_leftover(conversion, block_entry=None):
@@ -210,23 +214,19 @@ def removal_blockers(s, r):
                      .limit(1).execution_options(company_unscoped=True))
     if split is not None:
         blockers.append('Заявка связана с частичной оплатой поставщику. Оплаченные части должны сохраняться.')
-    converted = s.scalar(select(FxFunding.id).where((FxFunding.uzs_request_id == r.id) | (FxFunding.fx_request_id == r.id),
-                                                    FxFunding.state == 'converted').limit(1).execution_options(company_unscoped=True))
-    if converted is not None:
-        blockers.append('По заявке проведена конвертация. Операции конвертации должны сохраняться.')
     return blockers
 
 
 def delete_plans(s, request_id):
-    """Удаляет несостоявшиеся документы вместе с неоплаченной заявкой: план карты и непроведённые связи."""
+    """Удаляет несостоявшиеся документы вместе с неоплаченной заявкой: план карты и прежние непроведённые планы."""
     for row in s.scalars(select(CardPayment).where(CardPayment.request_id == request_id)):
         s.delete(row)
     for row in s.scalars(select(CurrencyConversion).where(CurrencyConversion.request_id == request_id,
                                                           CurrencyConversion.block_ledger_id.is_(None))):
         s.delete(row)
-    for row in s.scalars(select(FxFunding).where((FxFunding.uzs_request_id == request_id) | (FxFunding.fx_request_id == request_id),
-                                                 FxFunding.state == 'attached')):
-        s.delete(row)
+    # Конвертация — факт на счетах, она остаётся; у удалённой заявки снимается только ссылка.
+    for row in s.scalars(select(FxConversion).where(FxConversion.request_id == request_id)):
+        row.request_id = None
 
 
 def closing_documents_allowed(s, user, payment):
@@ -272,15 +272,12 @@ def require_block_settled(s, r):
 def require_settled_conversions(s, r):
     """Проверки перед удалением или закрытием заявки (вызывается из main.py).
 
-    Нельзя убрать заявку, пока по ней действует оплата корпоративной картой или проведённая конвертация
-    (их сначала отменяют в карточке), и если это часть прежней частичной оплаты."""
+    Нельзя убрать заявку, пока по ней действует оплата корпоративной картой (её сначала отменяют в карточке),
+    и если это часть прежней частичной оплаты."""
     require_block_settled(s, r)
     plan = card_for(s, r.id)
     if plan is not None and plan.state == 'paid':
         raise HTTPException(409, 'Оплату корпоративной картой сначала отменяют в карточке заявки, затем заявку можно удалить.')
-    funding = funding_of(s, r.id)
-    if funding is not None and funding.state == 'converted':
-        raise HTTPException(409, 'По сумовой заявке проведена конвертация. Сначала отмените конвертацию в карточке заявки.')
     if s.scalar(select(PaymentSplit.id).where(PaymentSplit.child_request_id == r.id).limit(1)) is not None:
         raise HTTPException(409, 'Это часть оплаты валютной заявки: её не удаляют и не меняют отдельно.')
 
@@ -370,17 +367,8 @@ def after_request_saved(s, user, request, data, *, provided=True):
                                                                  CurrencyConversion.state != 'cancelled')):
         if conversion.target_account_id != request.account_id:
             raise HTTPException(409, 'По заявке есть конвертация на другой валютный счёт. Сначала отмените её, затем меняйте счёт заявки.')
-    account = get(s, Account, request.account_id)
-    funding = funding_of(s, request.id)
-    if funding is not None and not is_uzs_bank(account):
-        raise HTTPException(409, 'Это сумовая заявка на конвертацию: её счёт должен быть сумовым банковским. '
-                                 'Сначала открепите её от валютной заявки.')
-    fundings = fundings_of(s, request.id)
-    if fundings and not is_fx(account):
-        raise HTTPException(409, 'К валютной заявке прикреплены сумовые заявки на конвертацию: счёт должен оставаться валютным. '
-                                 'Сначала открепите их.')
-    if any(f.state == 'converted' and f.currency_account_id != request.account_id for f in fundings):
-        raise HTTPException(409, 'По заявке уже получена валюта на другой счёт: счёт заявки менять нельзя.')
+    if any(c.to_account_id != request.account_id for c in conversions_of(s, request.id)):
+        raise HTTPException(409, 'Под заявку уже куплена валюта на её счёт: счёт заявки менять нельзя.')
 
 
 # ---------------------------------------------------------------- оплата картой
@@ -564,133 +552,181 @@ def card_cancel(id: int, data: CardCancelIn, request: Request):
         return treasury_view(s, user, req)
 
 
-# ---------------------------------------------------------------- валютная заявка и сумовая заявка на конвертацию
+# ---------------------------------------------------------------- конвертация: сумы → валюта одним шагом
 
 
-class AttachIn(Input):
-    uzs_request_id: int = Field(ge=1)
-
-
-class FundingVersionIn(Input):
-    version: int = Field(ge=1)
-
-
-class ConvertIn(Input):
-    version: int = Field(ge=1)
+class ConversionIn(Input):
     date: dt.date
+    from_account_id: int = Field(ge=1)
+    to_account_id: int = Field(ge=1)
+    uzs_amount: str = Field(max_length=40)
     rate: str = Field(default='', max_length=40)
     currency_amount: str = Field(default='', max_length=40)
     fee_amount: str = Field(default='', max_length=40)
     fee_category_id: Optional[int] = Field(default=None, ge=1)
     reference: str = Field(default='', max_length=120)
     note: str = Field(default='', max_length=1000)
+    request_id: Optional[int] = Field(default=None, ge=1)
 
 
-class ConversionCancelIn(Input):
-    version: int = Field(ge=1)
-    reason: str = Field(min_length=10, max_length=1000)
+def can_convert(user):
+    """Конвертацию вносит расчётный бухгалтер или тот, кто ведёт операции (финансовый руководитель, директор)."""
+    return bool({'write', 'pay_bank'} & perms_of(user)) and can_edit_section(user, 'ledger')
 
 
-def can_link(s, user, fx_req):
-    """Прикрепляет и открепляет сумовые заявки автор валютной заявки, финансовое руководство и расчётный бухгалтер."""
-    permissions = perms_of(user)
-    if not can_edit_section(user, 'requests'):
-        return False
-    return bool({'request_edit', 'pay_bank'} & permissions) or (fx_req.creator_id == user.id and 'request' in permissions)
-
-
-def _link_right(user, fx_req):
-    permissions = perms_of(user)
-    for right in ('request_edit', 'pay_bank'):
-        if right in permissions:
-            return right
-    return 'request'
-
-
-def can_cancel_conversion(user):
-    return 'request_delete' in perms_of(user) and can_edit_section(user, 'requests', 'ledger')
-
-
-def _attachable_query(fx_account):
-    linked = select(FxFunding.uzs_request_id)
-    parts = select(PaymentSplit.child_request_id)
-    cards = select(CardPayment.request_id)
-    return (select(PaymentRequest).join(Account, Account.id == PaymentRequest.account_id)
-            .where(Account.kind == 'bank', Account.currency == 'UZS', Account.company_id == fx_account.company_id,
-                   Account.archived.is_(False), PaymentRequest.status.in_(OPEN_STATES),
-                   PaymentRequest.id.not_in(linked), PaymentRequest.id.not_in(parts), PaymentRequest.id.not_in(cards))
-            .order_by(PaymentRequest.id.desc()))
-
-
-def _attachable(s, user, fx_req, fx_account, limit=50):
-    from .cash_funding import funding_for
-    from .requests_api import can_view_request
-    rows = []
-    for r in s.scalars(_attachable_query(fx_account).limit(200)):
-        if funding_for(s, r.id) is not None or not can_view_request(s, user, r):
-            continue
-        rows.append(r)
-        if len(rows) >= limit:
-            break
-    return rows
-
-
-def funding_json(s, user, funding, uzs_req, fx_req, uzs_account):
-    from .requests_api import can_view_request, request_actions
-    converted = funding.state == 'converted'
-    detailed = can_see_accounts(user)
-    actions = request_actions(s, user, uzs_req) if uzs_req is not None else []
-    return {
-        'id': funding.id, 'version': funding.version, 'state': funding.state,
-        'uzs_request_id': funding.uzs_request_id, 'uzs_number': number(funding.uzs_request_id),
-        'uzs_status': uzs_req.status if uzs_req else '', 'uzs_amount': money(uzs_req.amount) if uzs_req else None,
-        'uzs_account': uzs_account.name if uzs_account else '', 'uzs_counterparty': uzs_req.counterparty if uzs_req else '',
-        'fx_request_id': funding.fx_request_id, 'fx_number': number(funding.fx_request_id),
-        'can_open_uzs': bool(uzs_req and can_view_request(s, user, uzs_req)),
-        'can_open_fx': bool(fx_req and can_view_request(s, user, fx_req)),
-        'date': str(funding.converted_date) if converted and funding.converted_date else None,
-        'rate': funding.rate if converted and detailed else None,
-        'currency_amount': money(funding.currency_amount) if converted else None,
-        'fee_amount': money(funding.fee_amount or 0) if converted and detailed else None,
-        'reference': funding.reference if converted and detailed else '',
-        'can_convert': not converted and 'convert' in actions,
-        'can_detach': not converted and fx_req is not None and can_link(s, user, fx_req),
-        'can_cancel': converted and can_cancel_conversion(user),
-    }
+def conversion_json(conversion, accounts, detailed=True):
+    source = accounts.get(conversion.from_account_id)
+    target = accounts.get(conversion.to_account_id)
+    return {'id': conversion.id, 'date': str(conversion.date), 'state': conversion.state,
+            'from_account': source.name if source else '', 'to_account': target.name if target else '',
+            'currency': target.currency if target else '', 'currency_amount': money(conversion.currency_amount),
+            'uzs_amount': money(conversion.uzs_amount) if detailed else None, 'rate': conversion.rate if detailed else None,
+            'fee_amount': money(conversion.fee_amount) if detailed else None, 'reference': conversion.reference if detailed else '',
+            'request_id': conversion.request_id, 'number': number(conversion.request_id) if conversion.request_id else None}
 
 
 def fx_json(s, user, req, account):
-    fundings = fundings_of(s, req.id)
-    ids = [f.uzs_request_id for f in fundings]
-    uzs = {r.id: r for r in s.scalars(select(PaymentRequest).where(PaymentRequest.id.in_(ids)))} if ids else {}
-    accounts = {a.id: a for a in s.scalars(select(Account).where(Account.id.in_({r.account_id for r in uzs.values()})))} if uzs else {}
-    bought = sum(f.currency_amount or 0 for f in fundings if f.state == 'converted')
-    # Валюта, купленная по документам прежней версии (2.37), тоже учитывается в «Куплено».
+    conversions = conversions_of(s, req.id)
+    accounts = {a.id: a for a in s.scalars(select(Account).where(Account.id.in_(
+        {c.from_account_id for c in conversions} | {c.to_account_id for c in conversions})))} if conversions else {}
+    bought = sum(c.currency_amount for c in conversions)
+    # Валюта, купленная документами прежней версии (2.37), тоже входит в «Куплено».
     bought += sum(c.credited_amount or 0 for c in s.scalars(select(CurrencyConversion).where(
         CurrencyConversion.request_id == req.id, CurrencyConversion.state == 'credited')))
-    items = []
-    for f in fundings:
-        uzs_req = uzs.get(f.uzs_request_id)
-        items.append(funding_json(s, user, f, uzs_req, req, accounts.get(uzs_req.account_id) if uzs_req else None))
-    return {
-        'request_id': req.id, 'number': number(req.id), 'currency': account.currency, 'account': account.name,
-        'amount': money(req.amount), 'bought': money(bought), 'missing': money(max(req.amount - bought, 0)),
-        'fundings': items, 'can_attach': req.status in OPEN_STATES and can_link(s, user, req),
-        'fee_categories': fee_categories(s) if any(i['can_convert'] for i in items) else [],
-    }
+    detailed = can_see_accounts(user)
+    return {'request_id': req.id, 'number': number(req.id), 'currency': account.currency, 'account_id': account.id,
+            'account': account.name, 'amount': money(req.amount), 'bought': money(bought),
+            'missing': money(max(req.amount - bought, 0)) if req.status in ('draft', 'pending', 'approved', 'returned') else '0.00',
+            'conversions': [conversion_json(c, accounts, detailed) for c in conversions],
+            'can_convert': req.status in ('pending', 'approved') and can_convert(user)}
 
 
-def funding_view(s, user, req, account, funding):
-    """Карточка сумовой заявки, прикреплённой к валютной: ссылка на валютную заявку и конвертация."""
-    fx_req = s.get(PaymentRequest, funding.fx_request_id)
-    fx_account = s.get(Account, fx_req.account_id) if fx_req else None
-    item = funding_json(s, user, funding, req, fx_req, account)
-    return {
-        'funding': item, 'fx_request_id': funding.fx_request_id, 'fx_number': number(funding.fx_request_id),
-        'fx_amount': money(fx_req.amount) if fx_req else None, 'fx_currency': fx_account.currency if fx_account else '',
-        'fx_counterparty': fx_req.counterparty if fx_req else '', 'uzs_amount': money(req.amount), 'uzs_account': account.name,
-        'fee_categories': fee_categories(s) if item['can_convert'] else [],
-    }
+def _conversion_accounts(s, data):
+    source = get(s, Account, data.from_account_id)
+    target = get(s, Account, data.to_account_id)
+    if not is_uzs_bank(source):
+        raise HTTPException(422, 'Списывать сумы на конвертацию можно с сумового банковского счёта.')
+    if not is_fx(target):
+        raise HTTPException(422, 'Зачислить валюту можно на валютный банковский счёт.')
+    if source.company_id != target.company_id:
+        raise HTTPException(422, 'Конвертация проводится между счетами одной компании.')
+    if source.archived or target.archived:
+        raise HTTPException(409, 'Счёт в архиве. Сначала восстановите его.')
+    return source, target
+
+
+@router.post('/api/conversions')
+def create_conversion(data: ConversionIn, request: Request):
+    """«Конвертация»: сумы списываются со своего счёта, валюта приходит на валютный счёт по курсу."""
+    with unit(True) as s:
+        user, _ = session_user(s, request)
+        if not can_convert(user):
+            raise HTTPException(403, 'Конвертацию проводит расчётный бухгалтер или финансовый руководитель.')
+        act_with_right(user, 'pay_bank' if 'pay_bank' in perms_of(user) else 'write')
+        source, target = _conversion_accounts(s, data)
+        req = None
+        if data.request_id is not None:
+            req = _visible(s, user, data.request_id)
+            if req.account_id != target.id:
+                raise HTTPException(422, 'Валюта под заявку зачисляется на счёт этой заявки.')
+        day = data.date
+        if day > today():
+            raise HTTPException(422, 'Конвертацию вносят фактической датой банка, без будущей даты.')
+        if day < max(source.opening_date, target.opening_date):
+            raise HTTPException(422, 'Дата раньше начала учёта одного из счетов.')
+        uzs_minor = amount(data.uzs_amount)
+        rate = rate_value(data.rate) if data.rate.strip() else None
+        currency_minor = amount(data.currency_amount) if data.currency_amount.strip() else None
+        if rate is None and currency_minor is None:
+            raise HTTPException(422, 'Укажите курс или сколько валюты пришло.')
+        if currency_minor is None:
+            currency_minor = currency_for(uzs_minor, rate)
+            if currency_minor <= 0:
+                raise HTTPException(422, 'По этому курсу валюты получается ноль. Проверьте курс.')
+        rate_shown = rate_text(rate) if rate is not None else effective_rate(uzs_minor, currency_minor)
+        fee = _optional_fee(data.fee_amount)
+        fee_category = None
+        if fee:
+            fee_category = active_outcome_category(s, data.fee_category_id, 'Для комиссии банка выберите расходную статью.')
+            state = budget_state(s, fee_category.id, str(day)[:7], source.currency, fee)
+            if state['over'] and state['mode'] == 'hard':
+                raise HTTPException(409, 'Жёсткий лимит статьи комиссии превышен. Сначала пересмотрите бюджет.')
+        reference = data.reference.strip()
+        if reference:
+            require_unused_conversion_document(s, [source.id, target.id], reference, day)
+            if s.scalar(select(Ledger.id).where(Ledger.account_id.in_([source.id, target.id]), Ledger.reference == reference,
+                                                Ledger.date == day).limit(1)) is not None:
+                raise HTTPException(409, 'Этот банковский документ уже учтён. Повторный денежный факт заблокирован.')
+        # Конвертация не забирает сумы, зарезервированные утверждёнными сумовыми заявками.
+        enforce_reserved_funds(s, source, day, uzs_minor + fee, include_bank_hold=False)
+        conversion = FxConversion(company_id=source.company_id, request_id=req.id if req else None, date=day,
+                                  from_account_id=source.id, to_account_id=target.id, uzs_amount=uzs_minor, rate=rate_shown,
+                                  currency_amount=currency_minor, fee_amount=fee, fee_category_id=fee_category.id if fee_category else None,
+                                  reference=reference, note=data.note.strip(), state='done', created_by=user.id)
+        s.add(conversion)
+        s.flush()
+        base = f'CONV-{conversion.id}'
+        label = (f'Конвертация UZS → {target.currency} по курсу {rate_shown}' + (f' под {number(req.id)}' if req else '')
+                 + (f'; документ банка {reference}' if reference else '') + (f'. {conversion.note}' if conversion.note else ''))
+        sell = Ledger(account_id=source.id, category_id=conversion_category(s, 'out'), kind='out', amount=uzs_minor, date=day,
+                      counterparty='Конвертация валюты', reference=_free_reference(s, source.id, f'{base}-UZS'), note=label,
+                      creator_id=user.id)
+        buy = Ledger(account_id=target.id, category_id=conversion_category(s, 'in'), kind='in', amount=currency_minor, date=day,
+                     counterparty='Конвертация валюты', reference=_free_reference(s, target.id, f'{base}-{target.currency}'),
+                     note=label, creator_id=user.id)
+        s.add_all([sell, buy])
+        fee_entry = None
+        if fee:
+            fee_entry = Ledger(account_id=source.id, category_id=fee_category.id, kind='out', amount=fee, date=day,
+                               counterparty='Комиссия банка за конвертацию', reference=_free_reference(s, source.id, f'{base}-FEE'),
+                               note=f'Комиссия за конвертацию UZS → {target.currency}', creator_id=user.id)
+            s.add(fee_entry)
+        s.flush()
+        validate_running_balance(s, source)
+        validate_running_balance(s, target)
+        conversion.sell_ledger_id = sell.id
+        conversion.buy_ledger_id = buy.id
+        conversion.fee_ledger_id = fee_entry.id if fee_entry else None
+        s.flush()
+        detail = json.dumps({'conversion_id': conversion.id, 'date': str(day), 'from_account_id': source.id,
+                             'to_account_id': target.id, 'uzs': money(uzs_minor), 'rate': rate_shown, 'fee': money(fee),
+                             'currency_amount': money(currency_minor), 'currency': target.currency, 'reference': reference},
+                            ensure_ascii=False)
+        log(s, user, 'Проведена конвертация', 'ledger', sell.id, detail)
+        if req is not None:
+            log(s, user, 'Получена валюта по конвертации', 'request', req.id, detail)
+        accounts = {source.id: source, target.id: target}
+        return {'conversion': conversion_json(conversion, accounts),
+                'treasury': treasury_view(s, user, req) if req is not None else None}
+
+
+def conversion_by_ledger(s, ledger_id):
+    """Действующая конвертация, к которой относится операция журнала."""
+    return s.scalar(select(FxConversion).where(FxConversion.state == 'done', (FxConversion.sell_ledger_id == ledger_id)
+                                               | (FxConversion.buy_ledger_id == ledger_id) | (FxConversion.fee_ledger_id == ledger_id)))
+
+
+def cancel_conversion(s, user, conversion, reason, clicked):
+    """«Сторно» любой операции конвертации в журнале отменяет конвертацию целиком (вызывается из main.reverse).
+    Если валюту уже потратили, сторно не проходит: счёт ушёл бы в минус."""
+    source = get(s, Account, conversion.from_account_id)
+    target = get(s, Account, conversion.to_account_id)
+    if source.archived or target.archived:
+        raise HTTPException(409, 'Счёт конвертации в архиве. Сначала восстановите его.')
+    _reverse_legs(s, user, (conversion.buy_ledger_id, conversion.sell_ledger_id, conversion.fee_ledger_id), reason,
+                  'Сторно операции конвертации')
+    validate_running_balance(s, target)
+    validate_running_balance(s, source)
+    conversion.state = 'cancelled'
+    conversion.cancel_reason = reason
+    conversion.cancelled_by = user.id
+    conversion.cancelled_at = now()
+    s.flush()
+    detail = json.dumps({'conversion_id': conversion.id, 'reason': reason}, ensure_ascii=False)
+    log(s, user, 'Отменена конвертация', 'ledger', conversion.sell_ledger_id, detail)
+    if conversion.request_id is not None:
+        log(s, user, 'Отменена конвертация', 'request', conversion.request_id, detail)
+    return s.scalar(select(Ledger).where(Ledger.reversal_of == clicked))
 
 
 def _actions(s, user, req):
@@ -729,10 +765,6 @@ def treasury_view(s, user, req):
         result.update(kind='card', card=card_json(s, user, req, account))
     elif is_fx(account):
         result.update(kind='fx', fx=fx_json(s, user, req, account))
-    else:
-        funding = funding_of(s, req.id)
-        if funding is not None:
-            result.update(kind='funding', funding=funding_view(s, user, req, account, funding))
     return result
 
 
@@ -741,218 +773,3 @@ def read_treasury(id: int, request: Request):
     with unit() as s:
         user, _ = session_user(s, request)
         return treasury_view(s, user, _visible(s, user, id))
-
-
-@router.get('/api/treasury/requests/{id}/attachable')
-def attachable(id: int, request: Request):
-    """Сумовые заявки, которые можно прикрепить к валютной заявке: банковские в сумах, не оплаченные и свободные."""
-    with unit() as s:
-        user, _ = session_user(s, request)
-        fx_req = _visible(s, user, id)
-        account = get(s, Account, fx_req.account_id)
-        if not is_fx(account):
-            raise HTTPException(422, 'Сумовую заявку прикрепляют к валютной заявке.')
-        if not can_link(s, user, fx_req):
-            raise HTTPException(403, 'Прикрепляет сумовую заявку автор валютной заявки, финансовый руководитель или расчётный бухгалтер.')
-        rows = _attachable(s, user, fx_req, account)
-        return {'items': [{'id': r.id, 'number': number(r.id), 'amount': money(r.amount), 'status': r.status,
-                           'counterparty': r.counterparty, 'purpose': r.purpose[:200], 'due_date': str(r.due_date)} for r in rows]}
-
-
-@router.post('/api/treasury/requests/{id}/fundings')
-def attach(id: int, data: AttachIn, request: Request):
-    with unit(True) as s:
-        user, _ = session_user(s, request)
-        fx_req = _visible(s, user, id)
-        account = get(s, Account, fx_req.account_id)
-        if not is_fx(account):
-            raise HTTPException(422, 'Сумовую заявку прикрепляют к валютной заявке.')
-        if fx_req.status not in OPEN_STATES:
-            raise HTTPException(409, 'Прикрепить сумовую заявку можно к неоплаченной валютной заявке.')
-        if not can_link(s, user, fx_req):
-            raise HTTPException(403, 'Прикрепляет сумовую заявку автор валютной заявки, финансовый руководитель или расчётный бухгалтер.')
-        act_with_right(user, _link_right(user, fx_req))
-        uzs_req = _visible(s, user, data.uzs_request_id)
-        if uzs_req.id not in {r.id for r in _attachable(s, user, fx_req, account, limit=10_000)}:
-            raise HTTPException(409, 'Эту заявку нельзя прикрепить: нужна неоплаченная банковская заявка в сумах той же компании, '
-                                     'не прикреплённая к другой валютной заявке.')
-        funding = FxFunding(company_id=account.company_id, fx_request_id=fx_req.id, uzs_request_id=uzs_req.id,
-                            state='attached', created_by=user.id)
-        s.add(funding)
-        s.flush()
-        detail = json.dumps({'funding_id': funding.id, 'fx_request_id': fx_req.id, 'uzs_request_id': uzs_req.id,
-                             'uzs_amount': money(uzs_req.amount)}, ensure_ascii=False)
-        log(s, user, 'Прикреплена сумовая заявка на конвертацию', 'request', fx_req.id, detail)
-        log(s, user, 'Прикреплена к валютной заявке', 'request', uzs_req.id, detail)
-        return treasury_view(s, user, fx_req)
-
-
-def _funding_context(s, user, funding_id, version):
-    funding = get(s, FxFunding, funding_id)
-    if funding.version != version:
-        raise HTTPException(409, 'Конвертация уже изменена. Обновите карточку заявки.')
-    fx_req = get(s, PaymentRequest, funding.fx_request_id)
-    uzs_req = get(s, PaymentRequest, funding.uzs_request_id)
-    return funding, fx_req, uzs_req
-
-
-@router.post('/api/treasury/fundings/{funding_id}/detach')
-def detach(funding_id: int, data: FundingVersionIn, request: Request):
-    with unit(True) as s:
-        user, _ = session_user(s, request)
-        funding, fx_req, uzs_req = _funding_context(s, user, funding_id, data.version)
-        _visible(s, user, fx_req.id)
-        if funding.state != 'attached':
-            raise HTTPException(409, 'По заявке уже проведена конвертация. Сначала отмените её.')
-        if not can_link(s, user, fx_req):
-            raise HTTPException(403, 'Открепляет сумовую заявку автор валютной заявки, финансовый руководитель или расчётный бухгалтер.')
-        act_with_right(user, _link_right(user, fx_req))
-        detail = json.dumps({'funding_id': funding.id, 'fx_request_id': fx_req.id, 'uzs_request_id': uzs_req.id}, ensure_ascii=False)
-        s.delete(funding)
-        s.flush()
-        log(s, user, 'Откреплена сумовая заявка на конвертацию', 'request', fx_req.id, detail)
-        log(s, user, 'Откреплена от валютной заявки', 'request', uzs_req.id, detail)
-        return treasury_view(s, user, fx_req)
-
-
-@router.post('/api/treasury/fundings/{funding_id}/convert')
-def convert(funding_id: int, data: ConvertIn, request: Request):
-    """«Провести конвертацию»: сумовая заявка закрывается, на валютный счёт приходит валюта."""
-    from .services import post_ledger
-    with unit(True) as s:
-        user, _ = session_user(s, request)
-        funding, fx_req, uzs_req = _funding_context(s, user, funding_id, data.version)
-        _visible(s, user, uzs_req.id)
-        if funding.state != 'attached':
-            raise HTTPException(409, 'Конвертация уже проведена. Обновите карточку, не повторяйте её.')
-        _require_money_section(user)
-        if uzs_req.status != 'approved' or not route_complete(uzs_req):
-            raise HTTPException(409, 'Сначала сумовая заявка должна пройти все этапы согласования.')
-        uzs_account = get(s, Account, uzs_req.account_id)
-        fx_account = get(s, Account, fx_req.account_id)
-        if not is_uzs_bank(uzs_account) or not is_fx(fx_account) or uzs_account.company_id != fx_account.company_id:
-            raise HTTPException(409, 'Счета заявок не подходят для конвертации: нужна сумовая банковская и валютная банковская заявка одной компании.')
-        if fx_req.status in ('deleted', 'rejected', 'cancelled'):
-            raise HTTPException(409, 'Валютная заявка снята. Открепите сумовую заявку.')
-        if uzs_account.archived or fx_account.archived:
-            raise HTTPException(409, 'Счёт заявки в архиве. Сначала восстановите его.')
-        # Конвертацию проводит плательщик сумовой заявки: те же права и запреты, что у обычной оплаты.
-        check_payer(s, user, uzs_req)
-        if data.date > today():
-            raise HTTPException(422, 'Конвертацию отмечают фактической датой банка, без будущей даты.')
-        if data.date < fx_account.opening_date:
-            raise HTTPException(422, f'Дата раньше начала учёта валютного счёта ({fx_account.opening_date}).')
-        uzs_minor = uzs_req.amount
-        rate = rate_value(data.rate) if data.rate.strip() else None
-        currency_minor = amount(data.currency_amount) if data.currency_amount.strip() else None
-        if rate is None and currency_minor is None:
-            raise HTTPException(422, 'Укажите курс конвертации или сколько валюты пришло.')
-        if currency_minor is None:
-            currency_minor = currency_for(uzs_minor, rate)
-            if currency_minor <= 0:
-                raise HTTPException(422, 'По этому курсу валюты получается ноль. Проверьте курс.')
-        rate_shown = rate_text(rate) if rate is not None else effective_rate(uzs_minor, currency_minor)
-        fee = _optional_fee(data.fee_amount)
-        fee_category = None
-        if fee:
-            fee_category = active_outcome_category(s, data.fee_category_id, 'Для комиссии банка выберите расходную статью.')
-            state = budget_state(s, fee_category.id, str(data.date)[:7], uzs_account.currency, fee)
-            if state['over'] and state['mode'] == 'hard':
-                raise HTTPException(409, 'Жёсткий лимит статьи комиссии превышен. Сначала пересмотрите бюджет.')
-        reference = data.reference.strip()
-        if reference:
-            require_unused_conversion_document(s, [uzs_account.id, fx_account.id], reference, data.date)
-            if s.scalar(select(Ledger.id).where(Ledger.account_id.in_([uzs_account.id, fx_account.id]),
-                                                Ledger.reference == reference, Ledger.date == data.date).limit(1)) is not None:
-                raise HTTPException(409, 'Этот банковский документ уже учтён. Повторный денежный факт заблокирован.')
-        if fee:
-            for day in sorted({data.date, today()}):
-                balance = account_balance(s, uzs_account, day)
-                if balance < uzs_minor + fee:
-                    raise HTTPException(409,
-                        f'Недостаточно средств на счёте «{uzs_account.name}» на {day}: {money(balance)} UZS, '
-                        f'требуется {money(uzs_minor + fee)} UZS (конвертация {money(uzs_minor)} + комиссия {money(fee)}).')
-        base = f'CONV-{funding.id}'
-        label = (f'Конвертация UZS → {fx_account.currency} по {number(uzs_req.id)} для {number(fx_req.id)}, курс {rate_shown}'
-                 + (f'; документ банка {reference}' if reference else '') + (f'. {data.note.strip()}' if data.note.strip() else ''))
-        # Сумовая заявка закрывается обычной оплатой (маршрут, дата, деньги на счёте и журнал проверяет post_ledger),
-        # а операция переносится на служебную статью конвертации: это обмен между своими счетами, не расход.
-        sell = post_ledger(s, user, SimpleNamespace(
-            account_id=uzs_account.id, to_account_id=None, category_id=uzs_req.category_id, kind='out', amount=money(uzs_minor),
-            date=data.date, counterparty=uzs_req.counterparty, reference=_free_reference(s, uzs_account.id, f'{base}-UZS'),
-            note=label, request_id=uzs_req.id, request_version=uzs_req.version, receipt_id=None), conversion=True)
-        sell.category_id = conversion_category(s, 'out')
-        fee_entry = None
-        if fee:
-            fee_entry = Ledger(account_id=uzs_account.id, category_id=fee_category.id, kind='out', amount=fee, date=data.date,
-                               counterparty='Комиссия банка за конвертацию', reference=_free_reference(s, uzs_account.id, f'{base}-FEE'),
-                               note=f'Комиссия за конвертацию по {number(uzs_req.id)}', creator_id=user.id)
-            s.add(fee_entry)
-        buy = Ledger(account_id=fx_account.id, category_id=conversion_category(s, 'in'), kind='in', amount=currency_minor,
-                     date=data.date, counterparty='Конвертация валюты', note=label, creator_id=user.id,
-                     reference=_free_reference(s, fx_account.id, f'{base}-{fx_account.currency}'))
-        s.add(buy)
-        s.flush()
-        validate_running_balance(s, uzs_account)
-        validate_running_balance(s, fx_account)
-        funding.state = 'converted'
-        funding.uzs_account_id = uzs_account.id
-        funding.currency_account_id = fx_account.id
-        funding.converted_date = data.date
-        funding.rate = rate_shown
-        funding.uzs_amount = uzs_minor
-        funding.fee_amount = fee
-        funding.fee_category_id = fee_category.id if fee_category else None
-        funding.currency_amount = currency_minor
-        funding.reference = reference
-        funding.note = data.note.strip()
-        funding.sell_ledger_id = sell.id
-        funding.fee_ledger_id = fee_entry.id if fee_entry else None
-        funding.buy_ledger_id = buy.id
-        funding.converted_by = user.id
-        funding.converted_at = now()
-        s.flush()
-        detail = json.dumps({'funding_id': funding.id, 'date': str(data.date), 'rate': rate_shown, 'uzs': money(uzs_minor),
-                             'fee': money(fee), 'currency_amount': money(currency_minor), 'currency': fx_account.currency,
-                             'reference': reference, 'sell_ledger_id': sell.id, 'buy_ledger_id': buy.id,
-                             'fee_ledger_id': funding.fee_ledger_id}, ensure_ascii=False)
-        log(s, user, 'Проведена конвертация', 'request', uzs_req.id, detail)
-        log(s, user, 'Получена валюта по конвертации', 'request', fx_req.id, detail)
-        return treasury_view(s, user, fx_req)
-
-
-@router.post('/api/treasury/fundings/{funding_id}/cancel')
-def cancel_conversion(funding_id: int, data: ConversionCancelIn, request: Request):
-    """Исправление ошибочно проведённой конвертации: операции сторнируются исходной датой,
-    сумовая заявка снова ждёт конвертации. Если валюту уже потратили, отмена не проходит."""
-    with unit(True) as s:
-        user, _ = session_user(s, request)
-        funding, fx_req, uzs_req = _funding_context(s, user, funding_id, data.version)
-        _visible(s, user, uzs_req.id)
-        if funding.state != 'converted':
-            raise HTTPException(409, 'По этой заявке нет проведённой конвертации.')
-        if not can_cancel_conversion(user):
-            raise HTTPException(403, 'Ошибочную конвертацию отменяет финансовый директор, директор или администратор.')
-        act_with_right(user, 'request_delete')
-        uzs_account = get(s, Account, funding.uzs_account_id)
-        fx_account = get(s, Account, funding.currency_account_id)
-        if uzs_account.archived or fx_account.archived:
-            raise HTTPException(409, 'Счёт конвертации в архиве. Сначала восстановите его, затем отменяйте конвертацию.')
-        _reverse_legs(s, user, (funding.buy_ledger_id, funding.sell_ledger_id, funding.fee_ledger_id), data.reason,
-                      'Сторно операции конвертации')
-        validate_running_balance(s, fx_account)
-        validate_running_balance(s, uzs_account)
-        if uzs_req.status == 'paid':
-            uzs_req.status = 'approved'
-        detail = json.dumps({'funding_id': funding.id, 'reason': data.reason, 'rate': funding.rate,
-                             'currency_amount': money(funding.currency_amount or 0)}, ensure_ascii=False)
-        funding.state = 'attached'
-        funding.converted_date = funding.rate = funding.uzs_amount = funding.fee_amount = None
-        funding.fee_category_id = funding.currency_amount = None
-        funding.reference = funding.note = ''
-        funding.sell_ledger_id = funding.fee_ledger_id = funding.buy_ledger_id = None
-        funding.converted_by = funding.converted_at = None
-        s.flush()
-        log(s, user, 'Отменена конвертация', 'request', uzs_req.id, detail)
-        log(s, user, 'Отменена конвертация', 'request', fx_req.id, detail)
-        return treasury_view(s, user, fx_req)
