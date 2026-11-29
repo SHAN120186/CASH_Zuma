@@ -101,6 +101,10 @@ def request_actions(s, u, r, batch=None, director_limit=None):
         # Чеки и закрывающие документы — после оплаты, до отметки бухгалтерии «Сверено».
         from .treasury import closing_documents_allowed
         if closing_documents_allowed(s,u,r):actions.append('documents')
+    if 'check' in actions and funding is None and account is not None and account.kind == 'bank' and account.currency == 'UZS' \
+            and not account.archived:
+        # 2.39.0: на проверке бухгалтер может перевести сумовую заявку в валюту (карточка, «Конвертировать»).
+        actions.append('currency_plan')
     if funding:
         allowed=capabilities(s,u,r,funding,batch=batch)
         if allowed['can_withdraw']:actions.append('cash_withdraw')

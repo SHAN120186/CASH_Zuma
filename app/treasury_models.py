@@ -138,3 +138,28 @@ class FxConversion(Base):
     created_by = Column(Integer, ForeignKey('users.id'), nullable=False)
     created_at = Column(DateTime, nullable=False, default=now)
     __mapper_args__ = {'version_id_col': version}
+
+
+class RequestFxPlan(Base):
+    """Перевод сумовой заявки в валюту на проверке расчётного бухгалтера (2.39.0).
+
+    Сотрудник пишет заявку в сумах; бухгалтер на этапе «Проверка» вписывает курс банка и выбирает
+    валютный счёт. Заявка становится валютной: её счёт — валютный, сумма — сумы ÷ курс. Деньги при этом
+    не двигаются: это решение о валюте оплаты, которое дальше утверждают финансовый директор и директор.
+    Строка хранит исходные сумы, счёт и курс (для подсказки при покупке валюты) и прежний снимок маршрута,
+    чтобы «Вернуть в сумы» восстановил заявку точно. Правка суммы или счёта заявки удаляет план.
+    """
+    __tablename__ = 'treasury_request_fx_plans'
+    id = Column(Integer, primary_key=True)
+    company_id = Column(Integer, ForeignKey('companies.id'), nullable=False)
+    request_id = Column(Integer, ForeignKey('payment_requests.id'), nullable=False, unique=True)
+    from_account_id = Column(Integer, ForeignKey('accounts.id'), nullable=False)
+    uzs_amount = Column(BigInteger, nullable=False)       # сумма заявки в сумах до перевода
+    rate = Column(String(24), nullable=False)             # курс банка: сумов за единицу валюты
+    to_account_id = Column(Integer, ForeignKey('accounts.id'), nullable=False)
+    currency_amount = Column(BigInteger, nullable=False)  # сумма заявки в валюте после перевода
+    old_route_policy = Column(String(10), nullable=True)
+    old_route_threshold = Column(BigInteger, nullable=True)
+    old_route_at = Column(DateTime, nullable=True)
+    created_by = Column(Integer, ForeignKey('users.id'), nullable=False)
+    created_at = Column(DateTime, nullable=False, default=now)

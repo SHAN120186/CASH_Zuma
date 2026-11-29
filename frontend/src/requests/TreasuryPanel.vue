@@ -1,10 +1,12 @@
 <script setup>
-// Карточка заявки: панель оплаты корпоративной картой или конвертации под валютную заявку.
+// Карточка заявки: панель оплаты корпоративной картой, конвертации под валютную заявку или (2.39.0)
+// перевода сумовой заявки в валюту на проверке бухгалтера.
 // Действия доступны по полям can_* ответа сервера.
 import {ref, watch, onUnmounted} from 'vue';
 import {tx} from '../i18n/index.js';
 import CardPaymentPanel from './CardPaymentPanel.vue';
 import FxRequestPanel from './FxRequestPanel.vue';
+import CurrencyPlanPanel from './CurrencyPlanPanel.vue';
 
 const props = defineProps({api: {type: Function, required: true}, request: {type: Object, required: true}, money: {type: Function, required: true},
   accounts: {type: Array, default: () => []}, categories: {type: Array, default: () => []}});
@@ -40,4 +42,6 @@ function changed(result) {
     @busy="emit('busy', $event)" @changed="changed" />
   <FxRequestPanel v-if="data?.kind === 'fx' && data.fx" :api="api" :request="request" :fx="data.fx" :money="money"
     :accounts="accounts" :categories="categories" @busy="emit('busy', $event)" @changed="changed" />
+  <CurrencyPlanPanel v-if="data?.kind === 'uzs' && data.uzs?.can_plan" :api="api" :request="request" :uzs="data.uzs"
+    @busy="emit('busy', $event)" @changed="changed" />
 </template>

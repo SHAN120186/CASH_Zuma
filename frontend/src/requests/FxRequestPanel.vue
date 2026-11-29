@@ -12,6 +12,8 @@ const props = defineProps({api: {type: Function, required: true}, request: {type
 const emit = defineEmits(['busy', 'changed']);
 const open = ref(false), notice = ref(''), error = ref(''), busy = ref(false);
 const cancelling = ref(null), reason = ref('');
+// 2.39.0: заявку перевели в валюту на проверке; «Вернуть в сумы» — там же, до финансового директора.
+const reverting = ref(false);
 // Сумы прежней (2.37) конвертации на блочном счёте: возврат на расчётный счёт руководством.
 const returning = ref(false), legacyForm = ref({date: tashkentToday(), reason: ''});
 let alive = true;
@@ -37,6 +39,21 @@ async function cancel() {
     if (!alive) return;
     cancelling.value = null;
     notice.value = N_('Конвертация отменена: операции сторнированы исходной датой.');
+    emit('changed', result);
+  } catch (e) {
+    if (!alive) return;
+    error.value = e.message;
+    if ([409, 428].includes(e.status)) emit('changed');
+  } finally { if (alive) working(false); }
+}
+async function revertPlan() {
+  if (busy.value) return;
+  working(true); error.value = ''; notice.value = '';
+  try {
+    const result = await props.api(`/api/treasury/requests/${props.fx.request_id}/currency-plan/cancel`, {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({version: props.request.version})});
+    if (!alive) return;
+    reverting.value = false;
     emit('changed', result);
   } catch (e) {
     if (!alive) return;
@@ -78,6 +95,15 @@ onUnmounted(() => { alive = false; emit('busy', false); });
       <div class="tile"><div class="k">{{ tx('Нужно по заявке') }}</div><div class="v num">{{ shown(fx.amount, fx.currency) }} <small>{{ fx.currency }}</small></div></div>
       <div class="tile"><div class="k">{{ tx('Куплено конвертацией') }}</div><div class="v num">{{ shown(fx.bought, fx.currency) }} <small>{{ fx.currency }}</small></div></div>
     </div>
+    <div v-if="fx.plan" class="plan-line">
+      <p class="sub"><template v-if="fx.plan.rate">{{ tx('Переведена в валюту на проверке: {uzs} сум по курсу {rate} · со счёта «{account}»', {uzs: shown(fx.plan.uzs_amount, 'UZS'), rate: shown(fx.plan.rate, 'UZS'), account: fx.plan.from_account}) }}</template><template v-else>{{ tx('Переведена в валюту на проверке из {uzs} сум', {uzs: shown(fx.plan.uzs_amount, 'UZS')}) }}</template><template v-if="fx.plan.by"> · {{ fx.plan.by }}<template v-if="fx.plan.at">, {{ dateRu(fx.plan.at) }}</template></template></p>
+      <button v-if="fx.plan.can_revert && !reverting" type="button" class="ghost tiny" :disabled="busy" @click="reverting = true; notice = ''; error = ''">{{ tx('Вернуть в сумы') }}</button>
+      <div v-if="reverting && fx.plan.can_revert" class="treasury-action">
+        <p class="notice">{{ tx('Заявка снова станет сумовой: {uzs} сум со счёта «{account}».', {uzs: shown(fx.plan.uzs_amount, 'UZS'), account: fx.plan.from_account}) }}</p>
+        <div class="form-actions"><button type="button" class="secondary" :disabled="busy" @click="reverting = false">{{ tx('Назад') }}</button>
+          <button type="button" :disabled="busy" @click="revertPlan">{{ tx('Вернуть в сумы') }}</button></div>
+      </div>
+    </div>
     <p v-if="fx.legacy_bought" class="sub">{{ tx('Из них {value} {currency} куплено конвертацией версии 2.37 (через блочный счёт).', {value: shown(fx.legacy_bought, fx.currency), currency: fx.currency}) }}</p>
     <ul v-if="fx.conversions.length" class="fx-list">
       <li v-for="c in fx.conversions" :key="c.id">
@@ -111,7 +137,7 @@ onUnmounted(() => { alive = false; emit('busy', false); });
     <div v-if="open && fx.can_convert" class="treasury-action">
       <h4>{{ tx('Конвертация сумов в {currency}', {currency: fx.currency}) }}</h4>
       <ConversionForm :api="api" :accounts="accounts" :categories="categories"
-        :request="{id: fx.request_id, version: request.version, number: fx.number, account: fx.account, currency: fx.currency, amount: fx.amount, bought: fx.bought}"
+        :request="{id: fx.request_id, version: request.version, number: fx.number, account: fx.account, currency: fx.currency, amount: fx.amount, bought: fx.bought, plan: fx.plan}"
         @close="open = false" @done="done" @busy="working" @stale="emit('changed')" />
     </div>
   </section>
@@ -127,6 +153,7 @@ onUnmounted(() => { alive = false; emit('busy', false); });
 .treasury-action{margin-top:14px;padding:14px;border:1px solid var(--line);border-radius:12px;background:var(--surface);min-width:0}.treasury-action h4{margin:0 0 12px}
 .treasury-panel button{max-width:100%;white-space:normal}
 .treasury-action label{display:grid;gap:6px}
+.plan-line{display:grid;gap:8px;margin:0 0 10px}.plan-line .sub{margin:0}.plan-line button{justify-self:start}
 .legacy-block{display:grid;gap:8px;margin:10px 0}.legacy-block .warning{margin:0}
 @media(max-width:520px){.treasury-panel{padding:12px}}
 </style>

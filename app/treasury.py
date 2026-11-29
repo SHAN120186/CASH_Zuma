@@ -242,6 +242,8 @@ def delete_plans(s, request_id):
     # Конвертация — факт на счетах, она остаётся; у удалённой заявки снимается только ссылка.
     for row in s.scalars(select(FxConversion).where(FxConversion.request_id == request_id)):
         row.request_id = None
+    from .treasury_plan import delete_request_plan
+    delete_request_plan(s, request_id)
 
 
 def closing_documents_allowed(s, user, payment):
@@ -313,7 +315,8 @@ def can_see_accounts(user):
 # Записи истории заявки с курсами, суммами в сумах, счетами и номерами банковских документов конвертации.
 CONVERSION_HISTORY = ('Запланирована конвертация', 'Отменена запланированная конвертация', 'Сумы переведены на блочный счёт',
                       'Зачислена валюта по конвертации', 'Неиспользованные сумы возвращены с блочного счёта',
-                      'Проведена конвертация', 'Получена валюта по конвертации', 'Отменена конвертация')
+                      'Проведена конвертация', 'Получена валюта по конвертации', 'Отменена конвертация',
+                      'Заявка переведена в валюту', 'Заявка возвращена в сумы')
 
 
 def history_detail(user, action, detail):
@@ -371,6 +374,8 @@ def save_card_plan(s, user, request, data, *, provided=True):
 def after_request_saved(s, user, request, data, *, provided=True):
     """Общий вызов из POST/PUT заявки: план карты и согласованность связей с конвертацией."""
     save_card_plan(s, user, request, data, provided=provided)
+    from .treasury_plan import forget_stale_plan
+    forget_stale_plan(s, request)
     link = s.scalar(select(PaymentSplit).where(PaymentSplit.child_request_id == request.id))
     if link is not None:
         raise HTTPException(409, 'Это часть оплаты валютной заявки: её не удаляют и не меняют отдельно.')
@@ -657,7 +662,14 @@ def fx_json(s, user, req, account):
             'convert_after_approval': req.status in ('draft', 'pending', 'returned') and can_convert(user),
             'can_cancel': bool(conversions) and can_cancel_conversion(user),
             # Сумы прежней (2.37) конвертации, оставшиеся на блочном счёте: их возвращает руководство.
-            'legacy': _legacy_json(s, user, req)}
+            'legacy': _legacy_json(s, user, req),
+            # 2.39.0: заявку перевёл в валюту бухгалтер на проверке — исходные сумы, курс и счёт.
+            'plan': _plan_json(s, user, req)}
+
+
+def _plan_json(s, user, req):
+    from .treasury_plan import plan_json
+    return plan_json(s, user, req)
 
 
 def _legacy_json(s, user, req):
@@ -868,6 +880,11 @@ def treasury_view(s, user, req):
         result.update(kind='card', card=card_json(s, user, req, account))
     elif is_fx(account):
         result.update(kind='fx', fx=fx_json(s, user, req, account))
+    elif is_uzs_bank(account):
+        # 2.39.0: сумовую заявку на проверке бухгалтер переводит в валюту.
+        from .treasury_plan import can_plan, uzs_json
+        if can_plan(s, user, req, account):
+            result.update(kind='uzs', uzs=uzs_json(s, user, req, account))
     return result
 
 

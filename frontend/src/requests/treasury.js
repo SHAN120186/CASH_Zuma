@@ -48,7 +48,11 @@ export function conversionPreview(uzsAmount, rate) {
 
 export const isCardAccount = account => account?.kind === 'card';
 export const isFxRequest = request => !!request && (request.channel || request.account_kind) === 'bank' && request.currency && request.currency !== 'UZS';
-export const treasuryKind = request => (request?.channel || request?.account_kind) === 'card' ? 'card' : isFxRequest(request) ? 'fx' : null;
+// 'uzs' — сумовая заявка на проверке, которую этот бухгалтер может перевести в валюту (2.39.0, действие currency_plan).
+export const treasuryKind = request => (request?.channel || request?.account_kind) === 'card' ? 'card' : isFxRequest(request) ? 'fx'
+  : (request?.actions || []).includes('currency_plan') ? 'uzs' : null;
+// Сумов за доллар или евро не бывает меньше 100 (как проверяет сервер): «12.800» вместо 12 800 — ошибка ввода.
+export const rateTooLow = rate => { const price = scaled(rate, 4); return price != null && price > 0n && price < 1000000n; };
 
 export function cardAccounts(accounts, companyId) {
   return (accounts || []).filter(account => account.kind === 'card' && !account.archived

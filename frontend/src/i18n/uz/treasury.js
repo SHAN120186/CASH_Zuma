@@ -375,6 +375,28 @@ export default {
   'Конвертация проведена. Валюты пока не хватает: проведите ещё одну конвертацию, затем оплачивайте заявку.': 'Konvertatsiya qayd etildi. Valyuta hali yetarli emas: yana bitta konvertatsiya qiling, keyin arizani toʻlang.',
   'Из них {value} {currency} куплено конвертацией версии 2.37 (через блочный счёт).': 'Shundan {value} {currency} 2.37 versiyasidagi konvertatsiya bilan (blok hisob orqali) sotib olingan.',
   'Это операция конвертации валюты: сторно отменит всю конвертацию — сумы, комиссию и валюту — исходной датой. Если валюту уже потратили, сторно не пройдёт.': 'Bu valyuta konvertatsiyasi operatsiyasi: storno butun konvertatsiyani — soʻmlar, komissiya va valyutani — asl sana bilan bekor qiladi. Valyuta allaqachon sarflangan boʻlsa, storno oʻtmaydi.',
+  // 2.39.0: сумовая заявка переводится в валюту на проверке бухгалтера.
+  'Сумы и курс подставлены из проверки заявки. Сверьте их с банком.': 'Soʻm va kurs ariza tekshiruvidan olindi. Ularni bank bilan solishtiring.',
+  'Выберите валютный счёт и впишите курс банка.': 'Valyuta hisobini tanlang va bank kursini kiriting.',
+  'Валюта оплаты': 'Toʻlov valyutasi',
+  'Если поставщику платят в долларах или евро, переведите заявку в валюту до передачи финансовому директору: финансовый директор и директор утвердят сумму в валюте.': 'Agar yetkazib beruvchiga dollar yoki yevroda toʻlansa, arizani moliya direktoriga berishdan oldin valyutaga oʻtkazing: moliya direktori va direktor summani valyutada tasdiqlaydi.',
+  'Нет валютного банковского счёта. Добавьте его в «Банк и касса».': 'Valyuta bank hisobi yoʻq. Uni «Bank va kassa» boʻlimiga qoʻshing.',
+  'Конвертировать': 'Konvertatsiya qilish',
+  'Сумма заявки, сум': 'Ariza summasi, soʻm',
+  'Валютный счёт': 'Valyuta hisobi',
+  'Курс банка, сумов за 1 {currency}': 'Bank kursi, 1 {currency} uchun soʻm',
+  'Сумма заявки, {currency}': 'Ariza summasi, {currency}',
+  'Курс — сколько сумов стоит 1 единица валюты; меньше 100 сумов он не бывает. Проверьте курс: «12.800» пишут как 12 800.': 'Kurs — 1 birlik valyuta necha soʻm turishi; u 100 soʻmdan kam boʻlmaydi. Kursni tekshiring: «12.800» 12 800 deb yoziladi.',
+  'Заявка станет валютной: {uzs} сум ÷ {rate} = {amount} {currency} на счёт «{account}». Финансовый директор и директор утвердят сумму в {currency}.': 'Ariza valyutaga oʻtadi: {uzs} soʻm ÷ {rate} = {amount} {currency}, «{account}» hisobiga. Moliya direktori va direktor summani {currency}da tasdiqlaydi.',
+  'Переводим…': 'Oʻtkazilmoqda…',
+  'Переведена в валюту на проверке: {uzs} сум по курсу {rate} · со счёта «{account}»': 'Tekshiruvda valyutaga oʻtkazilgan: {uzs} soʻm, kurs {rate} · «{account}» hisobidan',
+  'Вернуть в сумы': 'Soʻmga qaytarish',
+  'Переведена в валюту на проверке из {uzs} сум': 'Tekshiruvda {uzs} soʻmdan valyutaga oʻtkazilgan',
+  'Заявка снова станет сумовой: {uzs} сум со счёта «{account}».': 'Ariza yana soʻmda boʻladi: «{account}» hisobidan {uzs} soʻm.',
+  'Перевести заявку в валюту можно на этапе проверки расчётного бухгалтера, до финансового директора.': 'Arizani valyutaga hisob-kitob buxgalteri tekshiruvida, moliya direktoridan oldin oʻtkazish mumkin.',
+  'Заявка уже переведена в валюту.': 'Ariza allaqachon valyutaga oʻtkazilgan.',
+  'Выберите валютный банковский счёт этой компании.': 'Ushbu kompaniyaning valyuta bank hisobini tanlang.',
+  'Заявку изменили после перевода в валюту. Обновите карточку.': 'Ariza valyutaga oʻtkazilgandan keyin oʻzgartirilgan. Kartochkani yangilang.',
 };
 
 // Сообщения сервера с числами и названиями: значения пользователей не переводятся.

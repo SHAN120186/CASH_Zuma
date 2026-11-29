@@ -1472,3 +1472,5 @@ from .treasury import router as treasury_router
 app.include_router(treasury_router)
 from .treasury_legacy import router as treasury_legacy_router
 app.include_router(treasury_legacy_router)
+from .treasury_plan import router as treasury_plan_router
+app.include_router(treasury_plan_router)
