@@ -1,7 +1,10 @@
 {
-  "version": "2.38.1",
+  "version": "2.39.0",
   "date": "2026-11-29",
   "changes": [
+    "Сумовую банковскую заявку расчётный бухгалтер переводит в валюту на проверке: кнопка «Конвертировать», курс банка вписывает сам, выбирает валютный счёт. Заявка становится долларовой (или в евро), финансовый директор и директор утверждают сумму в валюте.",
+    "Перевод не двигает деньги и не мешает бухгалтеру нажать «Проверено». Маршрут согласования только усиливается: если директор был нужен, он остаётся. «Вернуть в сумы» — на той же проверке.",
+    "После утверждения первая «Конвертация» в карточке уже заполнена сумами, курсом и счётом из проверки — бухгалтер сверяет их с банком. Затем поставщику платят «Факт оплаты» в валюте.",
     "Публикация на Render включается сама после зелёных проверок GitHub для main (раньше — только вручную).",
     "Раздел «Казначейство» убран: реестр контроля карт и отчёт по картам и валюте больше не нужны, всё делается в карточке заявки.",
     "Корпоративная карта: в заявке больше нет остатков карты, они видны в «Банк и касса». Процент комиссии необязателен. Для «Оплачено картой» нужна только дата; номер чека и комиссия — по желанию.",
@@ -188,6 +191,9 @@
     "Длинные названия файлов и кнопки выбора шаблона переносятся на узком экране. В ТЭО дата архива отдельно обозначена и не подменяет начало финансового прогноза."
   ],
   "changes_uz": [
+    "Soʻmdagi bank arizasini hisob-kitob buxgalteri tekshiruvda valyutaga oʻtkazadi: «Konvertatsiya qilish» tugmasi, bank kursini oʻzi kiritadi va valyuta hisobini tanlaydi. Ariza dollar (yoki yevro)da boʻladi, moliya direktori va direktor summani valyutada tasdiqlaydi.",
+    "Oʻtkazish pulni harakatlantirmaydi va buxgalterga «Tekshirildi»ni bosishga xalaqit bermaydi. Kelishuv yoʻnalishi faqat kuchayadi: direktor kerak boʻlgan boʻlsa, qoladi. «Soʻmga qaytarish» — oʻsha tekshiruvda.",
+    "Tasdiqlangandan keyin kartochkadagi birinchi «Konvertatsiya» tekshiruvdagi soʻm, kurs va hisob bilan toʻldirilgan — buxgalter ularni bank bilan solishtiradi. Soʻng yetkazib beruvchiga valyutada «Toʻlov fakti» bilan toʻlanadi.",
     "Render’dagi nashr main uchun GitHub tekshiruvlari muvaffaqiyatli oʻtgach avtomatik boshlanadi (avval faqat qoʻlda).",
     "«Gʻaznachilik» boʻlimi olib tashlandi: kartalar nazorati reyestri va kartalar hamda valyuta boʻyicha hisobot endi kerak emas, hammasi ariza kartochkasida bajariladi.",
     "Korporativ karta: arizada karta qoldiqlari endi koʻrsatilmaydi, ular «Bank va kassa»da koʻrinadi. Komissiya foizi majburiy emas. Karta bilan toʻlovni belgilash uchun faqat sana kerak; chek raqami va komissiya ixtiyoriy.",

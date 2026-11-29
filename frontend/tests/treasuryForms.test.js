@@ -9,8 +9,9 @@ const moneyInput = await compileComponent(new URL('../src/MoneyInput.vue', impor
 const conversionForm = await compileComponent(new URL('../src/conversion/ConversionForm.vue', import.meta.url), {'../MoneyInput.vue': moneyInput});
 const fxPanel = await compileComponent(new URL('../src/requests/FxRequestPanel.vue', import.meta.url), {'../conversion/ConversionForm.vue': conversionForm});
 const cardPanel = await compileComponent(new URL('../src/requests/CardPaymentPanel.vue', import.meta.url), {'../MoneyInput.vue': moneyInput});
+const planPanel = await compileComponent(new URL('../src/requests/CurrencyPlanPanel.vue', import.meta.url));
 const treasuryPanel = await compileComponent(new URL('../src/requests/TreasuryPanel.vue', import.meta.url),
-  {'./CardPaymentPanel.vue': cardPanel, './FxRequestPanel.vue': fxPanel});
+  {'./CardPaymentPanel.vue': cardPanel, './FxRequestPanel.vue': fxPanel, './CurrencyPlanPanel.vue': planPanel});
 
 const money = value => String(value ?? '');
 const accounts = [
@@ -350,7 +351,7 @@ test('the conversion form inside the currency request uses the request account a
   await settle();
   const form = component(panel, conversionForm);
   assert.ok(form, 'the form opens inside the request card');
-  assert.deepEqual({...form.props.request}, {...fxTarget, amount: '10000.00', bought: '5000.00'});
+  assert.deepEqual({...form.props.request}, {...fxTarget, amount: '10000.00', bought: '5000.00', plan: undefined});
   assert.match(text(panel.container), /Конвертация сумов в USD/);
   assert.equal(button(panel.container, 'Конвертация'), undefined, 'the button hides while the form is open');
   button(panel.container, 'Отмена').props.onClick();
@@ -716,4 +717,98 @@ test('card and conversion panels speak Uzbek without leftover Russian labels', a
     const shown = [text(panel.container), ...attributes].join('\n');
     assert.doesNotMatch(shown, /[А-Яа-яЁё]/, shown);
   }
+});
+
+// ---------------------------------------------------------------- 2.39.0: перевод сумовой заявки в валюту на проверке
+const uzsRequest = {id: 43, version: 4, status: 'pending', channel: 'bank', currency: 'UZS', number: 'CF-00043', actions: ['check', 'currency_plan']};
+const uzs = extra => ({request_id: 43, number: 'CF-00043', amount: '128000000.00', account: 'Synthetic UZS bank',
+  accounts: [{id: 5, name: 'Synthetic USD bank', currency: 'USD'}, {id: 7, name: 'Synthetic EUR bank', currency: 'EUR'}], can_plan: true, ...extra});
+const plan = extra => ({uzs_amount: '128000000.00', rate: '12800.00', from_account_id: 1, from_account: 'Synthetic UZS bank',
+  currency_amount: '10000.00', by: 'Synthetic checker', at: '2026-11-29', current: true, can_revert: false, ...extra});
+function mountPlan(t, api, extra = {}) {const view = mount(planPanel, {api, request: uzsRequest, uzs: uzs(), ...extra}); t.after(view.unmount); return view;}
+
+test('treasury kind shows the currency step only to a checker allowed to convert a sum request', async () => {
+  const {treasuryKind} = await import('../src/requests/treasury.js');
+  assert.equal(treasuryKind(uzsRequest), 'uzs');
+  assert.equal(treasuryKind({...uzsRequest, actions: ['check']}), null);
+  assert.equal(treasuryKind({...uzsRequest, currency: 'USD'}), 'fx');
+});
+
+test('checker converts a sum request: bank rate, currency account, one request with the version', async t => {
+  const calls = [], changed = [];
+  const panel = mountPlan(t, async (url, options) => { calls.push({url, options}); return view('fx'); }, {onChanged: value => changed.push(value)});
+  await settle();
+  assert.match(text(panel.container), /Валюта оплаты/);
+  assert.equal(all(panel.container, node => node.tag === 'form').length, 0);
+  button(panel.container, 'Конвертировать').props.onClick();
+  await settle();
+  assert.equal(control(panel.container, 'Сумма заявки, сум').props.value, '128 000 000');
+  assert.deepEqual(control(panel.container, 'Валютный счёт', 'select').options.map(text), ['Synthetic USD bank · USD', 'Synthetic EUR bank · EUR']);
+  assert.equal(submitButton(panel.container).props.disabled, true, 'the bank rate is required');
+  model(control(panel.container, 'Курс банка, сумов за 1 USD'), ' 12 800 ');
+  await settle();
+  assert.equal(control(panel.container, 'Сумма заявки, USD').props.value, '10 000.00');
+  assert.match(text(panel.container), /Заявка станет валютной: 128 000 000 сум ÷ 12 800 = 10 000\.00 USD на счёт «Synthetic USD bank»\. Дальше её согласуют в USD\./);
+  const first = submitForm(panel.container), second = panel.state.submit();
+  await Promise.all([first, second]);
+  await settle();
+  assert.equal(calls.length, 1, 'a double click converts once');
+  assert.equal(calls[0].url, '/api/treasury/requests/43/currency-plan');
+  assert.deepEqual(body(calls[0]), {version: 4, to_account_id: 5, rate: '12 800'});
+  assert.equal(changed.length, 1);
+});
+
+test('currency step refuses an ambiguous or too low rate and explains a missing currency account', async t => {
+  const panel = mountPlan(t, async () => { throw new Error('no request expected'); });
+  await settle();
+  button(panel.container, 'Конвертировать').props.onClick();
+  await settle();
+  const rate = control(panel.container, 'Курс банка, сумов за 1 USD');
+  model(rate, '12,800');
+  await settle();
+  assert.match(text(panel.container), /Курс с запятой перед тремя цифрами неоднозначен/);
+  assert.equal(submitButton(panel.container).props.disabled, true);
+  model(control(panel.container, 'Курс банка, сумов за 1 USD'), '12.800');
+  await settle();
+  assert.match(text(panel.container), /меньше 100 сумов он не бывает/);
+  assert.equal(submitButton(panel.container).props.disabled, true);
+  const empty = mountPlan(t, async () => ({}), {uzs: uzs({accounts: []})});
+  await settle();
+  assert.match(text(empty.container), /Нет валютного банковского счёта/);
+  assert.ok(!button(empty.container, 'Конвертировать'));
+});
+
+test('a converted request shows sums, rate and source; the checker can return it to sums', async t => {
+  const calls = [], changed = [];
+  const panel = mountFx(t, async (url, options) => { calls.push({url, options}); return view('uzs', {uzs: uzs()}); }, {
+    request: {...fxRequest, status: 'pending', version: 5}, onChanged: value => changed.push(value),
+    fx: fx({amount: '10000.00', bought: '0.00', missing: '10000.00', conversions: [], can_convert: false, convert_after_approval: true, plan: plan({can_revert: true})})});
+  await settle();
+  assert.match(text(panel.container), /Переведена в валюту на проверке: 128 000 000 сум по курсу 12 800 · со счёта «Synthetic UZS bank» · Synthetic checker, 29\.11\.2026/);
+  button(panel.container, 'Вернуть в сумы').props.onClick();
+  await settle();
+  assert.match(text(panel.container), /Заявка снова станет сумовой: 128 000 000 сум со счёта «Synthetic UZS bank»\./);
+  const confirm = all(panel.container, node => node.tag === 'button' && text(node).trim() === 'Вернуть в сумы').at(-1);
+  await confirm.props.onClick();
+  await settle();
+  assert.equal(calls[0].url, '/api/treasury/requests/42/currency-plan/cancel');
+  assert.deepEqual(body(calls[0]), {version: 5});
+  assert.equal(changed.length, 1);
+  const reader = mountFx(t, async () => ({}), {fx: fx({plan: plan()})});
+  await settle();
+  assert.ok(!button(reader.container, 'Вернуть в сумы'));
+});
+
+test('first purchase after approval is filled from the check: sums, rate and the source account', async t => {
+  const form = mountForm(t, async () => view('fx'), {request: {...fxTarget, amount: '10000.00', bought: '0.00', plan: plan()}});
+  await settle();
+  assert.equal(form.state.form.uzs_amount, '128000000.00');
+  assert.equal(form.state.form.rate, '12800');
+  assert.equal(form.state.form.from_account_id, 1);
+  assert.equal(form.state.form.currency_amount, '10000.00');
+  assert.match(text(form.container), /Сумы и курс подставлены из проверки заявки\. Сверьте их с банком\./);
+  const later = mountForm(t, async () => view('fx'), {request: {...fxTarget, amount: '10000.00', bought: '4000.00', plan: plan()}});
+  await settle();
+  assert.equal(later.state.form.uzs_amount, '');
+  assert.doesNotMatch(text(later.container), /подставлены из проверки/);
 });

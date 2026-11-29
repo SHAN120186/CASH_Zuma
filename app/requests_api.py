@@ -12,7 +12,7 @@ from .db import (unit, now, User, Account, Category, PaymentRequest, RequestDocu
 from .security import (session_user, perms_of, has_role, payment_channels, pay_right, ROLES, COMPANY_ROLES)
 from .services import (get, log, money, amount, today, approval_stage, round_participants, all_participants, route_complete,
                        DOCUMENT_KINDS, REQUIRED_DOCUMENTS, REQUIRED_DOCUMENTS_BY_CHANNEL, REQUEST_DEPARTMENTS,
-                       THRESHOLD_FIELDS, category_policy, request_json, request_journal, request_batch, request_reference_query)
+                       THRESHOLD_FIELDS, category_policy, converters_of, request_json, request_journal, request_batch, request_reference_query)
 from .workdays import due_minimums, LEAD_DAYS
 from .company_scope import setting_key
 from .workflow_setup import DEFAULT_THRESHOLDS
@@ -83,7 +83,14 @@ def request_actions(s, u, r, batch=None, director_limit=None):
     if editable and r.status in OPEN_STATUSES:
         actions.append('documents')
     if stage and has_role(u, STAGE_ROLE[stage]) and u.id not in round_participants(s, r, batch=batch) and (('approve' in perms and stage!='check') or (stage=='check' and 'request_check' in perms)):
-        actions.append('check' if stage == 'check' else 'approve')
+        # 2.39.0: кто переводил заявку в валюту на проверке, не согласует её на следующих этапах.
+        if stage == 'check':
+            converters = set()
+        else:
+            history = (batch or {}).get('participant_history', {}).get(r.id)
+            converters = history['converters'] if history is not None and 'converters' in history else converters_of(s, r)
+        if u.id not in converters:
+            actions.append('check' if stage == 'check' else 'approve')
     if (('approve' in perms and r.status in ('pending', 'approved')) or (stage == 'check' and 'request_check' in perms and has_role(u, 'accountant'))) and not own_only:
         actions.append('return')
     if r.status == 'approved' and pay_right(account) in perms:
@@ -101,6 +108,10 @@ def request_actions(s, u, r, batch=None, director_limit=None):
         # Чеки и закрывающие документы — после оплаты, до отметки бухгалтерии «Сверено».
         from .treasury import closing_documents_allowed
         if closing_documents_allowed(s,u,r):actions.append('documents')
+    if 'check' in actions and funding is None and account is not None and account.kind == 'bank' and account.currency == 'UZS' \
+            and not account.archived:
+        # 2.39.0: на проверке бухгалтер может перевести сумовую заявку в валюту (карточка, «Конвертировать»).
+        actions.append('currency_plan')
     if funding:
         allowed=capabilities(s,u,r,funding,batch=batch)
         if allowed['can_withdraw']:actions.append('cash_withdraw')

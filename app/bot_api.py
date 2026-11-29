@@ -879,6 +879,9 @@ def pending_items(s, user_id=None, company_id=None):
         funding=fundings.get(r.id)
         include_check=not(funding and funding.state=='unfunded') and account.kind not in ('bank','card')
         past = all_participants(s, r, include_check=include_check) if r.status == 'approved' else round_participants(s, r)
+        if r.status == 'pending' and approval_stage(r) != 'check':
+            from .services import converters_of
+            past = set(past) | converters_of(s, r)  # переводил заявку в валюту — не согласует её (2.39.0)
         stage, people = responsible(r, account, company, users, members, acting, past,funding)
         if funding and r.status=='approved':
             people=[u for u in people if funding_reminder_sections(s,u,company,members,acting)]

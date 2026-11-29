@@ -661,6 +661,8 @@ def edit_request(id:int,data:RequestEdit,request:Request):
                 kept=(r.route_policy,r.route_threshold,r.route_at);stored=requires_director(r)
                 snapshot_route(s,r,a.currency)
                 if stored or not requires_director(r):r.route_policy,r.route_threshold,r.route_at=kept
+            from .treasury_plan import keep_director
+            keep_director(s,r)
         if party_changed:remember_counterparty(s,data.counterparty,r.counterparty_inn)
         s.flush()
         log(s,u,'Изменена заявка','request',r.id,json.dumps({'before':before,'after':request_json(s,r),'reason':data.reason,'version':r.version},ensure_ascii=False))
@@ -706,6 +708,8 @@ def decide(id:int,data:DecisionIn,request:Request):
             from .cash_funding import fee_budget
             fee_budget(s,r,r.purpose)
             clear_approval(r);r.status='pending';snapshot_route(s,r,a.currency)
+            from .treasury_plan import keep_director
+            keep_director(s,r)
         elif data.action=='check':
             if 'request_check' not in perms:raise HTTPException(403,'Реквизиты и комплектность проверяет расчётный бухгалтер компании.')
             ensure_new_participant(s,u,r)
@@ -725,6 +729,8 @@ def decide(id:int,data:DecisionIn,request:Request):
             if not act_as(u,'finance' if stage=='finance' else 'director'):
                 raise HTTPException(403,'Сначала требуется проверка финансового директора компании.' if stage=='finance' else 'Требуется отдельное подтверждение директора компании.')
             ensure_new_participant(s,u,r)
+            from .services import converters_of
+            if u.id in converters_of(s,r):raise HTTPException(403,'Кто перевёл заявку в валюту, её не согласует: нужен другой согласующий.')
             b=(enforce_budget(s,r.category_id,r.due_date,a.currency,expense_amount(s,r),note,r.id) if expense_amount(s,r)
                else budget_state(s,r.category_id,str(r.due_date)[:7],a.currency,0,r.id))
             from .cash_funding import fee_budget
@@ -1472,3 +1478,5 @@ from .treasury import router as treasury_router
 app.include_router(treasury_router)
 from .treasury_legacy import router as treasury_legacy_router
 app.include_router(treasury_legacy_router)
+from .treasury_plan import router as treasury_plan_router
+app.include_router(treasury_plan_router)

@@ -5,7 +5,7 @@
 // (app/treasury.py, POST /api/treasury/requests/{id}/conversions).
 import {ref, computed, watch, onUnmounted} from 'vue';
 import {tx, N_} from '../i18n/index.js';
-import {ambiguousRate, conversionPreview, plainAmount, units, shown} from '../requests/treasury.js';
+import {ambiguousRate, conversionPreview, plainAmount, positive, units, shown} from '../requests/treasury.js';
 import {tashkentToday} from '../requests/cashFunding.js';
 import MoneyInput from '../MoneyInput.vue';
 
@@ -13,7 +13,8 @@ const props = defineProps({
   api: {type: Function, required: true},
   accounts: {type: Array, default: () => []},
   categories: {type: Array, default: () => []},
-  // Валютная заявка, под которую покупают валюту: {id, version, number, account, currency, amount, bought}. Валюта приходит на её счёт.
+  // Валютная заявка, под которую покупают валюту: {id, version, number, account, currency, amount, bought, plan}. Валюта приходит на её счёт.
+  // plan (2.39.0) — заявку перевели в валюту на проверке: сумы, курс и сумовой счёт подставляются в первую покупку.
   request: {type: Object, required: true},
 });
 const emit = defineEmits(['close', 'done', 'busy', 'stale']);
@@ -32,7 +33,13 @@ const feeCategories = computed(() => props.categories
 
 const form = ref({date: tashkentToday(), from_account_id: null, uzs_amount: '', rate: '', currency_amount: '',
   fee_amount: '', fee_category_id: null, reference: '', note: ''});
-watch(sources, list => { if (!form.value.from_account_id && list.length) form.value.from_account_id = list[0].id; }, {immediate: true});
+// 2.39.0: первая покупка под заявку, переведённую в валюту на проверке, — сумы, курс и счёт из проверки (сверить с банком).
+const plan = computed(() => (props.request.plan && !positive(props.request.bought) ? props.request.plan : null));
+if (plan.value) Object.assign(form.value, {uzs_amount: plan.value.uzs_amount, rate: String(plan.value.rate ?? '').replace(/\.0+$/, '')});
+watch(sources, list => {
+  if (form.value.from_account_id || !list.length) return;
+  form.value.from_account_id = list.some(a => a.id === plan.value?.from_account_id) ? plan.value.from_account_id : list[0].id;
+}, {immediate: true});
 watch(feeCategories, list => { if (!form.value.fee_category_id && list.length) form.value.fee_category_id = list[0].id; }, {immediate: true});
 
 const source = computed(() => props.accounts.find(a => a.id === form.value.from_account_id) || null);
@@ -41,7 +48,7 @@ const currency = computed(() => props.request.currency);
 // Валюта считается по курсу, пока пользователь не впишет сумму сам (банк мог зачислить чуть иначе).
 const manualCurrency = ref(false);
 const preview = computed(() => conversionPreview(form.value.uzs_amount, form.value.rate));
-watch(() => preview.value.currency, value => { if (!manualCurrency.value) form.value.currency_amount = value || ''; });
+watch(() => preview.value.currency, value => { if (!manualCurrency.value) form.value.currency_amount = value || ''; }, {immediate: true});
 function typedCurrency(value) { form.value.currency_amount = value; manualCurrency.value = String(value ?? '').trim() !== ''; }
 
 const hasFee = computed(() => (units(form.value.fee_amount) ?? 0n) > 0n);
@@ -90,6 +97,7 @@ onUnmounted(() => { alive = false; emit('busy', false); });
 <template>
   <form class="conversion-form" @submit.prevent="submit">
     <p class="sub">{{ tx('Валюта придёт на счёт заявки {number}: «{account}».', {number: request.number, account: request.account}) }}</p>
+    <p v-if="plan" class="sub">{{ tx('Сумы и курс подставлены из проверки заявки. Сверьте их с банком.') }}</p>
     <div class="form-grid">
       <label>{{ tx('Со счёта (сумы)') }}<select v-model="form.from_account_id" required :disabled="busy">
         <option v-for="a in sources" :key="a.id" :value="a.id">{{ a.name }}</option></select>
