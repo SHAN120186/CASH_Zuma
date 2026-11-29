@@ -5,11 +5,11 @@
 списание привязывают к заявке («Заявки, уже оплаченные банком» в выписке), а не оплачивают заявку заново.
 
 Похожим считается действующее списание без заявки на любом банковском счёте той же компании и валюты: та же сумма,
-ИНН получателя в строке выписки равен ИНН заявки, дата не раньше утверждения, статья «Не распределено». Если это
-другой расход, бухгалтер сначала ставит ему статью — тогда защита его больше не учитывает.
+ИНН получателя в строке выписки равен ИНН заявки, дата не раньше утверждения, статья «Не распределено» или статья
+заявки по правилу. Если это другой расход, бухгалтер сначала ставит ему другую статью — тогда защита его не учитывает.
 """
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from .bank_statement_models import BankStatementBatch, BankStatementLine
 from .db import Account, Category, Ledger
@@ -32,15 +32,26 @@ def posted_statement_debit(s, req):
                             Account.company_id == account.company_id, Account.kind == 'bank',
                             Account.currency == account.currency, Ledger.kind == 'out', Ledger.amount == req.amount,
                             Ledger.request_id.is_(None), Ledger.receipt_id.is_(None), Ledger.reversal_of.is_(None),
-                            Ledger.date >= local_date(req.approved_at), Category.activity == 'unclassified')
+                            Ledger.date >= local_date(req.approved_at),
+                            or_(Category.activity == 'unclassified', Ledger.category_id == req.category_id))
                      .order_by(Ledger.date, Ledger.id)).all()
     if not rows:
         return None
     gone = deleted_ledger_ids(s)
-    reversed_ids = set(s.scalars(select(Ledger.reversal_of).where(Ledger.reversal_of.in_([row[0].id for row in rows]))))
+    ids = [row[0].id for row in rows]
+    reversed_ids = set(s.scalars(select(Ledger.reversal_of).where(Ledger.reversal_of.in_(ids))))
+    # Статью заявки списанию поставил человек вручную («Распределено банковское списание») — это его решение,
+    # что это отдельный расход; статья из правила такого решения не означает.
+    from .db import Audit
+    allocated = set(s.scalars(select(Audit.entity_id).where(Audit.entity == 'ledger', Audit.entity_id.in_([str(i) for i in ids]),
+                                                            Audit.action == 'Распределено банковское списание')))
+    unclassified = {cid for cid in s.scalars(select(Category.id).where(Category.activity == 'unclassified'))}
     for entry, name in rows:
-        if entry.id not in gone and entry.id not in reversed_ids:
-            return entry, name
+        if entry.id in gone or entry.id in reversed_ids:
+            continue
+        if entry.category_id not in unclassified and str(entry.id) in allocated:
+            continue
+        return entry, name
     return None
 
 

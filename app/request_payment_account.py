@@ -148,8 +148,18 @@ def _same_payee(r, line):
     return not r.counterparty_inn and bool(_name(r.counterparty)) and _name(line.correspondent_name) == _name(r.counterparty)
 
 
-def request_problems(s, requests, source, target):
-    """Причины отказа по каждой заявке. Запросы — на весь набор, а не на каждую заявку."""
+def linkable_debit(r, line, entry):
+    """Учтённое выпиской списание, которое можно привязать к заявке («Заявки, уже оплаченные банком»):
+    статья «Не распределено» или статья заявки, тот же получатель, номер CF не указывает на другую заявку."""
+    numbers = {int(n) for n in REQUEST_NUMBER.findall(line.purpose or '')}
+    return (entry.category_id == r.category_id or getattr(entry, '_unclassified', False)) and (not numbers or numbers == {r.id})
+
+
+def request_problems(s, requests, source, target, hints=None):
+    """Причины отказа по каждой заявке. Запросы — на весь набор, а не на каждую заявку.
+
+    hints, если передан, получает подсказки по заявкам, которые переносятся: на новом счёте уже учтено их
+    списание — после переноса его привязывают к заявке, второй «Факт оплаты» не проводится."""
     from .treasury_models import CurrencyConversion, FxConversion, PaymentSplit, RequestFxPlan
     ids = [r.id for r in requests]
     problems = {r.id: [] for r in requests}
@@ -174,14 +184,20 @@ def request_problems(s, requests, source, target):
     # Учтённые выпиской списания нового счёта без заявки (в том числе «Не распределено»).
     deleted = deleted_ledger_ids(s)
     reversed_ids = select(Ledger.reversal_of).where(Ledger.reversal_of.is_not(None))
-    posted = [(line, entry) for line, entry in s.execute(
-        select(BankStatementLine, Ledger).join(BankStatementBatch, BankStatementBatch.id == BankStatementLine.batch_id)
-        .join(Ledger, Ledger.id == BankStatementLine.ledger_id).where(
-            BankStatementBatch.status == 'committed', BankStatementLine.account_id == target.id,
-            BankStatementLine.direction == 'out', BankStatementLine.request_id.is_(None),
-            BankStatementLine.amount.in_(amounts), Ledger.account_id == target.id, Ledger.kind == 'out',
-            Ledger.request_id.is_(None), Ledger.reversal_of.is_(None), Ledger.id.not_in(reversed_ids)))
-        if entry.id not in deleted]
+    # Учтённые выписками списания без заявки на старом и на новом счёте. На старом — заявку не переносят, а
+    # привязывают к нему; на новом — переносят и затем привязывают (без второго расхода).
+    from .db import Category
+    posted = []
+    for line, entry, activity in s.execute(
+            select(BankStatementLine, Ledger, Category.activity).join(BankStatementBatch, BankStatementBatch.id == BankStatementLine.batch_id)
+            .join(Ledger, Ledger.id == BankStatementLine.ledger_id).join(Category, Category.id == Ledger.category_id).where(
+                BankStatementBatch.status == 'committed', BankStatementLine.account_id.in_((source.id, target.id)),
+                BankStatementLine.direction == 'out', BankStatementLine.request_id.is_(None),
+                BankStatementLine.amount.in_(amounts), Ledger.account_id == BankStatementLine.account_id, Ledger.kind == 'out',
+                Ledger.request_id.is_(None), Ledger.reversal_of.is_(None), Ledger.id.not_in(reversed_ids))):
+        if entry.id not in deleted:
+            entry._unclassified = activity == 'unclassified'
+            posted.append((line, entry))
     # Строки выписок старого банка на проверке: их сопоставляют с заявкой на старом счёте.
     waiting = list(s.scalars(select(BankStatementLine).join(
         BankStatementBatch, BankStatementBatch.id == BankStatementLine.batch_id).where(
@@ -211,10 +227,15 @@ def request_problems(s, requests, source, target):
             reasons.append('Заявка связана с частичной оплатой: банк не меняется.')
         since = local_date(r.approved_at) if r.approved_at else None
         for line, entry in posted:
-            if line.amount == r.amount and (since is None or line.date >= since) and _same_payee(r, line):
-                reasons.append(f'На новом счёте уже учтено такое списание (операция #{entry.id}). '
-                               'Привяжите его к заявке, а не меняйте банк.')
+            if not (line.amount == r.amount and (since is None or line.date >= since) and _same_payee(r, line)
+                    and linkable_debit(r, line, entry)):
+                continue
+            if entry.account_id == source.id:
+                reasons.append(f'Списание по заявке уже учтено выпиской старого банка (операция #{entry.id}): привяжите '
+                               'его к заявке в этой выписке («Заявки, уже оплаченные банком»), а не меняйте банк.')
                 break
+            if hints is not None:
+                hints.setdefault(r.id, []).append(entry.id)
         for line in waiting:
             if line.amount == r.amount and _same_payee(r, line):
                 reasons.append('В выписке старого банка такое списание ждёт проверки: сопоставьте строку старого банка.')
@@ -253,7 +274,8 @@ def change_payment_account(id: int, data: PaymentAccountIn, request: Request):
         check_request_version(r, data.version)
         source = get(s, Account, r.account_id)
         target = get(s, Account, data.account_id)
-        problems = account_problems(s, source, target) or request_problems(s, [r], source, target)[r.id]
+        hints = {}
+        problems = account_problems(s, source, target) or request_problems(s, [r], source, target, hints)[r.id]
         if problems:
             raise HTTPException(409, ' '.join(problems))
         as_of = _as_of([r], target)
@@ -268,7 +290,9 @@ def change_payment_account(id: int, data: PaymentAccountIn, request: Request):
             'amount': money(r.amount), 'reason': data.reason, 'version': version, 'new_version': r.version},
             ensure_ascii=False))
         return {'request': request_view(s, user, r), 'account': _account_json(target),
-                'funds': {'before': _funds_json(before), 'after': _funds_json(after)}}
+                'funds': {'before': _funds_json(before), 'after': _funds_json(after)},
+                # Списание нового банка уже учтено выпиской: его привязывают к заявке, а не оплачивают ещё раз.
+                'link_ledger_ids': hints.get(r.id, [])}
 
 
 # ---------------------------------------------------------------- перенос всех заявок старого банка
@@ -287,7 +311,8 @@ def _review(s, user, source, target):
     rows = [r for r in s.scalars(select(PaymentRequest).where(
         PaymentRequest.account_id == source.id, PaymentRequest.status == 'approved').order_by(
             PaymentRequest.due_date, PaymentRequest.id)) if can_view_request(s, user, r)]
-    problems = request_problems(s, rows, source, target)
+    hints = {}
+    problems = request_problems(s, rows, source, target, hints)
     eligible, blocked = [], []
     for r in rows:
         item = {'id': r.id, 'number': f'CF-{r.id:05d}', 'version': r.version, 'counterparty': r.counterparty,
@@ -295,7 +320,7 @@ def _review(s, user, source, target):
         if problems[r.id]:
             blocked.append({**item, 'reasons': problems[r.id]})
         else:
-            eligible.append(item)
+            eligible.append({**item, 'link_ledger_ids': hints.get(r.id, [])})
     chosen = [r for r in rows if not problems[r.id]]
     total = sum(r.amount for r in chosen)
     as_of = _as_of(chosen, target)

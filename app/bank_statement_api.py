@@ -40,7 +40,7 @@ from .bank_statement_guard import (matching_payment_date, accounted_line_ids, se
     unreconciled_batch_ids, CREATED_BANK_STATUSES, REQUEST_PAID_BANK_STATUSES)
 from .bank_statement_interest import classify_interest, post_interest
 from .bank_statement_reprocess_payments import classify_reprocess_payments, process_reprocess_payments
-from .bank_statement_request_number import REQUEST_ID, PREDATES_APPROVAL, named_before_approval, number_matches
+from .bank_statement_request_number import REQUEST_ID, PREDATES_APPROVAL, named_before_approval, number_matches, request_numbers
 from .bank_statement_expenses import annotate_expense_rows, sanitize_request_fields
 from .bank_statement_category_rules import annotate_budget_fallbacks, load_rules
 from .bank_statement_cash_funding import (CANDIDATE as FUNDING_CANDIDATE, MATCHED as FUNDING_MATCHED,
@@ -1167,7 +1167,11 @@ def candidates(id: int, request: Request, draft: bool = False):
             raise HTTPException(403, 'Для сопоставления нужен доступ к заявкам и операциям.')
         line = _draft_payment_line(s, id, user) if draft else _review_line(s, id)
         items = []
+        numbers = request_numbers(line.purpose)
         for req in _requests(s, line.account_id).values():
+            # 2.40.0: назначение называет другую заявку — эту ему не предлагаем.
+            if numbers and numbers != {req.id}:
+                continue
             if (req.status in ('approved', 'paid') and payee_candidate(line, req, draft)
                     and req.amount == line.amount and can_view_request(s, user, req)):
                 if draft:
@@ -1250,6 +1254,9 @@ def match(id: int, data: MatchInput, request: Request, draft: bool = False):
             raise HTTPException(409, 'Заявка изменилась или её счёт, сумма либо ИНН не совпадают.')
         if draft and req.status != 'paid':
             raise HTTPException(409, 'В черновике можно связать только уже оплаченную заявку.')
+        numbers = request_numbers(line.purpose)
+        if numbers and numbers != {req.id}:
+            raise HTTPException(409, 'В назначении указан номер другой заявки.')
         prior = s.scalar(select(BankStatementLine.id).join(BankStatementBatch,
             BankStatementBatch.id == BankStatementLine.batch_id).where(or_(BankStatementBatch.status == 'committed',
             (BankStatementBatch.status == 'preview') & BankStatementLine.classification.like('paid:%')),

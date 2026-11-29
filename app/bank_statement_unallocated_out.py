@@ -87,8 +87,28 @@ def classify_unallocated_out(s, batch, lines, account, user, outgoing_category_i
     # 2.40.0: заявка могла остаться на старом банке компании, а платёж прошёл через этот счёт.
     other_bank_requests = list(s.scalars(select(PaymentRequest).join(Account, Account.id == PaymentRequest.account_id).where(
         Account.company_id == account.company_id, Account.kind == 'bank', Account.currency == account.currency,
-        PaymentRequest.account_id != account.id, PaymentRequest.status.in_(('draft', 'pending', 'approved', 'returned')),
+        PaymentRequest.account_id != account.id,
+        PaymentRequest.status.in_(('draft', 'pending', 'approved', 'returned', 'paid')),
         PaymentRequest.counterparty_inn != '')))
+    # Оплаченная на другом банке заявка не мешает, только если её оплата подтверждена строкой выписки своего банка:
+    # иначе её могли ошибочно оплатить «Фактом оплаты» не с того банка, а настоящее списание — вот эта строка.
+    paid_ids = [req.id for req in other_bank_requests if req.status == 'paid']
+    proven_paid = set(s.scalars(select(BankStatementLine.request_id).join(
+        BankStatementBatch, BankStatementBatch.id == BankStatementLine.batch_id).where(
+            BankStatementBatch.status == 'committed', BankStatementLine.request_id.in_(paid_ids),
+            BankStatementLine.status.in_(('auto_paid', 'paid_match', 'manual_paid', 'manual_match', 'historical_request_paid'))))) if paid_ids else set()
+    other_bank_requests = [req for req in other_bank_requests if req.status != 'paid' or req.id not in proven_paid]
+    from .request_payment_account import hidden_card_ids
+    hidden_banks = hidden_card_ids(s, list(s.scalars(select(Account).where(
+        Account.id.in_({req.account_id for req in other_bank_requests}))))) if other_bank_requests else set()
+
+    def other_bank_reason(req):
+        from .requests_api import can_view_request
+        readable = (getattr(user, '_sections', None) or {}).get('requests') != 'hidden' and can_view_request(s, user, req)
+        label = f'CF-{req.id:05d} ' if readable else ''
+        if req.status == 'approved' and req.account_id in hidden_banks:
+            return f'Похожая заявка {label}на старом банке: смените банк оплаты заявки или сопоставьте строку.'
+        return f'Похожая заявка {label}на другом банковском счёте той же компании: проверьте, каким банком она оплачена.'
     ledger = list(s.scalars(select(Ledger).where(or_(Ledger.account_id == account.id,
                                                      Ledger.to_account_id == account.id))))
     ledger_by_id = {entry.id: entry for entry in ledger}
@@ -154,7 +174,7 @@ def classify_unallocated_out(s, batch, lines, account, user, outgoing_category_i
         other = next((req for req in other_bank_requests if req.amount == line.amount
                       and req.counterparty_inn == line.correspondent_inn), None)
         if other is not None:
-            result['reason'] = f'Похожая заявка CF-{other.id:05d} на другом банковском счёте: смените банк оплаты заявки или сопоставьте строку.'; continue
+            result['reason'] = other_bank_reason(other); continue
         similar = [other for other in prior_rows if _key(other) == _key(line)]
         def proven_prior(other):
             entry=ledger_by_id.get(other.ledger_id)

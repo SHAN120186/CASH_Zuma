@@ -313,6 +313,23 @@ class CfNumberMatchTests(BankStatementTests):
         self.assertEqual((item['numbers'], item['number_matches'], item['number_conflict']),
                          ([f'CF-{rid + 5:05d}'], False, True))
 
+    def test_server_refuses_to_match_a_line_naming_another_request(self):
+        rid = self.approved()
+        self.move(rid, due=1)
+        self.committed_review([self.cf_row(purpose=f'Оплата CF-{rid + 5:05d}')])
+        found = self.matches(rid).json()
+        item, = found['items']
+        cl, h = self.payer
+        result = cl.post(f"/api/bank-statements/lines/{item['line_id']}/match", headers=h, json={
+            'request_id': rid, 'request_version': found['request_version'], 'payment_date': item['date'],
+            'confirm': True, 'note': 'Попытка сопоставить чужую строку'})
+        self.assertEqual(result.status_code, 409, result.text)
+        self.assertIn('номер другой заявки', result.json()['detail'])
+        self.assertEqual((self.status(rid), self.payments(rid)), ('approved', []))
+        listed = cl.get(f"/api/bank-statements/lines/{item['line_id']}/candidates", headers=h)
+        self.assertEqual(listed.status_code, 200, listed.text)
+        self.assertEqual(listed.json()['items'], [])
+
     def test_card_search_hides_foreign_account_and_linked_lines(self):
         rid = self.approved()
         self.move(rid, due=1)

@@ -380,39 +380,36 @@ class PaymentAccountTests(treasury.TreasuryTests):
         self.assertEqual((summary.entity, summary.entity_id), ('account', str(self.old)))
 
     # ---------------------------------------------------------------- 6. защита от двойного расхода
-    def test_existing_bank_debit_blocks_the_move(self):
+    def test_posted_debit_on_new_bank_moves_with_link_hint_and_old_bank_debit_blocks(self):
+        """Владелец: заявка висит на старом банке, а списание нового банка уже учтено выпиской без заявки.
+        Перенос проходит и подсказывает привязать это списание; второй «Факт оплаты» не проводится.
+        Если же списание учтено выпиской старого банка — заявку не переносят, а привязывают там."""
         self.banks()
         rid = self.approved_request('600')
         other = self.approved_request('700', counterparty='Second Supplier', inn='302222222')
+        third = self.approved_request('800', counterparty='Third Supplier', inn='303333333')
         self.hide(self.old)
         entry = self.posted_debit(self.new, 60_000)
-        refused = self.change(rid, self.new)
-        self.assertEqual(refused.status_code, 409, refused.text)
-        self.assertIn(f'операция #{entry}', refused.json()['detail'])
-        self.assertIn('Привяжите', refused.json()['detail'])
         review = self.preview().json()
-        self.assertEqual([r['id'] for r in review['eligible']], [other])
-        self.assertEqual([r['id'] for r in review['blocked']], [rid])
-        # Другой ИНН и без номера заявки — не тот платёж.
-        with unit(True) as s:
-            s.scalar(select(BankStatementLine).where(BankStatementLine.ledger_id == entry)).correspondent_inn = '309000000'
-        self.assertEqual([r['id'] for r in self.preview().json()['eligible']], [rid, other])
-        # Номер заявки в назначении платежа находит списание и без ИНН.
-        with unit(True) as s:
-            s.scalar(select(BankStatementLine).where(BankStatementLine.ledger_id == entry)).purpose = f'Оплата по заявке CF-{rid:05d}'
-        self.assertEqual([r['id'] for r in self.preview().json()['blocked']], [rid])
-        # Сторнированное списание не мешает.
-        with unit(True) as s:
-            s.add(Ledger(account_id=self.new, category_id=self.cat, kind='in', amount=60_000, date=today(),
-                         counterparty='Supplier LLC', reference='REV-synthetic', creator_id=self.admin_id(), reversal_of=entry))
-        self.assertEqual([r['id'] for r in self.preview().json()['eligible']], [rid, other])
-        # Списание старого банка на проверке: сначала сопоставить строку старого банка.
-        batch = self.statement(self.old)
-        self.line(batch, 70_000, inn='302222222')
+        self.assertEqual([r['id'] for r in review['eligible']], [rid, other, third])
+        self.assertEqual({r['id']: r['link_ledger_ids'] for r in review['eligible']}, {rid: [entry], other: [], third: []})
+        moved = self.change(rid, self.new)
+        self.assertEqual(moved.status_code, 200, moved.text)
+        self.assertEqual(moved.json()['link_ledger_ids'], [entry])
+        paid = self.ledger('600', kind='out', reference='PP-SECOND', account_id=self.new, category_id=self.cat, request_id=rid)
+        self.assertEqual(paid.status_code, 409, paid.text)
+        self.assertIn('уже учтено выпиской', paid.json()['detail'])
+        # Списание старого банка уже учтено выпиской: перенос запрещён, привязывают в выписке старого банка.
+        self.posted_debit(self.old, 70_000, inn='302222222')
         refused = self.change(other, self.new)
         self.assertEqual(refused.status_code, 409, refused.text)
+        self.assertIn('уже учтено выпиской старого банка', refused.json()['detail'])
+        # Списание старого банка на проверке: сначала сопоставить строку старого банка.
+        batch = self.statement(self.old)
+        self.line(batch, 80_000, inn='303333333')
+        refused = self.change(third, self.new)
+        self.assertEqual(refused.status_code, 409, refused.text)
         self.assertIn('сопоставьте строку старого банка', refused.json()['detail'])
-        self.assertEqual(self.change(rid, self.new).status_code, 200)
 
     # ---------------------------------------------------------------- 7. заявка финансового директора
     def test_finance_author_route_stays_complete(self):

@@ -98,6 +98,42 @@ class RequestLinkTests(AutoBankIntegrationTests):
             s.add(category); s.flush()
             return category.id
 
+    def test_owner_case_old_bank_request_is_moved_then_linked_without_second_expense(self):
+        """2.40.0, случай владельца: списание нового банка учтено выпиской «Не распределено» ещё до переноса,
+        заявка висит на старом (скрытом) банке. Перенос подсказывает привязку, привязка закрывает заявку,
+        второй «Факт оплаты» не проводится, операций в учёте столько же."""
+        batch = self.posted(); line_id, ledger_id = self.line(batch)
+        with unit() as s:
+            main = s.get(Account, self.acc)
+            opening = str(main.opening_date)
+        old = self.post('/api/accounts', {'name': 'Старый банк UZS', 'kind': 'bank', 'currency': 'UZS', 'opening': '1000000.00',
+                                          'opening_date': opening})
+        self.assertEqual(old.status_code, 200, old.text)
+        old = old.json()['id']
+        rid = self.approved_request(account=old)
+        self.assertEqual(self.links(batch)['ready_count'], 0, 'the request is on another bank')
+        manual = self.post('/api/ledger', {'account_id': old, 'category_id': self.cat, 'amount': '75', 'kind': 'out', 'date': self.date,
+                                           'reference': 'PP-OLD', 'note': 'Оплата заявки', 'request_id': rid}, *self.accountant)
+        self.assertEqual(manual.status_code, 409, manual.text)
+        self.assertIn('уже учтено выпиской', manual.json()['detail'])
+        hidden = self.post(f'/api/accounts/{old}/card-visibility', {'hidden': True})
+        self.assertEqual(hidden.status_code, 200, hidden.text)
+        before = self.ledger_snapshot()
+        with unit() as s:
+            version = s.get(PaymentRequest, rid).version
+        moved = self.accountant[0].post(f'/api/requests/{rid}/payment-account', headers=self.accountant[1],
+                                        json={'version': version, 'account_id': self.acc, 'reason': 'Оплата прошла через действующий банк'})
+        self.assertEqual(moved.status_code, 200, moved.text)
+        self.assertEqual(moved.json()['link_ledger_ids'], [ledger_id])
+        preview = self.links(batch)
+        self.assertEqual(preview['ready_count'], 1, preview)
+        result = self.link(batch, preview)
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(self.ledger_snapshot(), before)
+        with unit() as s:
+            s.info['company_id'] = self.company
+            self.assertEqual((s.get(PaymentRequest, rid).status, s.get(Ledger, ledger_id).request_id), ('paid', rid))
+
     def test_link_closes_request_with_the_existing_bank_debit(self):
         batch = self.posted(); line_id, ledger_id = self.line(batch)
         rid = self.approved_request()

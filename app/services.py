@@ -791,6 +791,11 @@ def post_ledger(s,u,data,*,bank_statement_fact=False,bank_statement_import=False
         # Право и разделение обязанностей проверяются до любых сведений о заявке.
         req=get(s,PaymentRequest,data.request_id)
         check_payer(s,u,req)
+        if manual_payment:
+            # 2.40.0: списание по этой заявке уже учтено выпиской — его привязывают, а не платят второй раз.
+            # Проверка идёт после прав плательщика: посторонний не узнаёт о журнале банка.
+            from .payment_guards import refuse_posted_statement_debit
+            refuse_posted_statement_debit(s,req)
         # Manual payment is independent of statement review; approval, actual
         # funds and duplicate-payment checks below remain authoritative.
     if data.date>today():raise HTTPException(422,'Будущий платёж — это заявка или ожидаемое поступление, а не факт.')

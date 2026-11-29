@@ -1,5 +1,6 @@
 // 2.40.0: «Сменить банк оплаты» — карточка заявки, перенос заявок старого банка и ответы сервера.
 export default {
+  'Списание уже учтено выпиской нового банка (операция № {ids}): после переноса привяжите его к заявке в «Операции» → выписка → «Заявки, уже оплаченные банком».': 'Yechim yangi bank koʻchirmasida allaqachon hisobga olingan (operatsiya № {ids}): oʻtkazgandan keyin uni arizaga «Operatsiyalar» → koʻchirma → «Bank allaqachon toʻlagan arizalar» boʻlimida bogʻlang.',
   'Сменить банк оплаты': 'To‘lov bankini almashtirish',
   'Сменить банк': 'Bankni almashtirish',
   'Сменён банк оплаты': 'To‘lov banki almashtirildi',

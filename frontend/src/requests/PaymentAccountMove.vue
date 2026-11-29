@@ -92,7 +92,7 @@ onUnmounted(() => { alive = false; });
         <div v-if="review.eligible.length" class="table-card rsp-wrap"><table class="rsp"><caption>{{ tx('Перейдут на новый банк: {count}', {count: review.eligible.length}) }}</caption>
           <thead><tr><th>{{ tx('Заявка') }}</th><th>{{ tx('Получатель') }}</th><th class="num">{{ tx('Сумма') }}</th><th>{{ tx('Оплатить до') }}</th></tr></thead>
           <tbody><tr v-for="r in review.eligible" :key="r.id"><td :data-l="tx('Заявка')">{{ r.number }}</td>
-            <td :data-l="tx('Получатель')">{{ r.counterparty }}<small v-if="r.counterparty_inn">{{ tx('ИНН {inn}', {inn: r.counterparty_inn}) }}</small></td>
+            <td :data-l="tx('Получатель')">{{ r.counterparty }}<small v-if="r.counterparty_inn">{{ tx('ИНН {inn}', {inn: r.counterparty_inn}) }}</small><small v-if="r.link_ledger_ids?.length" class="link-hint">{{ tx('Списание уже учтено выпиской нового банка (операция № {ids}): после переноса привяжите его к заявке в «Операции» → выписка → «Заявки, уже оплаченные банком».', {ids: r.link_ledger_ids.join(', ')}) }}</small></td>
             <td class="num" :data-l="tx('Сумма')"><b>{{ money(r.amount) }}</b> {{ review.currency }}</td><td :data-l="tx('Оплатить до')">{{ r.date }}</td></tr></tbody></table></div>
         <div v-if="review.blocked.length" class="table-card rsp-wrap"><table class="rsp"><caption>{{ tx('Останутся на старом банке: {count}', {count: review.blocked.length}) }}</caption>
           <thead><tr><th>{{ tx('Заявка') }}</th><th class="num">{{ tx('Сумма') }}</th><th>{{ tx('Почему') }}</th></tr></thead>

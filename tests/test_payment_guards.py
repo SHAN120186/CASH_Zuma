@@ -42,8 +42,15 @@ class PaymentGuardTests(UnallocatedOutTests):
             decision = classify_unallocated_out(s, batch, lines, account, user, cat.id)[line.id]
             self.assertEqual(decision['status'], 'review')
             self.assertIn(f'CF-{req.id:05d} на другом банковском счёте', decision['reason'])
-            # Оплаченная, другой ИНН или другая валюта — не мешают.
-            for change in ({'status': 'paid'}, {'counterparty_inn': '300000099'}):
+            # Оплаченная без подтверждения выпиской своего банка — по-прежнему держит строку на проверке.
+            req.status = 'paid'
+            s.flush()
+            decision = classify_unallocated_out(s, batch, lines, account, user, cat.id)[line.id]
+            self.assertEqual(decision['status'], 'review')
+            self.assertIn('проверьте, каким банком она оплачена', decision['reason'])
+            req.status = 'approved'
+            # Другой ИНН или другая валюта — не мешают.
+            for change in ({'counterparty_inn': '300000099'},):
                 for key, value in change.items():
                     setattr(req, key, value)
                 s.flush()

@@ -117,7 +117,9 @@ async function treasuryChanged() {
 // 2.40.0: банк оплаты сменён — карточка остаётся открытой с новым счётом и предупреждением о деньгах.
 async function bankChanged(result) {
   changingBank.value = false; error.value = '';
+  const linkIds = result?.link_ledger_ids || [];
   notice.value = [tx('Банк оплаты изменён: «{account}».', {account: result?.account?.name || ''}),
+    linkIds.length ? tx('Списание уже учтено выпиской нового банка (операция № {ids}): после переноса привяжите его к заявке в «Операции» → выписка → «Заявки, уже оплаченные банком».', {ids: linkIds.join(', ')}) : '',
     fundsWarning(result?.funds, r.value?.currency, props.money)].filter(Boolean).join(' ');
   await load(true);
   emit('changed');
