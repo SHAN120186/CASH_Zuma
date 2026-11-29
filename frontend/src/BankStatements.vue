@@ -19,6 +19,7 @@ import CashFundingBankCaption from './CashFundingBankCaption.vue';
 const props = defineProps({
   api: {type: Function, required: true},
   companyId: {type: Number, required: true},
+  activeCurrency: {type: String, default: ''},
   accounts: {type: Array, default: () => []},
   categories: {type: Array, default: () => []},
   canImport: {type: Boolean, default: false},
@@ -51,7 +52,7 @@ watch(() => [preview.value, preview.value?.preview_token], () => {
   emit('draft-change', draft ? {id:draft.id, account:draft.account, companyId:props.companyId, token:draft.preview_token} : null);
 }, {flush:'sync'});
 const bankAccounts = computed(() => props.accounts.filter(a => a.kind === 'bank' && !a.archived));
-const uploadAccounts = computed(() => bankAccounts.value.filter(a => !a.hidden_from_list));
+const uploadAccounts = computed(() => bankAccounts.value.filter(a => !a.hidden_from_list && (!props.activeCurrency || a.currency === props.activeCurrency)));
 const unreconciledAccounts = computed(() => bankAccounts.value.filter(a => Number(a.unreconciled_statements || 0) > 0));
 const account = computed(() => bankAccounts.value.find(a => String(a.id) === String(accountId.value)));
 const validSelection = computed(() => !!account.value && !!currency.value && account.value.currency === currency.value);
@@ -600,10 +601,13 @@ async function refreshUncertain() {
   await resumeSaved({id: preview.value.id, status: 'preview', account: preview.value.account});
 }
 
-function upload(event) {
+async function upload(event) {
   const file = event.target.files?.[0];
   event.target.value = '';
-  if (file) return prepareUpload(file, uploadAccounts.value.length === 1 ? String(uploadAccounts.value[0].id) : '');
+  if (!file) return;
+  const selectedId = uploadAccounts.value.length === 1 ? String(uploadAccounts.value[0].id) : '';
+  if (selectedId) { accountId.value = selectedId; await nextTick(); }
+  return prepareUpload(file, selectedId);
 }
 
 async function selectUploadAccount(event) {
