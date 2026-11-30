@@ -1,7 +1,8 @@
 {
-  "version": "2.41.3",
+  "version": "2.41.4",
   "date": "2026-11-30",
   "changes": [
+    "Ускорены проверки остатка при проведении операций и выписок: остаток счёта и проверка «нет отрицательного дня» считаются базой только по этому счёту, а не перечитывают все операции компании. Правила и суммы не меняются. Большая выписка и «Перенести операции на другой банк» с проведением строк выписки проверяются за секунды, а не за минуты.",
     "Выписка не проводит второй раз то, что уже внесено вручную на другом банке компании: строка с той же суммой (и тем же ИНН), что и ручная оплата, поступление или перевод на другой банковской карточке в пределах 10 дней, остаётся на проверке. Если это действительно другой платёж, бухгалтер отмечает строку как проверенную с пояснением.",
     "«Перенести операции на другой банк» может сразу: связать перенесённые ручные операции со строками выписки нового банка (дата операции становится датой банка, новых операций нет; спорные — списком), привести начальный остаток нового банка к выписке и провести строки этой выписки, которые раньше не проводились из-за расхождения остатка, а также удалить черновики-копии выписки на старом банке. Всё видно в проверке перед переносом.",
     "«Перенести операции на другой банк»: новый режим «Не переносить остаток старого банка» — операции переходят на новый банк, а остаток старого банка на дату переноса остаётся на нём (например, если по выписке нового банка на эту дату остаток другой). Сверка с банком обязательна, как и раньше; повторный перенос возможен только в том же режиме.",
@@ -203,6 +204,7 @@
     "Длинные названия файлов и кнопки выбора шаблона переносятся на узком экране. В ТЭО дата архива отдельно обозначена и не подменяет начало финансового прогноза."
   ],
   "changes_uz": [
+    "Operatsiya va koʻchirmalarni oʻtkazishda qoldiq tekshiruvlari tezlashtirildi: hisob qoldigʻi va «manfiy kun yoʻq» tekshiruvi kompaniyaning barcha operatsiyalarini qayta oʻqimasdan, faqat shu hisob boʻyicha baza tomonidan hisoblanadi. Qoidalar va summalar oʻzgarmaydi. Katta koʻchirma va koʻchirma qatorlarini oʻtkazadigan «Operatsiyalarni boshqa bankka oʻtkazish» daqiqalar emas, soniyalarda tekshiriladi.",
     "Koʻchirma kompaniyaning boshqa bankida qoʻlda kiritilganini ikkinchi marta oʻtkazmaydi: boshqa bank kartochkasidagi qoʻlda toʻlov, tushum yoki oʻtkazma bilan 10 kun ichida bir xil summa (va bir xil STIR) boʻlgan qator tekshiruvda qoladi. Agar bu haqiqatan boshqa toʻlov boʻlsa, buxgalter qatorni izoh bilan tekshirilgan deb belgilaydi.",
     "«Operatsiyalarni boshqa bankka oʻtkazish» endi bir vaqtda: oʻtkazilgan qoʻlda kiritilgan operatsiyalarni yangi bank koʻchirmasi qatorlari bilan bogʻlaydi (operatsiya sanasi bank sanasiga aylanadi, yangi operatsiya yoʻq; bahsli holatlar — roʻyxatda), yangi bankning boshlangʻich qoldigʻini koʻchirmaga moslaydi va qoldiq farqi tufayli oʻtkazilmagan qatorlarni oʻtkazadi, eski bankdagi koʻchirma nusxalari qoralamalarini oʻchiradi. Hammasi oʻtkazishdan oldingi tekshiruvda koʻrinadi.",
     "«Operatsiyalarni boshqa bankka oʻtkazish»: yangi rejim «Eski bank qoldigʻini oʻtkazmaslik» — operatsiyalar yangi bankka oʻtadi, eski bankning oʻtkazish sanasidagi qoldigʻi esa unda qoladi (masalan, yangi bank koʻchirmasi boʻyicha shu sanadagi qoldiq boshqacha boʻlsa). Bank bilan solishtirish avvalgidek majburiy; qayta oʻtkazish faqat shu rejimda mumkin.",
