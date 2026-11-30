@@ -37,6 +37,9 @@ export default {
   'Полученных поступлений: {count}': 'Olingan tushumlar: {count}',
   'Получений наличных: {fundings}, конвертаций: {conversions}': 'Naqd pul olishlar: {fundings}, konvertatsiyalar: {conversions}',
   'Новых расходов: {count}': 'Yangi xarajatlar: {count}',
+  // 2.41.1: переносимые списания «Не распределено» закрываются заявками после переноса.
+  'После переноса откройте «Закрыть оплаченные по выпискам»: списаний «Не распределено» среди переносимых — {count}.':
+    'O‘tkazgandan keyin «Ko‘chirmalar bo‘yicha to‘langanlarni yopish»ni oching: o‘tkaziladiganlar orasida «Taqsimlanmagan» yechib olishlar — {count}.',
   '{number}: списание уже учтено выпиской (операция № {ids}) — после переноса закройте заявку по выписке.':
     '{number}: yechib olish ko‘chirmada allaqachon hisobga olingan (operatsiya № {ids}) — o‘tkazgandan keyin arizani ko‘chirma bo‘yicha yoping.',
   'Остаются на месте (взаимно погашены): {count}': 'Joyida qoladi (o‘zaro yopilgan): {count}',
