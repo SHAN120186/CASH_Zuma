@@ -11,6 +11,7 @@ from decimal import Decimal
 from hashlib import sha256
 import hmac
 import json
+import re
 from types import SimpleNamespace
 from urllib.parse import unquote
 
@@ -48,6 +49,8 @@ from .bank_statement_cash_funding import (CANDIDATE as FUNDING_CANDIDATE, MATCHE
 
 router = APIRouter()
 DRAFT_REFRESH_ACTION = 'Обновлён предпросмотр банковской выписки'
+# 2.41.3: the request number a live reason of the other-card guard names only to an employee who sees the request.
+REQUEST_LABEL = re.compile(r' по заявке CF-\d+')
 NEW_POSTING_STATUSES = {'auto_pay_candidate', 'income_candidate', 'fee_candidate', 'interest_candidate', 'outgoing_candidate'}
 LINK_POSTING_STATUSES = {'income_matched_candidate', 'fee_existing', 'interest_existing', 'other_matched_candidate', FUNDING_CANDIDATE}
 FINAL_POSTING_STATUSES = {'paid_match', 'auto_paid', 'manual_paid', 'manual_match', 'income_matched',
@@ -351,6 +354,18 @@ def _classify(s, lines, account, previous, user):
         if len(matching) == 1:
             line.status = 'paid_match'; line.reason = ''; line.request_id = direct.id; line.ledger_id = matching[0].id; continue
         line.status = 'review'; line.reason = 'Не найдена однозначная ранее проведённая оплата.'
+    # 2.41.3: a debit already recorded by hand on another bank card of the company is not paid a second time.
+    # The pairing with manual rows is one to one among all open debits; the stored reason names no request.
+    paying = [line for line in lines if line.status == 'auto_pay_candidate']
+    if paying:
+        from .bank_statement_other_card import manual_elsewhere
+        batch = s.get(BankStatementBatch, paying[0].batch_id)
+        debits = [line for line in lines if line.direction == 'out' and line.ledger_id is None
+                  and line.status in ('review', 'reviewed', 'auto_pay_candidate')]
+        found = manual_elsewhere(s, account, debits, user, owner_inn=batch.owner_inn if batch else '')
+        for line in paying:
+            if line.id in found:
+                line.status = 'review'; line.reason = found[line.id]['stored'][:160]; line.request_id = line.ledger_id = None
     # A request and a ledger entry may each be linked to only one bank line.
     request_counts = Counter(line.request_id for line in lines if line.request_id is not None)
     ledger_counts = Counter(line.ledger_id for line in lines if line.ledger_id is not None)
@@ -459,6 +474,26 @@ def _posting_summary(s, batch, lines, account, rows, *, posted_ids=(), scope='pr
             'blocking_reason': '' if closing_matches else 'Движения сайта не согласуются с учтённой частью банковской выписки.'}
 
 
+def _hold_manual_elsewhere(s, batch, lines, account, user, rows):
+    """2.41.3: a new posting (payment, income, fee, interest, unallocated debit) of a line that repeats an operation
+    recorded by hand on another bank card of the company stays on review. Links to this card's rows are unchanged."""
+    posting = {row['id'] for row in rows if row['status'] in NEW_POSTING_STATUSES}
+    if not posting:
+        return
+    from .bank_statement_other_card import manual_elsewhere
+    by_id = {line.id: line for line in lines}
+    # The pairing with manual rows is one to one among every open line, the ones already on review included.
+    candidates = [by_id[row['id']] for row in rows if row['id'] in posting or (
+        row['status'] in ('review', 'reviewed') and row.get('ledger_id') is None and by_id[row['id']].ledger_id is None)]
+    found = manual_elsewhere(s, account, candidates, user, owner_inn=batch.owner_inn)
+    for row in rows:
+        if row['id'] in found and row['id'] in posting:
+            plain = _line_data(by_id[row['id']])
+            row.clear()
+            row.update(plain, status='review', reason=found[plain['id']]['reason'], other_card=True,
+                       other_card_reason=found[plain['id']]['stored'], request_id=None, ledger_id=None)
+
+
 def _evaluated(s, batch, lines, account, user, fee_category_id, *, reprocess=False):
     """Read-only view; never add a category or financial operation in preview."""
     _fee_category(s, fee_category_id)
@@ -500,7 +535,8 @@ def _evaluated(s, batch, lines, account, user, fee_category_id, *, reprocess=Fal
             row.update({key: value for key, value in decision.items()
                         if key in ('status', 'reason', 'category_id', 'category_source', 'category_name', 'category_code', 'receipt_id', 'ledger_id', 'attach_receipt',
                                    'request_id', 'request_version', 'category_rule_ids', 'category_rule_status',
-                                   'category_rule_revision', 'category_rule_budget_policy', 'category_rule_budget_over', 'intended_category_id', 'cash_funding')})
+                                   'category_rule_revision', 'category_rule_budget_policy', 'category_rule_budget_over', 'intended_category_id', 'cash_funding',
+                                   'other_card', 'other_card_reason')})
         if not reprocess and row['status'] == 'review' and line.reason == PREDATES_APPROVAL:
             # Just classified: the request number explains this debit best.
             row['reason'] = PREDATES_APPROVAL
@@ -533,6 +569,7 @@ def _evaluated(s, batch, lines, account, user, fee_category_id, *, reprocess=Fal
                 row.update(category_id=entry.category_id, category_name=rules['categories'][entry.category_id][0].name,
                     category_source='existing')
     annotate_budget_fallbacks(s, rows, {key: entry for key, entry in active_entries.items() if key not in deleted_ids})
+    _hold_manual_elsewhere(s, batch, lines, account, user, rows)
     summary = _posting_summary(s, batch, lines, account, rows)
     full = bool(opening_ok and batch.source_ready and summary['closing_matches'] and summary['pending']['count'] == 0)
     annotate_expense_rows(s, batch, lines, rows, user)
@@ -644,6 +681,12 @@ def _apply_reconciled(s, batch, lines, account, user, fee_category_id, evaluated
     approved = {row['id']: row for row in evaluated['rows']}
     selected = {row['id'] for row in evaluated['rows'] if row.get('posting_state') in ('ready', 'linked')
                 and row['status'] in NEW_POSTING_STATUSES | LINK_POSTING_STATUSES}
+    for line in lines:
+        # 2.41.3: the line repeats an operation recorded by hand on another bank card: keep the reason naming the card
+        # (stored without the request number, which only a viewer who sees the request is shown).
+        if approved[line.id].get('other_card') and line.status == 'review' and line.ledger_id is None:
+            line.reason = (approved[line.id].get('other_card_reason')
+                           or REQUEST_LABEL.sub('', approved[line.id]['reason']))[:160]
     if not evaluated['posting_summary']['partial_allowed']:
         for line in lines:
             if approved[line.id]['status'] in NEW_POSTING_STATUSES | LINK_POSTING_STATUSES:

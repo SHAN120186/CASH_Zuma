@@ -42,6 +42,13 @@ export const TEMPLATES = {
   statement_ambiguous: N_('Выписки нового банка показывают разные остатки на {date}: {values}.'),
   bank_check: N_('Остаток по учёту нового банка на конец {date} с учётом непроведённых строк выписок — {expected} {currency}, а по банку — {bank} {currency}. Разница {difference} {currency}.'),
   statement_check: N_('Остаток по выписке нового банка на конец {date} — {statement} {currency}, а введено {bank} {currency}.'),
+  // 2.41.3: начальный остаток нового банка по выписке и связь перенесённых операций со строками выписок.
+  opening_no_statement: N_('Начальный остаток «{account}» не к чему привести: на новом банке нет подтверждённой выписки, начинающейся {cutoff} или позже.'),
+  opening_rows: N_('Начальный остаток «{account}» не меняется: на новом банке есть операции до {cutoff}: {count}.'),
+  opening_statements: N_('Начальный остаток «{account}» не меняется: на новом банке есть подтверждённые выписки до {cutoff}: {count}, они перестали бы сходиться с учётом.'),
+  opening_late: N_('Начальный остаток «{account}» не меняется: учёт нового банка начат {opening}, позже даты переноса {cutoff}.'),
+  opening_ambiguous: N_('Выписки нового банка за {date} начинаются с разных остатков: начальный остаток «{account}» не к чему привести.'),
+  link_month: N_('Операция № {id} от {date} повторяет строку {line} выписки № {batch} от {bank_date}, но дата банка в другом месяце: дату операции нужно исправить отдельно (администратор), затем проверьте перенос заново.'),
 };
 
 const RULES = {
@@ -55,11 +62,29 @@ const RULES = {
 const DOCUMENTS = [N_('Получение наличных'), N_('Конвертация'), N_('Прежняя конвертация'), N_('Документ операции')];
 
 // 2.41.2: keep_balance — не переносить остаток старого банка (по выписке нового банка остаток на дату переноса другой).
+// 2.41.3: link — связать с выпиской нового банка (null — ещё не выбрано: отметка по умолчанию приходит с проверкой),
+// align — привести начальный остаток нового банка к выписке, drop — удалить черновики-копии выписки на старом банке.
 export function moveBody(form) {
   return {from_account_id: form.from_account_id, to_account_id: form.to_account_id, cutoff: form.cutoff,
     check_date: form.check_date, bank_balance: ungroupAmount(form.bank_balance),
-    accept_old_statement_breaks: form.accept === true, keep_balance: form.keep === true};
+    accept_old_statement_breaks: form.accept === true, keep_balance: form.keep === true,
+    link_statement: form.link === true, align_target_opening: form.align === true, delete_source_drafts: form.drop === true};
 }
+
+// Отметки 2.41.3 показываются только тогда, когда проверка нашла, к чему их применить (или когда отметка уже стоит).
+export function moveOptions(options, form = {}) {
+  const link = options?.link_statement || {}, align = options?.align_target_opening || {}, drop = options?.delete_source_drafts || {};
+  return {link: link.available === true || form.link === true, linkDefault: link.default === true,
+    align: align.available === true || form.align === true, drop: drop.available === true || form.drop === true};
+}
+
+const BASIS = {cf_number: N_('по номеру CF'), document: N_('по номеру документа'), date: N_('по сумме и дате')};
+const UNLINKED = {ambiguous: N_('нужно сопоставить вручную'), no_line: N_('нет строки в выписке'),
+  month: N_('дата банка в другом месяце'), request: N_('заявка не оплачена или уже связана с выпиской')};
+const KINDS = {in: N_('Поступление'), out: N_('Списание'), transfer: N_('Перевод')};
+export function linkBasis(value, translate) {return BASIS[value] ? translate(BASIS[value]) : '';}
+export function unlinkedReason(value, translate) {return UNLINKED[value] ? translate(UNLINKED[value]) : '';}
+export function linkKind(value, translate) {return KINDS[value] ? translate(KINDS[value]) : '';}
 
 // 2.41.1: суммы в параметрах сервера приходят как «1149090.00»; в карточке они показываются так же, как остальные
 // суммы карточки (группы разрядов, минус «−», UZS без тийинов). Тексты сервера не меняются.

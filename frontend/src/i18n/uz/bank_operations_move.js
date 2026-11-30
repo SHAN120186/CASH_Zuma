@@ -176,6 +176,73 @@ export default {
   'Остаток по выписке нового банка на конец {date} — {statement} {currency}, а введено {bank} {currency}.':
     'Yangi bank ko‘chirmasi bo‘yicha {date} kun oxiridagi qoldiq — {statement} {currency}, kiritilgani esa {bank} {currency}.',
 
+  // 2.41.3: связь с выпиской нового банка, начальный остаток нового банка и черновики-копии на старом банке.
+  // Проверка 2.41.3: подзаголовок по отметкам, новые операции приведения остатка, освобождённые строки.
+  'Операции, выписки и документы старого банка с выбранной даты перейдут на новый банк.':
+    'Eski bankning tanlangan sanadan boshlab operatsiyalari, ko‘chirmalari va hujjatlari yangi bankka o‘tadi.',
+  'Остаток старого банка остаётся на нём.': 'Eski bank qoldig‘i o‘zida qoladi.',
+  'Остаток старого банка на конец предыдущего дня перейдёт одной внутренней операцией.':
+    'Eski bankning oldingi kun oxiridagi qoldig‘i bitta ichki operatsiya bilan o‘tadi.',
+  'Начальный остаток нового банка станет равным остатку его выписки на дату переноса.':
+    'Yangi bankning boshlang‘ich qoldig‘i o‘tkazish sanasidagi ko‘chirma qoldig‘iga teng bo‘ladi.',
+  'Начальные остатки счетов не меняются.': 'Hisoblarning boshlang‘ich qoldiqlari o‘zgarmaydi.',
+  'Отметка изменена: проверьте перенос заново.': 'Belgi o‘zgartirildi: o‘tkazishni qaytadan tekshiring.',
+  'Проведено строк выписки нового банка: поступлений {incomes}, списаний {expenses}.':
+    'Yangi bank ko‘chirmasining satrlari o‘tkazildi: tushumlar {incomes}, yechib olishlar {expenses}.',
+  'Новых поступлений: {count}': 'Yangi tushumlar: {count}',
+  'Новые операции по выписке нового банка': 'Yangi bank ko‘chirmasi bo‘yicha yangi operatsiyalar',
+  'Загрузка не провела эти строки из-за другого начального остатка; после его приведения перенос проведёт их по правилам загрузки. Это новые операции учёта.':
+    'Yuklash bu satrlarni boshqa boshlang‘ich qoldiq sababli o‘tkazmagan; qoldiq moslashtirilgach, o‘tkazish ularni yuklash qoidalari bo‘yicha o‘tkazadi. Bular hisobning yangi operatsiyalari.',
+  'поступлений {incomes} на {credit}; расходов {expenses}, комиссий {fees}, процентов {interest} на {debit}':
+    'tushumlar {incomes}, jami {credit}; xarajatlar {expenses}, komissiyalar {fees}, foizlar {interest}, jami {debit}',
+  'связано с операциями: {count}': 'operatsiyalar bilan bog‘landi: {count}',
+  'Строки, которые больше не повторяют ручные операции (их операции связаны с другими строками): {count}. Их проведёт «Повторная проверка выписки».':
+    'Endi qo‘lda kiritilgan operatsiyalarni takrorlamaydigan satrlar (ularning operatsiyalari boshqa satrlar bilan bog‘langan): {count}. Ularni ko‘chirmani qayta tekshirish o‘tkazadi.',
+  'второй счёт перевода': 'o‘tkazmaning ikkinchi hisobi',
+  'Ручная операция, которую повторяла строка, связана при переносе с другой строкой выписки: проведите строку повторной проверкой выписки.':
+    'Satr takrorlagan qo‘lda kiritilgan operatsiya o‘tkazishda ko‘chirmaning boshqa satri bilan bog‘landi: satrni ko‘chirmani qayta tekshirish orqali o‘tkazing.',
+  'Связать с выпиской нового банка': 'Yangi bank ko‘chirmasi bilan bog‘lash',
+  'Привести начальный остаток «{new}» к выписке: {old} → {new_value}':
+    '«{new}» boshlang‘ich qoldig‘ini ko‘chirmaga moslash: {old} → {new_value}',
+  'Удалить черновики-копии выписки на старом банке: {count}': 'Eski bankdagi ko‘chirma nusxa-qoralamalarini o‘chirish: {count}',
+  'Связь с выпиской нового банка': 'Yangi bank ko‘chirmasi bilan bog‘lanish',
+  'Связано со строками выписки: {count}, даты исправлены: {dates}.':
+    'Ko‘chirma satrlari bilan bog‘landi: {count}, sanalar tuzatildi: {dates}.',
+  'Снятий наличных: {count}.': 'Naqd pul olishlar: {count}.',
+  'Связи: {count}': 'Bog‘lanishlar: {count}',
+  '{old} → {new}': '{old} → {new}',
+  'строка {line} выписки № {batch}': '№ {batch} ko‘chirmaning {line}-satri',
+  'Строка {line} выписки № {batch}': '№ {batch} ko‘chirmaning {line}-satri',
+  'Не связаны перенесённые операции: {count}': 'O‘tkazilgan operatsiyalar bog‘lanmadi: {count}',
+  'Строки выписки нового банка, которые нужно сопоставить вручную: {count}':
+    'Yangi bank ko‘chirmasining qo‘lda solishtirish kerak bo‘lgan satrlari: {count}',
+  'Начальный остаток нового банка': 'Yangi bankning boshlang‘ich qoldig‘i',
+  'Начальный остаток «{account}»: {before} → {after}.': '«{account}» boshlang‘ich qoldig‘i: {before} → {after}.',
+  'По выписке № {id}: остаток банка на начало {date} — {amount}.':
+    '№ {id} ko‘chirma bo‘yicha: {date} boshidagi bank qoldig‘i — {amount}.',
+  'Удаляются черновики-копии выписки на старом банке: {count}': 'Eski bankdagi ko‘chirma nusxa-qoralamalari o‘chiriladi: {count}',
+  'Черновик № {id} за {from} — {to}, строк: {lines}': '{from} — {to} davridagi № {id} qoralama, satrlar: {lines}',
+  'Удалено черновиков-копий: {count}.': 'Nusxa-qoralamalar o‘chirildi: {count}.',
+  'по номеру CF': 'CF raqami bo‘yicha',
+  'по номеру документа': 'hujjat raqami bo‘yicha',
+  'по сумме и дате': 'summa va sana bo‘yicha',
+  'нужно сопоставить вручную': 'qo‘lda solishtirish kerak',
+  'нет строки в выписке': 'ko‘chirmada satr yo‘q',
+  'дата банка в другом месяце': 'bank sanasi boshqa oyda',
+  'заявка не оплачена или уже связана с выпиской': 'ariza to‘lanmagan yoki ko‘chirma bilan allaqachon bog‘langan',
+  'Начальный остаток «{account}» не к чему привести: на новом банке нет подтверждённой выписки, начинающейся {cutoff} или позже.':
+    '«{account}» boshlang‘ich qoldig‘ini moslashtiradigan narsa yo‘q: yangi bankda {cutoff} yoki undan keyin boshlanadigan tasdiqlangan ko‘chirma yo‘q.',
+  'Начальный остаток «{account}» не меняется: на новом банке есть операции до {cutoff}: {count}.':
+    '«{account}» boshlang‘ich qoldig‘i o‘zgarmaydi: yangi bankda {cutoff} gacha operatsiyalar bor: {count}.',
+  'Начальный остаток «{account}» не меняется: на новом банке есть подтверждённые выписки до {cutoff}: {count}, они перестали бы сходиться с учётом.':
+    '«{account}» boshlang‘ich qoldig‘i o‘zgarmaydi: yangi bankda {cutoff} gacha tasdiqlangan ko‘chirmalar bor: {count}, ular hisob bilan mos kelmay qolardi.',
+  'Начальный остаток «{account}» не меняется: учёт нового банка начат {opening}, позже даты переноса {cutoff}.':
+    '«{account}» boshlang‘ich qoldig‘i o‘zgarmaydi: yangi bank hisobi {opening} dan, {cutoff} o‘tkazish sanasidan keyin boshlangan.',
+  'Выписки нового банка за {date} начинаются с разных остатков: начальный остаток «{account}» не к чему привести.':
+    'Yangi bankning {date} sanadagi ko‘chirmalari turli qoldiqlardan boshlanadi: «{account}» boshlang‘ich qoldig‘ini moslashtiradigan narsa yo‘q.',
+  'Операция № {id} от {date} повторяет строку {line} выписки № {batch} от {bank_date}, но дата банка в другом месяце: дату операции нужно исправить отдельно (администратор), затем проверьте перенос заново.':
+    '{date} sanadagi № {id} operatsiya № {batch} ko‘chirmaning {bank_date} sanadagi {line}-satrini takrorlaydi, lekin bank sanasi boshqa oyda: operatsiya sanasini alohida tuzating (administrator), so‘ng o‘tkazishni qayta tekshiring.',
+
   // Ответы сервера.
   'Перенести операции могут финансовый директор, директор или расчётный бухгалтер.':
     'Operatsiyalarni moliya direktori, direktor yoki hisob-kitob buxgalteri o‘tkaza oladi.',
@@ -196,6 +263,15 @@ export default {
 };
 
 export const patterns = [
+  // 2.41.3: строка выписки повторяет операцию, внесённую вручную на другом банковском счёте компании.
+  [/^Это списание уже внесено вручную на «(.*)» (\d{2}\.\d{2}\.\d{4}) по заявке (CF-\d+): строка оставлена на проверке, чтобы не учесть его дважды\.$/,
+    'Bu yechib olish «$1» hisobiga $2 sanada $3 ariza bo‘yicha qo‘lda kiritilgan: ikki marta hisobga olinmasligi uchun satr tekshiruvda qoldirildi.'],
+  [/^Это списание уже внесено вручную на «(.*)» (\d{2}\.\d{2}\.\d{4}): строка оставлена на проверке, чтобы не учесть его дважды\.$/,
+    'Bu yechib olish «$1» hisobiga $2 sanada qo‘lda kiritilgan: ikki marta hisobga olinmasligi uchun satr tekshiruvda qoldirildi.'],
+  [/^Это поступление уже внесено вручную на «(.*)» (\d{2}\.\d{2}\.\d{4}): строка оставлена на проверке, чтобы не учесть его дважды\.$/,
+    'Bu tushum «$1» hisobiga $2 sanada qo‘lda kiritilgan: ikki marta hisobga olinmasligi uchun satr tekshiruvda qoldirildi.'],
+  [/^Этот перевод уже внесён вручную на «(.*)» (\d{2}\.\d{2}\.\d{4}): строка оставлена на проверке, чтобы не учесть его дважды\.$/,
+    'Bu o‘tkazma «$1» hisobiga $2 sanada qo‘lda kiritilgan: ikki marta hisobga olinmasligi uchun satr tekshiruvda qoldirildi.'],
   [/^Операции этого банка уже перенесены на «(.*)» с (\d{2}\.\d{2}\.\d{4})\. Повторный перенос — только на тот же счёт и с той же даты\.$/,
     'Bu bankning operatsiyalari «$1» hisobiga $2 sanadan boshlab allaqachon o‘tkazilgan. Takroriy o‘tkazish — faqat o‘sha hisobga va o‘sha sanadan.'],
   [/^С (\d{2}\.\d{2}\.\d{4}) операции этого счёта ведутся на «(.*)»\. Проведите операцию на новом банке\.$/,
