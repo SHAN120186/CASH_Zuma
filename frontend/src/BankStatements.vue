@@ -15,6 +15,7 @@ import BankStatementResolution from './BankStatementResolution.vue';
 import BankStatementCategoryRules from './BankStatementCategoryRules.vue';
 import BankStatementRequestLinks from './BankStatementRequestLinks.vue';
 import BankOperationsMove from './BankOperationsMove.vue';
+import StatementPaidRequests from './requests/StatementPaidRequests.vue';
 import {statementCategoryName} from './cashflow/statementCategory.js';
 import CashFundingBankCaption from './CashFundingBankCaption.vue';
 
@@ -815,6 +816,7 @@ async function confirmAndPost(event) {
         </li></ul>
       </div>
       <BankOperationsMove ref="operationsMove" :api="api" :accounts="accounts" :company-id="companyId" :can-move="canMoveOperations" @changed="refreshResolution(true,N_('Операции перенесены на другой банк. Данные выписок и отчётов обновляются.'))"/>
+      <StatementPaidRequests :api="api" :company-id="companyId" :can-view="canReview || canPost" @changed="refreshResolution(true,N_('Заявки закрыты учтёнными списаниями. Данные выписки и отчётов обновляются.'))" @open-operations-move="openOperationsMove($event.from_account_id)"/>
       <SavedBankStatements :api="api" :company-id="companyId" :can-resume="canImport" :busy="busy || reprocessBusy" :refresh-key="savedRefresh" @resume="resumeSaved"/>
       <p v-if="canImport && !canPost" class="sub">{{tx('Для проведения поступлений и комиссий требуется право записи операций.')}}</p>
       <p v-if="account && currency && !validSelection" class="error" role="alert">{{tx('Валюта выписки должна совпадать с валютой выбранного счёта.')}}</p>
