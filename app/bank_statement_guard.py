@@ -110,9 +110,10 @@ def refresh_reconciliation_after_reversal(s, user, entry):
     refresh_batches(s, user, {entry.account_id, entry.to_account_id} - {None}, entry.date)
 
 
-def refresh_batches(s, user, account_ids, since):
+def refresh_batches(s, user, account_ids, since, *, balances=None):
     """Recompute and store the marker of every committed, source-ready statement of these accounts ending on or
-    after `since`. Returns {batch_id: summary}. Callers hold the shared write guard and have flushed their changes."""
+    after `since`. Returns {batch_id: summary}. Callers hold the shared write guard and have flushed their changes.
+    `balances` optionally supplies the journal figures of _posting_summary from the same flushed state."""
     from .bank_statement_api import _line_data, _posting_summary
     from .services import get
     result = {}
@@ -125,7 +126,8 @@ def refresh_batches(s, user, account_ids, since):
             .order_by(BankStatementBatch.period_from, BankStatementBatch.id)):
         account = get(s, Account, batch.account_id)
         lines = list(s.scalars(select(BankStatementLine).where(BankStatementLine.batch_id == batch.id)))
-        summary = _posting_summary(s, batch, lines, account, [_line_data(line) for line in lines], scope='result')
+        summary = _posting_summary(s, batch, lines, account, [_line_data(line) for line in lines], scope='result',
+                                   balances=balances)
         complete = bool(summary['partial_allowed'] and summary['pending']['count'] == 0
             and summary['ledger_closing'] == summary['bank_closing'])
         set_statement_reconciliation(s, batch, complete, user)

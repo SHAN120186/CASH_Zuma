@@ -1,0 +1,72 @@
+// 2.41.0: «Перенести операции на другой банк». Сервер повторяет все проверки (app/bank_account_move.py);
+// здесь тело запроса, условие кнопки и тексты блокеров и предупреждений. Каждый блокер приходит с кодом и
+// параметрами: интерфейс берёт свой шаблон по коду (он переводится), а текст сервера — запасной вариант.
+import {N_} from './i18n/index.js';
+import {ungroupAmount} from './amountInput.js';
+
+export const TEMPLATES = {
+  self_transfer: N_('Перевод между старым и новым банком (операция № {id} от {date}) стал бы переводом на тот же счёт. Удалите его (администратор) до переноса.'),
+  reference_collision: N_('На новом банке уже есть операция с документом «{reference}» (операция № {id}). Похоже на повторную загрузку: проверьте выписки нового банка.'),
+  draft_after_cutoff: N_('Черновик выписки № {id} за {start} — {end} заходит на дату переноса. Подтвердите или удалите черновик.'),
+  straddle: N_('Выписка № {id} за {start} — {end} пересекает дату переноса {cutoff}. Её удаляет администратор; затем загрузите файлы до и после этой даты отдельно.'),
+  deleted_straddle: N_('Удалённая выписка № {id} пересекает дату переноса и остаётся на старом банке.'),
+  same_file: N_('Файл выписки № {id} уже загружен на новый банк (выписка № {other}).'),
+  cross_link: N_('Строка {line} выписки № {batch} связана с операцией № {ledger} по другую сторону даты переноса. Сначала исправьте эту связь.'),
+  document_split: N_('{document} № {id} связан с операциями по обе стороны даты переноса. Сначала завершите или отмените его.'),
+  legacy_unfinished: N_('Прежняя конвертация № {id} не завершена. Завершите или отмените её до переноса.'),
+  old_pending_debits: N_('В выписке старого банка № {batch} за {start} — {end} не учтено списание {amount} {currency} от {date}. Закройте его до переноса: «Закрыть оплаченные по выпискам», сопоставление или распределение.'),
+  pending_credits: N_('В выписках старого банка до {cutoff} не учтены поступления: {count} на {amount} {currency}. После их проведения повторите перенос.'),
+  negative_carry: N_('Остаток старого банка на конец {date} отрицательный: {amount} {currency}. Перенос невозможен.'),
+  target_opening_date: N_('Учёт нового банка начат {opening}, а остаток переносится на {date}. Перенесите дату начала учёта «{target}» в «Банк и касса» (директор или финансовый директор).'),
+  hidden_requests: N_('На старом банке есть утверждённые заявки, которые вам не видны: {count}. Перенос проводит сотрудник, который видит все заявки.'),
+  open_requests: N_('На старом банке остались черновики, заявки на согласовании или на доработке: {count}. Их счёт не меняется.'),
+  expected_receipts: N_('На старом банке ожидаются поступления: {count}. Их счёт не меняется.'),
+  unfunded_fundings: N_('Получение наличных через старый банк ещё не проведено: {count}. Его счёт не меняется.'),
+  fx_plans: N_('Заявки, переведённые в валюту со счёта старого банка: {count}. Их сумовой счёт не меняется.'),
+  target_rows: N_('На новом банке уже есть операции с {date}: {count}. Проверьте, что они не повторяют операции старого банка.'),
+  target_batches: N_('На новом банке уже есть подтверждённые выписки с {date}: {count}.'),
+  negative_days: N_('Остаток «{account}» уже отрицательный на {date}: {amount} {currency}.'),
+  carry_conflict: N_('Выписка старого банка № {id} заканчивается {date} — в день переноса остатка. Если продолжить, она перестанет сходиться с учётом (карточка скрыта, оплат с неё нет). Отметьте согласие или загрузите выписки так, чтобы первая выписка нового периода начиналась позже {cutoff}.'),
+  request: N_('Заявка {number} не переносится: {reasons}'),
+  series: N_('Проверка остатков по дням не сошлась на {date}. Перенос не проведён.'),
+  running_balance: N_('После переноса остаток «{account}» на {date} станет отрицательным: {amount} {currency}.'),
+  binding: N_('Выписки счёта {number} не могут быть на «{account}»: {detail}'),
+  reconciliation: N_('После переноса выписка № {id} за {start} — {end} перестанет сходиться с учётом.'),
+  statement_ambiguous: N_('Выписки нового банка показывают разные остатки на {date}: {values}.'),
+  bank_check: N_('Остаток по учёту нового банка на конец {date} с учётом непроведённых строк выписок — {expected} {currency}, а по банку — {bank} {currency}. Разница {difference} {currency}.'),
+  statement_check: N_('Остаток по выписке нового банка на конец {date} — {statement} {currency}, а введено {bank} {currency}.'),
+};
+
+const RULES = {
+  keeps_october: N_('Дата — сам день переноса: выписки старого банка до этой даты продолжают сходиться с учётом.'),
+  batch_starts_on_cutoff: N_('Дата — накануне дня переноса: первая переносимая выписка начинается с даты переноса, и её начальный остаток должен включать перенесённый остаток.'),
+  repeat: N_('Повторный перенос: остаток, появившийся на старом банке после прошлого переноса, уходит той же датой.'),
+  none: N_('Остатка на старом банке нет: операция переноса остатка не создаётся.'),
+};
+// Названия документов в блокере document_split приходят с сервера по-русски.
+const DOCUMENTS = [N_('Получение наличных'), N_('Конвертация'), N_('Прежняя конвертация'), N_('Документ операции')];
+
+export function moveBody(form) {
+  return {from_account_id: form.from_account_id, to_account_id: form.to_account_id, cutoff: form.cutoff,
+    check_date: form.check_date, bank_balance: ungroupAmount(form.bank_balance),
+    accept_old_statement_breaks: form.accept === true};
+}
+
+export function itemText(item, translate) {
+  if (!item) return '';
+  const template = TEMPLATES[item.code] || item.template || item.text || '';
+  const params = {...(item.params || {})};
+  if (item.code === 'request' && Array.isArray(item.reasons)) params.reasons = item.reasons.map(reason => translate(reason)).join(' ');
+  if (item.code === 'binding' && params.detail) params.detail = translate(params.detail);
+  if (item.code === 'document_split' && DOCUMENTS.includes(params.document)) params.document = translate(params.document);
+  return Object.keys(params).length ? translate(template, params) : translate(template);
+}
+
+export function carryRule(rule, translate) {
+  return RULES[rule] ? translate(RULES[rule]) : '';
+}
+
+export function canSubmitMove({busy, uncertain, review, reason, confirmed}) {
+  return !busy && !uncertain && review?.can_commit === true && /^[0-9a-f]{64}$/.test(review.token || '')
+    && String(reason || '').trim().length >= 10 && confirmed === true;
+}

@@ -14,6 +14,7 @@ import BankStatementPostingSummary from './BankStatementPostingSummary.vue';
 import BankStatementResolution from './BankStatementResolution.vue';
 import BankStatementCategoryRules from './BankStatementCategoryRules.vue';
 import BankStatementRequestLinks from './BankStatementRequestLinks.vue';
+import BankOperationsMove from './BankOperationsMove.vue';
 import {statementCategoryName} from './cashflow/statementCategory.js';
 import CashFundingBankCaption from './CashFundingBankCaption.vue';
 
@@ -33,6 +34,7 @@ const props = defineProps({
   canResolveExceptions: {type: Boolean, default: false},
   canViewCashFlow: {type: Boolean, default: false},
   canViewHistory: {type: Boolean, default: false},
+  canMoveOperations: {type: Boolean, default: false},
 });
 const emit = defineEmits(['changed','cash-flow','draft-change']);
 const canLinkExisting = computed(() => props.canReview || props.canLinkExistingBankFacts);
@@ -555,7 +557,12 @@ async function openPaymentSource(source, bankAccount) {
     panel.scrollIntoView({block:'start'});
   }
 }
-defineExpose({openPaymentSource});
+// 2.41.0: ярлык «Перенести операции на другой банк» на скрытой карточке «Банк и касса».
+const operationsMove = ref(null);
+async function openOperationsMove(sourceId) {
+  return await operationsMove.value?.openOperationsMove(sourceId) ?? false;
+}
+defineExpose({openPaymentSource, openOperationsMove});
 
 async function resumeSaved(item) {
   if (!props.canImport || !props.companyId || busy.value || reprocessBusy.value || !item?.id || item.status !== 'preview') return;
@@ -807,6 +814,7 @@ async function confirmAndPost(event) {
           <button v-for="batch in oldBatches.filter(b => b.requires_reconciliation && b.account_id === a.id)" :key="batch.id" type="button" class="secondary tiny" :disabled="busy || reprocessBusy" @click="openBlockedStatement(batch)">{{tx('Проверить выписку')}} · {{batch.period_from}} — {{batch.period_to}}</button>
         </li></ul>
       </div>
+      <BankOperationsMove ref="operationsMove" :api="api" :accounts="accounts" :company-id="companyId" :can-move="canMoveOperations" @changed="refreshResolution(true,N_('Операции перенесены на другой банк. Данные выписок и отчётов обновляются.'))"/>
       <SavedBankStatements :api="api" :company-id="companyId" :can-resume="canImport" :busy="busy || reprocessBusy" :refresh-key="savedRefresh" @resume="resumeSaved"/>
       <p v-if="canImport && !canPost" class="sub">{{tx('Для проведения поступлений и комиссий требуется право записи операций.')}}</p>
       <p v-if="account && currency && !validSelection" class="error" role="alert">{{tx('Валюта выписки должна совпадать с валютой выбранного счёта.')}}</p>

@@ -557,6 +557,10 @@ def group_statement_reconciliation(request: Request, chat_id: int, report_date: 
         bank_debits = {}
         conflicted = False
         covered = 0
+        # 2.41.0: from the cutoff the old card's statements live on the new card; the old card is not «missing».
+        from .bank_statement_identity import bank_moves
+        moved = {move.source_id: move.cutoff for move in bank_moves(s, company.id)}
+        accounts = [account for account in accounts if not (account.id in moved and report_date >= moved[account.id])]
         for account in accounts:
             matches = [b for b in batches if b.account_id == account.id and b.currency == account.currency]
             name = mask_digits(account.name, 80)
