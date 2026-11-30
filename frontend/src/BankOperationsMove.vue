@@ -9,6 +9,7 @@ import {tx, N_} from './i18n/index.js';
 import {toCents, formatCents} from './overview/format.js';
 import MoneyInput from './MoneyInput.vue';
 import {bankTargets, hiddenBanks} from './requests/paymentAccount.js';
+import {dateRu} from './requests/treasury.js';
 import {moveBody, itemText, carryRule, canSubmitMove} from './bankOperationsMove.js';
 
 const props = defineProps({
@@ -118,7 +119,7 @@ async function commit() {
     notice.value = [tx('Операции перенесены на «{account}»: операций {ledger}, выписок {statements}.', {
         account: result.to_account?.name || '', ledger: result.moved.ledger, statements: result.moved.statements}),
       result.carry?.amount && result.carry.amount !== '0.00' ? tx('Остаток {amount} перенесён датой {date}.', {
-        amount: money(result.carry.amount), date: result.carry.date}) : '',
+        amount: money(result.carry.amount), date: dateRu(result.carry.date)}) : '',
       tx('Теперь закройте оплаченные заявки: «Закрыть оплаченные по выпискам».')].filter(Boolean).join(' ');
     review.value = null; open.value = false; reason.value = ''; confirmed.value = false;
     emit('changed', result);
@@ -156,7 +157,7 @@ async function commit() {
       <template v-if="review">
         <div v-if="review.blockers.length" class="error" role="alert">
           <p><b>{{ tx('Перенос пока невозможен') }}</b></p>
-          <ul><li v-for="(item, index) in review.blockers" :key="index">{{ itemText(item, tx) }}</li></ul>
+          <ul><li v-for="(item, index) in review.blockers" :key="index">{{ itemText(item, tx, currency) }}</li></ul>
         </div>
         <label v-if="conflict || form.accept" class="check"><input type="checkbox" :checked="form.accept" :disabled="busy" @change="acknowledge($event.target.checked)">
           {{ tx('Согласен: выписка старого банка перестанет сходиться с учётом (карточка скрыта, оплат с неё нет)') }}</label>
@@ -164,7 +165,7 @@ async function commit() {
 
         <section class="ops-move-block">
           <h4>{{ tx('Остаток старого банка') }}</h4>
-          <p v-if="review.carry.rule !== 'none'">{{ tx('{amount} переходит на «{account}» датой {date}.', {amount: money(review.carry.amount), account: review.to_account.name, date: review.carry.date}) }}</p>
+          <p v-if="review.carry.rule !== 'none'">{{ tx('{amount} переходит на «{account}» датой {date}.', {amount: money(review.carry.amount), account: review.to_account.name, date: dateRu(review.carry.date)}) }}</p>
           <p class="sub">{{ carryRule(review.carry.rule, tx) }}</p>
         </section>
 
@@ -172,7 +173,7 @@ async function commit() {
           <summary>{{ tx('Что переносится') }}</summary>
           <ul>
             <li>{{ tx('Операций: {count}', {count: moves.ledger?.count ?? 0}) }}<template v-for="(n, kind) in moves.ledger?.by_kind || {}" :key="kind"> · {{ tx(kinds[kind] || kind) }}: {{ n }}</template></li>
-            <li v-if="moves.ledger?.first_date">{{ tx('Даты операций: {from} — {to}', {from: moves.ledger.first_date, to: moves.ledger.last_date}) }}</li>
+            <li v-if="moves.ledger?.first_date">{{ tx('Даты операций: {from} — {to}', {from: dateRu(moves.ledger.first_date), to: dateRu(moves.ledger.last_date)}) }}</li>
             <li>{{ tx('Выписок: {count}, строк: {lines}', {count: moves.statements ?? 0, lines: moves.lines ?? 0}) }}</li>
             <li>{{ tx('Оплаченных заявок: {count}', {count: moves.paid_requests?.length ?? 0}) }}</li>
             <li>{{ tx('Утверждённых неоплаченных заявок: {count}', {count: moves.approved_requests?.length ?? 0}) }}</li>
@@ -184,13 +185,14 @@ async function commit() {
             <li v-for="r in moves.approved_requests.filter(r => r.link_ledger_ids?.length)" :key="r.id">{{ tx('{number}: списание уже учтено выпиской (операция № {ids}) — после переноса закройте заявку по выписке.', {number: r.number, ids: r.link_ledger_ids.join(', ')}) }}</li>
           </ul>
         </details>
+        <p v-if="moves.ledger?.unallocated_debits > 0" class="ops-move-next" role="note">{{ tx('После переноса откройте «Закрыть оплаченные по выпискам»: списаний «Не распределено» среди переносимых — {count}.', {count: moves.ledger.unallocated_debits}) }}</p>
         <details v-if="review.kept_in_place?.length" class="ops-move-block">
           <summary>{{ tx('Остаются на месте (взаимно погашены): {count}', {count: review.kept_in_place.length}) }}</summary>
-          <ul><li v-for="item in review.kept_in_place" :key="item.id">{{ tx('Операция № {id} от {date}: {amount}', {id: item.id, date: item.date, amount: money(item.amount)}) }}</li></ul>
+          <ul><li v-for="item in review.kept_in_place" :key="item.id">{{ tx('Операция № {id} от {date}: {amount}', {id: item.id, date: dateRu(item.date), amount: money(item.amount)}) }}</li></ul>
         </details>
         <details v-if="review.warnings.length" class="ops-move-block" open>
           <summary>{{ tx('Обратите внимание: {count}', {count: review.warnings.length}) }}</summary>
-          <ul><li v-for="(item, index) in review.warnings" :key="index">{{ itemText(item, tx) }}</li></ul>
+          <ul><li v-for="(item, index) in review.warnings" :key="index">{{ itemText(item, tx, currency) }}</li></ul>
         </details>
 
         <div v-if="review.balances" class="table-card rsp-wrap"><table class="rsp"><caption>{{ tx('Остатки по учёту') }}</caption>
@@ -199,7 +201,7 @@ async function commit() {
             <tr><td :data-l="tx('Счёт и день')">{{ review.from_account.name }} · {{ tx('с даты переноса') }}</td>
               <td class="num" :data-l="tx('До переноса')">{{ money(review.balances.source.end_before_cutoff) }}</td>
               <td class="num" :data-l="tx('После переноса')">{{ money(review.balances.source.after_from_carry_date) }}</td></tr>
-            <tr><td :data-l="tx('Счёт и день')">{{ review.to_account.name }} · {{ review.check_date }}</td>
+            <tr><td :data-l="tx('Счёт и день')">{{ review.to_account.name }} · {{ dateRu(review.check_date) }}</td>
               <td class="num" :data-l="tx('До переноса')">{{ money(review.balances.target.check_before) }}</td>
               <td class="num" :data-l="tx('После переноса')">{{ money(review.balances.target.check_after) }}</td></tr>
             <tr><td :data-l="tx('Счёт и день')">{{ review.to_account.name }} · {{ tx('сегодня') }}</td>
@@ -208,11 +210,11 @@ async function commit() {
           </tbody></table></div>
 
         <section v-if="review.bank_check" class="ops-move-block" :class="review.bank_check.matches ? 'good' : 'bad'">
-          <h4>{{ tx('Сверка с банком на конец {date}', {date: review.bank_check.date}) }}</h4>
+          <h4>{{ tx('Сверка с банком на конец {date}', {date: dateRu(review.bank_check.date)}) }}</h4>
           <p>{{ tx('По банку: {amount}', {amount: money(review.bank_check.bank)}) }} · {{ tx('По учёту после переноса: {amount}', {amount: money(review.bank_check.ledger)}) }}</p>
           <p>{{ tx('Не проведено в выписках: строк {count} на {amount}', {count: review.bank_check.pending.count, amount: money(review.bank_check.pending.net)}) }}</p>
           <p v-if="review.bank_check.statement !== null">{{ tx('По выписке на этот день: {amount}', {amount: money(review.bank_check.statement)}) }}</p>
-          <p :class="review.bank_check.matches ? 'good-text' : 'error'">{{ review.bank_check.matches ? tx('Сходится с банком.')
+          <p :class="review.bank_check.matches ? 'ops-move-good' : 'error'">{{ review.bank_check.matches ? tx('Сходится с банком.')
             : statementGap !== null ? tx('По выписке {statement}, введено {bank}: разница {difference}', {statement: money(review.bank_check.statement),
               bank: money(review.bank_check.bank), difference: `${formatCents(statementGap, currency)} ${currency}`})
             : tx('Разница: {amount}', {amount: money(review.bank_check.difference)}) }}</p>
@@ -220,13 +222,13 @@ async function commit() {
         </section>
 
         <section v-if="review.funds?.after" class="ops-move-block">
-          <p>{{ tx('Доступно на новом счёте на {date}: было {before}, станет {after}.', {date: review.funds.after.as_of, before: money(review.funds.before?.available), after: money(review.funds.after.available)}) }}</p>
+          <p>{{ tx('Доступно на новом счёте на {date}: было {before}, станет {after}.', {date: dateRu(review.funds.after.as_of), before: money(review.funds.before?.available), after: money(review.funds.after.available)}) }}</p>
           <p v-if="review.funds.after.short" class="warning" role="status">{{ tx('На новом счёте не хватает денег под утверждённые заявки. Перенос это не запрещает.') }}</p>
         </section>
 
         <details v-if="review.statements?.length" class="ops-move-block">
           <summary>{{ tx('Выписки: {count}', {count: review.statements.length}) }}</summary>
-          <ul><li v-for="item in review.statements" :key="item.id">{{ tx('Выписка № {id} за {from} — {to}', {id: item.id, from: item.period_from, to: item.period_to}) }}<template v-if="item.moved"> · {{ tx('переходит на новый банк') }}</template>
+          <ul><li v-for="item in review.statements" :key="item.id">{{ tx('Выписка № {id} за {from} — {to}', {id: item.id, from: dateRu(item.period_from), to: dateRu(item.period_to)}) }}<template v-if="item.moved"> · {{ tx('переходит на новый банк') }}</template>
             · {{ tx('было') }}: {{ stateLabel(item.before) }} · {{ tx('станет') }}: {{ stateLabel(item.after) }}</li></ul>
         </details>
 
@@ -242,7 +244,7 @@ async function commit() {
 </template>
 
 <style scoped>
-.ops-move{display:grid;gap:10px;margin:10px 0;min-width:0}
+.ops-move{display:grid;gap:10px;margin:10px 0;min-width:0;scroll-margin-top:72px}
 .ops-move-card{display:grid;gap:10px;min-width:0}
 .ops-move-card h3,.ops-move-card h4,.ops-move-card p{margin:0}
 .ops-move-card label{display:grid;gap:6px}
@@ -250,6 +252,12 @@ async function commit() {
 .ops-move-card caption{text-align:left;font-weight:600;padding:8px 0}
 .ops-move-block{display:grid;gap:6px;min-width:0}
 .ops-move-block ul{margin:0;padding-left:18px}
+/* 2.41.1: сверка с банком — зелёная, когда сходится, и красная, когда нет (цвета статусов из ui.css). */
+.ops-move-block.good,.ops-move-block.bad{padding:2px 0 2px 12px;border-left:3px solid}
+.ops-move-block.good{border-left-color:var(--good)}
+.ops-move-block.bad{border-left-color:var(--bad)}
+.ops-move-card .ops-move-good{color:var(--good);font-weight:700}
+.ops-move-card .ops-move-next{font-weight:600}
 .ops-move button{max-width:100%;white-space:normal}
 @media(max-width:520px){.ops-move-card .form-grid{grid-template-columns:minmax(0,1fr)}}
 </style>
