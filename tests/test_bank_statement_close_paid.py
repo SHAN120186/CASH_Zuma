@@ -15,8 +15,9 @@ from sqlalchemy import event, func, select
 
 from tests.test_bank_statement_request_links import REASON, RequestLinkTests
 from app import bank_statement_close_paid as close_paid
+from app.bank_statement_identity import move_key
 from app.bank_statement_models import BankStatementBatch, BankStatementLine
-from app.bank_statement_request_links import LINK_ACTION
+from app.bank_statement_request_links import LINK_ACTION, MANY_REQUESTS
 from app.bank_statement_unallocated import ensure_category
 from app.db import Audit, Budget, Ledger, PaymentRequest, Setting, User, engine, now, unit
 
@@ -394,6 +395,34 @@ class ClosePaidTests(RequestLinkTests):
         self.assertEqual(result.status_code, 200, result.text)
         self.assertEqual(result.json()['manual_linked'], 1)
 
+    def test_manual_choice_journal_keeps_every_competitor_and_the_reason(self):
+        """A competitor the payer may not pay and a twin on another bank are alternatives of the manual choice."""
+        _, line_id, _ = self.statement_row()
+        first = self.approved_request()
+        own = self.approved_request(client=self.accountant)
+        preview = self.whole()
+        manual, = preview['manual']
+        self.assertEqual((manual['line_id'], [item['request_id'] for item in manual['candidates']], manual['reasons']),
+                         (line_id, [first], [MANY_REQUESTS]))
+        self.assertEqual([(row['request_id'], row['reason']) for row in preview['blocked']],
+                         [(own, close_paid.PAYER_PARTICIPANT)])
+        result = self.close(preview, pairs=[{'line_id': line_id, 'request_id': first}])
+        self.assertEqual(result.status_code, 200, result.text)
+        detail = next(d for d in self.statement_audits(LINK_ACTION) if d['request_id'] == first)
+        self.assertEqual((detail['manual'], detail['alternatives'], detail['ambiguity']), (True, [own], [MANY_REQUESTS]))
+        # The choice is manual because of a request with the same amount and INN on another bank of the company.
+        _, other_line, _ = self.statement_row(amount=3500, inn='300000006')
+        rid = self.approved_request('35', inn='300000006')
+        twin = self.approved_request('35', inn='300000006', account=self.bank())
+        manual, = self.whole()['manual']
+        self.assertEqual([(item['request_id'], item['reason']) for item in manual['candidates']], [(rid, close_paid.OTHER_BANK)])
+        result = self.close(self.whole(), pairs=[{'line_id': other_line, 'request_id': rid}])
+        self.assertEqual(result.status_code, 200, result.text)
+        detail = next(d for d in self.statement_audits(LINK_ACTION) if d['request_id'] == rid)
+        self.assertEqual((detail['manual'], detail['alternatives'], detail['ambiguity']), (True, [twin], [close_paid.OTHER_BANK]))
+        with unit() as s:
+            self.assertEqual((s.get(PaymentRequest, own).status, s.get(PaymentRequest, twin).status), ('approved', 'approved'))
+
     # ---------------------------------------------------------------- rights
     def test_only_the_settlement_accountant_closes_and_payers_are_separated(self):
         _, line_id, entry_id = self.statement_row()
@@ -439,6 +468,38 @@ class ClosePaidTests(RequestLinkTests):
         self.assertEqual((stuck['line_account_name'], stuck['request_account_name']), ('Synthetic old bank', 'Test bank'))
         director = self.whole(self.stage_user('director'))
         self.assertEqual([item['request_id'] for item in director['stuck']], [rid], 'the director sees what A will close')
+        self.assertEqual(stuck['hint'], '')
+
+    def test_old_card_debit_before_the_move_cutoff_is_not_sent_to_the_move(self):
+        """The move (and a repeat) transfers only what is dated from its cutoff: an earlier debit stays on the old card."""
+        rid = self.approved_request()
+        old = self.bank('Synthetic old bank', hidden=True)
+        _, old_line, _ = self.statement_row(old)
+        day = date.fromisoformat(self.date)
+
+        def record(cutoff):
+            with unit(True) as s:
+                key = move_key(self.company, old)
+                value = json.dumps({'version': 1, 'source_id': old, 'target_id': self.acc, 'cutoff': str(cutoff),
+                                    'account_numbers': [], 'runs': []})
+                row = s.get(Setting, key)
+                if row is None:
+                    s.add(Setting(key=key, value=value))
+                else:
+                    row.value = value
+
+        def stuck():
+            item, = self.whole()['stuck']
+            self.assertEqual((item['request_id'], item['line_id'], item['kind']), (rid, old_line, 'posted'))
+            return item['action'], item['hint']
+
+        self.assertEqual(stuck(), ('move_operations', ''), 'no move yet')
+        record(day)
+        self.assertEqual(stuck(), ('move_operations', ''), 'a debit on the cutoff day moves with a repeat move')
+        record(day + timedelta(days=1))
+        self.assertEqual(stuck(), ('before_cutoff', close_paid.BEFORE_CUTOFF))
+        item, = self.whole(self.stage_user('director'))['stuck']
+        self.assertEqual((item['action'], item['hint']), ('before_cutoff', close_paid.BEFORE_CUTOFF))
 
     # ---------------------------------------------------------------- bounded reads
     def preview_statements(self):
@@ -453,7 +514,29 @@ class ClosePaidTests(RequestLinkTests):
             event.remove(engine, 'before_cursor_execute', counter)
         return preview, statements
 
+    def review_row(self, amount=4000, inn='300000098', opening=0):
+        """A confirmed statement of the main bank with one debit still on review, written directly."""
+        day = date.fromisoformat(self.date)
+        self.serial = getattr(self, 'serial', 0) + 1
+        fingerprint = sha256(f'synthetic close paid review {self.serial}'.encode()).hexdigest()
+        with unit(True) as s:
+            s.info["company_id"] = self.company
+            admin = s.scalar(select(User).where(User.username == 'admin'))
+            statement = BankStatementBatch(company_id=self.company, account_id=self.acc, created_by=admin.id,
+                filename=f'synthetic-review-{self.serial}.xls', sha256=fingerprint, account_number='20200000000000000001',
+                owner_name='Synthetic Company', owner_inn='300000001', currency='UZS', period_from=day, period_to=day,
+                opening=opening, closing=opening - amount, debit_total=amount, credit_total=0, balance_matches=True,
+                declared_totals_match=True, source_ready=True, status='committed', committed_at=now())
+            s.add(statement); s.flush()
+            s.add(BankStatementLine(company_id=self.company, batch_id=statement.id, account_id=self.acc, line=1, date=day,
+                direction='out', amount=amount, document_number=f'REV{self.serial:03d}', correspondent_mfo='00014',
+                correspondent_account='20200000000000000002', correspondent_name='Synthetic supplier',
+                correspondent_inn=inn, purpose='Synthetic goods purchase', fingerprint=fingerprint, status='review',
+                include_in_daily=True))
+            return statement.id
+
     def test_preview_reads_are_bounded_and_write_nothing(self):
+        """Posted debits (links) and debits on review (payments, each with its posting summary) of many statements."""
         self.statement_row()
         self.approved_request()
         self.approved_request('40', inn='300000098')
@@ -461,15 +544,52 @@ class ClosePaidTests(RequestLinkTests):
         for total in (2, 7):
             while fillers < total:
                 self.statement_row(amount=4000, inn='300000098')
+                self.review_row()
                 fillers += 1
             preview, statements = self.preview_statements()
             self.assertEqual((preview['counts']['statements'], preview['counts']['ready'], len(preview['manual'])),
-                             (total + 1, 1, total))
+                             (2 * total + 1, 1, 2 * total))
+            self.assertEqual(sorted({row['kind'] for row in preview['manual']}), ['link', 'match'])
             self.assertEqual([word for word in statements if word in ('INSERT', 'UPDATE', 'DELETE')], [])
             counts[total] = sum(word == 'SELECT' for word in statements)
         print('CLOSE_PAID_SELECTS', counts)
         self.assertEqual(counts[2], counts[7], 'one more statement adds no query')
         self.assertLess(counts[7], 80)
+
+    def test_review_statement_summary_from_one_ledger_read_equals_the_ledger_scans(self):
+        """The journal and the prefetched accounted lines give _posting_summary exactly its own figures."""
+        from app.bank_account_move import _Journal, _flows
+        from app.bank_statement_api import _line_data, _posting_summary
+        from app.bank_statement_guard import accounted_line_ids
+        from app.db import Account
+        from app.services import day_start_balance
+        day = date.fromisoformat(self.date)
+        self.statement_row()
+        with unit(True) as s:
+            admin = s.scalar(select(User).where(User.username == 'admin'))
+            s.add(Ledger(account_id=self.acc, category_id=self.cat, kind='out', amount=1500, date=day - timedelta(days=1),
+                         counterparty='Synthetic supplier', reference='SYN-JOURNAL', note='Synthetic', creator_id=admin.id))
+        with unit() as s:
+            s.info['company_id'] = self.company
+            opening = day_start_balance(s, s.get(Account, self.acc), day)
+        batches = [self.review_row(), self.review_row(amount=2500, opening=opening)]
+        with unit(True) as s:
+            # The second statement reconciles: the posted 75.00 of the day and its own 25.00 still on review.
+            s.get(BankStatementBatch, batches[1]).closing = opening - 7500 - 2500
+        allowed = []
+        with unit() as s:
+            s.info['company_id'] = self.company
+            account = s.get(Account, self.acc)
+            journal = _Journal([account], _flows(s, [account.id]))
+            for batch_id in batches:
+                batch = s.get(BankStatementBatch, batch_id)
+                lines = list(s.scalars(select(BankStatementLine).where(BankStatementLine.batch_id == batch_id)))
+                plain = _posting_summary(s, batch, lines, account, [_line_data(line) for line in lines], scope='result')
+                fast = _posting_summary(s, batch, lines, account, [_line_data(line) for line in lines], scope='result',
+                                        balances=journal, accounted=accounted_line_ids(s, lines, account))
+                self.assertEqual(plain, fast)
+                allowed.append(plain['partial_allowed'])
+        self.assertEqual(allowed, [False, True])
 
 
 def load_tests(loader, tests, pattern):

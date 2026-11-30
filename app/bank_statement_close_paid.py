@@ -16,7 +16,9 @@
   расход, и пара, не взаимно однозначная по всей компании, — только ручной выбор;
 * «Ждут переноса операций»: списание учтено выпиской другого банка компании, а
   заявка — на банке оплаты. Такая заявка закроется после «Перенести операции на
-  другой банк».
+  другой банк», если списание не раньше даты переноса. Списание старого банка до
+  даты уже проведённого переноса перенос не закроет (``before_cutoff``): заявку
+  возвращают на старый банк и сопоставляют там.
 
 Предпросмотр только читает и подписан сервером. Подтверждает расчётный бухгалтер
 с тем же правом, что у привязки в одной выписке. Под общей блокировкой записи
@@ -35,9 +37,11 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from sqlalchemy import func, or_, select
 
+from .bank_account_move import _Journal, _flows
 from .bank_statement_api import _line_data, _posting_summary, _statement, _validate_bank_binding
 from .bank_statement_approved_debit import debit_predates_approval, payee_candidate
 from .bank_statement_guard import accounted_line_ids, refresh_batches
+from .bank_statement_identity import bank_moves
 from .bank_statement_models import BankStatementBatch, BankStatementLine
 from .bank_statement_reprocess_payments import classify_reprocess_payments, process_reprocess_payments
 from .bank_statement_request_links import (AMBIGUOUS, LINK_ACTION, NOT_MUTUAL, OPEN_STATUSES, _active_entries,
@@ -66,6 +70,8 @@ NOT_RECONCILED = ('Выписка пока не сходится с учётом
 NOT_AUTOMATIC = 'Однозначной пары нет (другая дата без номера CF или несколько совпадений): сопоставьте строку вручную.'
 RECONCILE_FAILED = 'Движения сайта не согласуются с учтённой частью банковской выписки.'
 CHANGED = 'Заявка или выписка изменились. Проверьте их заново.'
+BEFORE_CUTOFF = ('Списание учтено выпиской старого банка до даты переноса — перенос операций его не закроет. '
+                 'Финансовый директор возвращает заявку на старый банк и сопоставляет её там.')
 # The texts of services.check_payer for a bank request: preview reads the journal once for every request.
 PAYER_RIGHT = 'Оплату банковской заявки проводит расчётный бухгалтер.'
 PAYER_PARTICIPANT = 'Автор, редакторы и согласующие заявки (в том числе в прежних кругах согласования) не проводят её оплату.'
@@ -207,13 +213,16 @@ def _context(s, user, eligible, approved, visible, names):
             committed[line.account_id].append(line)
     deleted = deleted_ledger_ids(s)
     posted = [(batch, account) for batch, account in eligible if any(map(_is_posted, lines[batch.id]))]
+    pay = [(batch, account) for batch, account in eligible if any(map(_is_open, lines[batch.id]))]
+    # Link candidates and the posting summary of every statement with a review line read the same entries.
+    summed = dict.fromkeys(posted + pay)
     entries = {}
-    for chunk in _chunks({line.ledger_id for batch, _ in posted for line in lines[batch.id] if line.ledger_id is not None}):
+    for chunk in _chunks({line.ledger_id for batch, _ in summed for line in lines[batch.id] if line.ledger_id is not None}):
         for entry in s.scalars(effective_cashflows(s).where(Ledger.id.in_(chunk))):
             if entry.id not in deleted:
                 entries[entry.id] = entry
     accounted = {batch.id: accounted_line_ids(s, lines[batch.id], account, entries=entries, deleted=deleted)
-                 for batch, account in posted}
+                 for batch, account in summed}
     by_account = defaultdict(list)
     for req in approved:
         by_account[req.account_id].append(req)
@@ -231,10 +240,13 @@ def _context(s, user, eligible, approved, visible, names):
     touched = {account.id for _, account in eligible}
     relevant = [req for req in approved if req.account_id in touched and req.id in visible
                 and (req.amount in amounts or req.id in named)]
+    # The journal figures of every posting summary below from one ledger read (account_balance and
+    # day_start_balance semantics), instead of two full ledger scans per statement.
+    cards = {account.id: account for _, account in pay}
     ctx = {'lines': lines, 'accounted': accounted, 'entries': entries, 'requests': by_account, 'visible': visible,
            'others': others, 'blocked': blocked, 'unknown': unallocated_id(s, 'out'), 'names': names,
-           'payer': _payer(s, user, relevant)}
-    pay = [(batch, account) for batch, account in eligible if any(map(_is_open, lines[batch.id]))]
+           'payer': _payer(s, user, relevant),
+           'journal': _Journal(cards.values(), _flows(s, sorted(cards))) if cards else None}
     every = defaultdict(list)
     for chunk in _chunks({account.id for _, account in pay}):
         for req in s.scalars(select(PaymentRequest).where(PaymentRequest.account_id.in_(chunk))):
@@ -286,7 +298,8 @@ def _pay_rows(s, user, ctx, pay, pay_context, skipped, blocked, manual):
             skipped.append(_skip(batch, account, bindings[key]))
             continue
         lines = ctx['lines'][batch.id]
-        summary = _posting_summary(s, batch, lines, account, [_line_data(line) for line in lines], scope='result')
+        summary = _posting_summary(s, batch, lines, account, [_line_data(line) for line in lines], scope='result',
+                                   balances=ctx['journal'], accounted=ctx['accounted'][batch.id])
         decisions = classify_reprocess_payments(s, batch, lines, account, user, context=pay_context)
         for line in lines:
             if not _is_open(line):
@@ -335,10 +348,12 @@ def _rows(s, user, eligible, approved, visible, accounts, categories):
     pay_rows = _pay_rows(s, user, ctx, pay, pay_context, skipped, blocked, manual)
     ready = [row for row in link_rows + pay_rows if row['status'] == 'ready']
     # Stricter than one statement: ambiguity counts every bank of the company in the same currency.
-    elsewhere = defaultdict(set)
+    elsewhere, twins = defaultdict(set), defaultdict(list)
     for req in approved:
         if req.counterparty_inn and req.account_id in accounts:
-            elsewhere[(accounts[req.account_id].currency, req.amount, req.counterparty_inn)].add(req.account_id)
+            key = (accounts[req.account_id].currency, req.amount, req.counterparty_inn)
+            elsewhere[key].add(req.account_id)
+            twins[key].append((req.account_id, req.id))
     allocated = set()
     for chunk in _chunks({str(row['ledger_id']) for row in ready if row['kind'] == 'link'}):
         allocated |= set(s.scalars(select(Audit.entity_id).where(Audit.entity == 'ledger', Audit.entity_id.in_(chunk),
@@ -362,7 +377,7 @@ def _rows(s, user, eligible, approved, visible, accounts, categories):
     for row in ready:
         if lines_used[row['line_id']] > 1 or requests_used[row['request_id']] > 1:
             row['status'], row['reason'] = 'blocked', NOT_MUTUAL
-    groups = {}
+    groups, competitors = {}, defaultdict(set)
     for row in link_rows:
         if row['status'] == 'ready':
             continue
@@ -370,15 +385,24 @@ def _rows(s, user, eligible, approved, visible, accounts, categories):
             line = row['_line']
             group = groups.setdefault(row['line_id'], {'kind': 'link', **_place(row['_batch'], row['_account']),
                 **_line_fields(line), 'ledger_id': row['ledger_id'], 'purpose': line.purpose, 'reason': row['reason'],
-                'reasons': [], 'candidates': [], '_rows': {}})
+                'reasons': [], 'candidates': [], '_rows': {}, '_others': set()})
             if row['reason'] not in group['reasons']:
                 group['reasons'].append(row['reason'])
             group['candidates'].append({**_candidate(approved_by_id[row['request_id']], names), 'reason': row['reason']})
             group['_rows'][row['request_id']] = row
+            if row['reason'] == OTHER_BANK:
+                # The request of another bank that made the choice manual is an alternative for the journal.
+                group['_others'].update(rid for account_id, rid in twins[(row['currency'], line.amount, line.correspondent_inn)]
+                                        if account_id != row['account_id'])
         else:
+            if row['reason'] in MANUAL_REASONS:
+                # A competitor of the same line that this payer may not pay: not offered, but still an alternative.
+                competitors[row['line_id']].add(row['request_id'])
             # The payer check comes after the ambiguity reasons in _candidates; it still forbids a choice.
             blocked.append(_blocked(row, ctx['payer'][row['request_id']] if row['reason'] in MANUAL_REASONS
                                     else row['reason']))
+    for line_id, group in groups.items():
+        group['_others'] |= competitors[line_id]
     for row in pay_rows:
         if row['status'] == 'ready':
             continue
@@ -429,6 +453,8 @@ def _stuck(s, accounts, hidden, approved, visible, categories, exclude):
         allocated |= set(s.scalars(select(Audit.entity_id).where(Audit.entity == 'ledger',
             Audit.entity_id.in_([str(i) for i in chunk]), Audit.action == ALLOCATION_ACTION)))
     unclassified = {c.id for c in categories if c.activity == 'unclassified'}
+    # A debit of an old card dated before its move cutoff stays there: the move (or a repeat) never transfers it.
+    cutoffs = {move.source_id: move.cutoff for move in bank_moves(s, s.info.get('company_id'))}
     found = {}
 
     def add(req, row, entry, kind):
@@ -437,7 +463,8 @@ def _stuck(s, accounts, hidden, approved, visible, categories, exclude):
             return
         mine, theirs = accounts[req.account_id], accounts[row.account_id]
         if row.account_id in hidden and req.account_id not in hidden:
-            action = 'move_operations'
+            cutoff = cutoffs.get(row.account_id)
+            action = 'before_cutoff' if cutoff is not None and row.date < cutoff else 'move_operations'
         elif req.account_id in hidden and row.account_id not in hidden:
             action = 'change_bank'
         else:
@@ -447,7 +474,8 @@ def _stuck(s, accounts, hidden, approved, visible, categories, exclude):
             'currency': mine.currency, 'due_date': str(req.due_date), 'request_account_id': mine.id,
             'request_account_name': mine.name, 'line_account_id': theirs.id, 'line_account_name': theirs.name,
             'line_id': row.id, 'batch_id': row.batch_id, 'ledger_id': entry.id if entry else None,
-            'date': str(row.date), 'document_number': row.document_number, 'kind': kind, 'lines': 1, 'action': action}
+            'date': str(row.date), 'document_number': row.document_number, 'kind': kind, 'lines': 1, 'action': action,
+            'hint': BEFORE_CUTOFF if action == 'before_cutoff' else ''}
 
     for row, entry in posted:
         theirs = accounts.get(entry.account_id)
@@ -552,7 +580,9 @@ def _review(s, user):
                         'blocked': len(rows['blocked']), 'stuck': len(stuck), 'skipped': len(skipped),
                         'linked': len(linked), 'statements': len(eligible)},
              'can_link': linker, 'can_unlink': can_unlink(user), 'token': token}
-    manual_pairs = {(row['line_id'], rid): {**candidate, '_alternatives': sorted(set(row['_rows']) - {rid})}
+    # The journal of a manual choice keeps every competing request and why the choice was not automatic.
+    manual_pairs = {(row['line_id'], rid): {**candidate, '_alternatives': sorted((set(row['_rows']) | row['_others']) - {rid}),
+                                            '_ambiguity': list(row['reasons'])}
                     for row in rows['manual'] if row['kind'] == 'link'
                     for rid, candidate in row['_rows'].items()}
     private = {'link': {row['line_id']: row for row in rows['ready'] if row['kind'] == 'link'},
@@ -615,6 +645,7 @@ def commit_company(data: CloseConfirm, request: Request):
             extra = {'company_wide': True, 'manual': row['_manual']}
             if row['_manual']:
                 extra['alternatives'] = row['_alternatives']
+                extra['ambiguity'] = row['_ambiguity']
             try:
                 with s.begin_nested():
                     done = _link_one(s, user, row, row['_batch'], row['_account'], data.reason, extra)

@@ -61,6 +61,8 @@ export default {
  'Закрыты оплаченные по выпискам': 'Ko‘chirmalar bo‘yicha to‘langan arizalar yopildi',
  'Закрыты заявки по строкам выписки': 'Arizalar ko‘chirma satrlari bo‘yicha yopildi',
  'На другом банке компании есть заявка с той же суммой и ИНН.': 'Kompaniyaning boshqa bankida xuddi shu summa va STIR bilan ariza bor.',
+ 'Списание учтено выпиской старого банка до даты переноса — перенос операций его не закроет. Финансовый директор возвращает заявку на старый банк и сопоставляет её там.':
+  'Chiqim eski bank ko‘chirmasida o‘tkazish sanasidan oldin hisobga olingan — operatsiyalarni o‘tkazish uni yopmaydi. Moliya direktori arizani eski bankka qaytaradi va uni o‘sha yerda moslashtiradi.',
  'Списание распределено вручную как отдельный расход.': 'Chiqim qo‘lda alohida xarajat sifatida taqsimlangan.',
  'Выписка пока не сходится с учётом. Если раньше по этому счёту есть выписки с незакрытыми списаниями, закройте их и проверьте заново, иначе сопоставьте строку вручную.':
   'Ko‘chirma hozircha hisob bilan mos kelmaydi. Agar bu hisob bo‘yicha avvalroq yopilmagan chiqimli ko‘chirmalar bo‘lsa, ularni yoping va qayta tekshiring, aks holda satrni qo‘lda moslashtiring.',

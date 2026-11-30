@@ -407,16 +407,19 @@ def _remember_fee_category(s, category_id, user):
     log(s, user, 'Настроена статья банковских комиссий', 'setting', key, str(category_id))
 
 
-def _posting_summary(s, batch, lines, account, rows, *, posted_ids=(), scope='preview', balances=None):
+def _posting_summary(s, batch, lines, account, rows, *, posted_ids=(), scope='preview', balances=None, accounted=None):
     """Account for every source movement without making disputed cash spendable.
 
     `balances(batch, account) -> (opening_matches, ledger_closing)` may supply the two journal figures already
-    computed from the same session state (2.41.0 bank move: one query instead of two ledger scans per statement)."""
+    computed from the same session state (2.41.0 bank move: one query instead of two ledger scans per statement).
+    `accounted` may supply accounted_line_ids(s, lines, account) computed from the same state (2.41.0 company-wide
+    «Закрыть оплаченные»: reads prefetched once for every statement)."""
     def empty():
         return {'count': 0, 'credit_total': 0, 'debit_total': 0}
     groups = {key: empty() for key in ('ready', 'posted', 'pending', 'linked')}
     by_id = {line.id: line for line in lines}
-    accounted = accounted_line_ids(s, lines, account)
+    if accounted is None:
+        accounted = accounted_line_ids(s, lines, account)
     states = {}
     for row in rows:
         line = by_id[row['id']]

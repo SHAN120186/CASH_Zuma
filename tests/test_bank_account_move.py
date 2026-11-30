@@ -8,7 +8,7 @@
 import hashlib
 import json
 import unittest
-from datetime import timedelta
+from datetime import datetime, timedelta
 from unittest.mock import patch
 
 from fastapi import HTTPException
@@ -619,6 +619,80 @@ class BankAccountMoveTests(payment_account.PaymentAccountTests):
         self.assertIn('negative_carry', self.codes(review))
         self.assertFalse(review['checked'])
         self.assertEqual(self.commit('e' * 64, bank_balance=self.bank).status_code, 409)
+
+    def request_on_the_new_bank(self):
+        """An approved request already moved to the new bank (2.40 «Сменить банк оплаты»), approved long ago."""
+        rid = self.approved_request('600', account=self.new)
+        with unit(True) as s:
+            s.get(PaymentRequest, rid).approved_at = datetime.combine(self.day(20), datetime.min.time())
+        self.hide(self.old)
+        return rid
+
+    def closing_paid(self, client):
+        response = client[0].post('/api/bank-statements/request-links/company/preview', headers=client[1], json={})
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    def test_old_card_debit_of_a_request_on_another_bank_names_the_request(self):
+        """Neither the move nor «Закрыть оплаченные» closes it: the request goes back to the old bank."""
+        from app import requests_api
+        rid = self.request_on_the_new_bank()
+        october, (line_id,) = self.batch(self.old, self.day(10), self.day(6), 100_000_000,
+                                         [self.line('out', 60_000, self.day(7))])
+        with unit(True) as s:
+            s.get(BankStatementLine, line_id).purpose = f'Оплата по заявке CF-{rid:05d}'
+        self.batch(self.old, self.day(4), self.day(1), 99_940_000)
+
+        def blocker():
+            review = self.checked(bank_balance='999400.00')
+            item, = [item for item in review['blockers'] if item['code'].startswith('old_pending')]
+            self.assertFalse(review['can_commit'])
+            return item
+
+        item = blocker()
+        self.assertEqual((item['code'], item['params']['number'], item['params']['batch']),
+                         ('old_pending_request', f'CF-{rid:05d}', str(october)))
+        self.assertIn(f'по заявке CF-{rid:05d}', item['text'])
+        self.assertIn('возвращает заявку на старый банк', item['text'])
+        self.assertNotIn('Закрыть оплаченные', item['text'])
+        # Without the number: the same amount and payee INN after the approval.
+        with unit(True) as s:
+            s.get(BankStatementLine, line_id).purpose = 'Оплата поставки по договору 7/2026'
+        item = blocker()
+        self.assertEqual((item['code'], item['params']['number']), ('old_pending_request', f'CF-{rid:05d}'))
+        # A request the mover does not see is not named.
+        real = requests_api.can_view_request
+        with patch.object(requests_api, 'can_view_request', lambda s, user, r: r.id != rid and real(s, user, r)):
+            item = blocker()
+        self.assertEqual(item['code'], 'old_pending_other_bank')
+        self.assertNotIn('number', item['params'])
+        self.assertNotIn(f'CF-{rid:05d}', item['text'])
+        # A number of another request, or a debit before the approval, keeps the general text.
+        with unit(True) as s:
+            s.get(BankStatementLine, line_id).purpose = f'Оплата по заявке CF-{rid + 1000:05d}'
+        self.assertEqual(blocker()['code'], 'old_pending_debits')
+        with unit(True) as s:
+            s.get(BankStatementLine, line_id).purpose = 'Оплата поставки по договору 7/2026'
+            s.get(PaymentRequest, rid).approved_at = datetime.combine(self.day(6), datetime.min.time())
+        self.assertEqual(blocker()['code'], 'old_pending_debits')
+
+    def test_request_whose_old_card_debit_predates_the_cutoff_is_not_sent_to_the_move(self):
+        accountant = self.make_user('accountant', 'payer_acc')
+        rid = self.request_on_the_new_bank()
+        debit = self.entry(self.old, 'out', 60_000, self.day(7))
+        _, (line_id,) = self.batch(self.old, self.day(10), self.day(6), 100_000_000,
+                                   [self.line('out', 60_000, self.day(7), 'auto_outgoing_posted', ledger=debit)])
+        self.batch(self.old, self.day(4), self.day(1), 99_940_000)
+        stuck, = self.closing_paid(accountant)['stuck']
+        self.assertEqual((stuck['request_id'], stuck['line_id'], stuck['action'], stuck['hint']),
+                         (rid, line_id, 'move_operations', ''), 'no move yet: the cutoff is not known')
+        self.run_move(bank_balance='999400.00')
+        stuck, = self.closing_paid(accountant)['stuck']
+        self.assertEqual((stuck['request_id'], stuck['line_id'], stuck['action']), (rid, line_id, 'before_cutoff'))
+        self.assertEqual(stuck['hint'], 'Списание учтено выпиской старого банка до даты переноса — перенос операций '
+                                        'его не закроет. Финансовый директор возвращает заявку на старый банк и '
+                                        'сопоставляет её там.')
+        self.assertTrue(self.checked(bank_balance='999400.00')['nothing'], 'a repeat move has nothing to transfer')
 
     def test_old_statement_pinned_to_a_moved_payment_blocks(self):
         self.scenario()

@@ -38,7 +38,6 @@ def classify_reprocess_payments(s, batch, lines, account, user, context=None):
     sections = getattr(user, '_sections', None)
     if sections is not None and sections.get('requests') == 'hidden':
         return {}
-    index = None
     if context is None:
         requests = list(s.scalars(select(PaymentRequest).where(PaymentRequest.account_id == account.id)))
         days = {line.date for line in lines if line.direction == 'out'}
@@ -52,15 +51,17 @@ def classify_reprocess_payments(s, batch, lines, account, user, context=None):
         requests = context['requests'].get(account.id, [])
         debits = context['debits'].get(account.id, set())
         previous = [other for other in context['lines'].get(account.id, []) if other.batch_id != batch.id]
-        index = {}
-        for req in requests:
-            index.setdefault((req.amount, req.counterparty_inn), []).append(req)
+    # Every pair (and every debit named before approval) needs the request's amount and payee INN: look them up
+    # by that key instead of comparing every line with every request of the account.
+    index = {}
+    for req in requests:
+        index.setdefault((req.amount, req.counterparty_inn), []).append(req)
     old_request_ids = {other.request_id for other in previous if other.request_id is not None}
     old_request_ids.update(line.request_id for line in lines if line.request_id is not None)
     all_lines = list(lines) + previous
 
     def pool(line):
-        return requests if index is None else index.get((line.amount, line.correspondent_inn), ())
+        return index.get((line.amount, line.correspondent_inn), ())
     # All statuses, including hidden and already associated records, count
     # towards ambiguity, just as on the first statement import. The CF key
     # (2.40.0) adds approved requests named alone in the purpose, paid by the
