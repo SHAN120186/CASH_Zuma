@@ -37,6 +37,12 @@ POLICY = 'existing_bank_debit_to_approved_request_no_new_ledger_v1'
 # Lines whose bank debit is still open for review count towards ambiguity: if
 # such a line could also be the payment of the request, linking is unsafe.
 OPEN_STATUSES = ('review', 'reviewed', 'ambiguous_duplicate')
+MANY_REQUESTS = 'К списанию подходят несколько заявок.'
+MANY_DEBITS = 'К заявке подходят несколько списаний.'
+NOT_MUTUAL = 'Совпадение не взаимно однозначное.'
+# 2.41.0: these reasons come after every substantive check of a pair; only the
+# choice between several valid candidates is missing (the payer check follows them).
+AMBIGUOUS = frozenset({MANY_REQUESTS, MANY_DEBITS, NOT_MUTUAL})
 
 
 class LinkConfirm(BaseModel):
@@ -166,15 +172,31 @@ def _strict_counts(lines, requests):
     return per_line, per_request
 
 
-def _candidates(s, user, batch, account):
-    lines = list(s.scalars(select(BankStatementLine).where(BankStatementLine.batch_id == batch.id)
-        .order_by(BankStatementLine.date, BankStatementLine.line, BankStatementLine.id)))
+def _candidates(s, user, batch, account, ctx=None):
+    """Pairs of posted debits of one statement with approved requests of its account.
+
+    ``ctx`` (2.41.0, «Закрыть оплаченные по выпискам») carries the same reads
+    prefetched once for the whole company: ``lines`` {batch_id: lines ordered
+    by date, line, id}, ``accounted`` {batch_id: ids}, ``entries`` (active,
+    not deleted), ``requests`` {account_id: approved requests by id},
+    ``visible`` (request ids), ``others`` {account_id: lines}, ``blocked``,
+    ``unknown``, ``names`` and ``payer`` {request_id: reason}. The rules and
+    the reasons are the same with and without it.
+    """
+    if ctx is None:
+        lines = list(s.scalars(select(BankStatementLine).where(BankStatementLine.batch_id == batch.id)
+            .order_by(BankStatementLine.date, BankStatementLine.line, BankStatementLine.id)))
+    else:
+        lines = ctx['lines'].get(batch.id, [])
     posted = [line for line in lines if line.status == 'auto_outgoing_posted' and line.direction == 'out'
               and line.request_id is None and line.ledger_id is not None]
     if not posted:
         return []
-    accounted = accounted_line_ids(s, lines, account)
-    entries = _active_entries(s, {line.ledger_id for line in posted})
+    if ctx is None:
+        accounted = accounted_line_ids(s, lines, account)
+        entries = _active_entries(s, {line.ledger_id for line in posted})
+    else:
+        accounted, entries = ctx['accounted'][batch.id], ctx['entries']
     offered = []
     for line in posted:
         entry = entries.get(line.ledger_id)
@@ -187,10 +209,13 @@ def _candidates(s, user, batch, account):
         offered.append((line, entry))
     if not offered:
         return []
-    requests = [req for req in s.scalars(select(PaymentRequest).where(PaymentRequest.account_id == account.id,
-        PaymentRequest.status == 'approved').order_by(PaymentRequest.id))]
-    # Hidden requests still count towards ambiguity; they are just never shown.
-    visible = {req.id for req in requests if can_view_request(s, user, req)}
+    if ctx is None:
+        requests = [req for req in s.scalars(select(PaymentRequest).where(PaymentRequest.account_id == account.id,
+            PaymentRequest.status == 'approved').order_by(PaymentRequest.id))]
+        # Hidden requests still count towards ambiguity; they are just never shown.
+        visible = {req.id for req in requests if can_view_request(s, user, req)}
+    else:
+        requests, visible = ctx['requests'].get(account.id, []), ctx['visible']
     pairs = []
     for line, entry in offered:
         numbers = _request_ids(line)
@@ -201,24 +226,30 @@ def _candidates(s, user, batch, account):
     if not pairs:
         return []
     per_line, _ = _strict_counts([line for line, _ in offered], requests)
-    others = list(s.scalars(select(BankStatementLine).join(BankStatementBatch,
-        BankStatementBatch.id == BankStatementLine.batch_id).where(
-        BankStatementBatch.status == 'committed', BankStatementLine.account_id == account.id,
-        BankStatementLine.direction == 'out', BankStatementLine.include_in_daily.is_(True),
-        BankStatementLine.request_id.is_(None),
-        or_(BankStatementLine.status == 'auto_outgoing_posted', BankStatementLine.status.in_(OPEN_STATUSES)))))
+    if ctx is None:
+        others = list(s.scalars(select(BankStatementLine).join(BankStatementBatch,
+            BankStatementBatch.id == BankStatementLine.batch_id).where(
+            BankStatementBatch.status == 'committed', BankStatementLine.account_id == account.id,
+            BankStatementLine.direction == 'out', BankStatementLine.include_in_daily.is_(True),
+            BankStatementLine.request_id.is_(None),
+            or_(BankStatementLine.status == 'auto_outgoing_posted', BankStatementLine.status.in_(OPEN_STATUSES)))))
+    else:
+        others = ctx['others'].get(account.id, [])
     paired = {req.id: req for _, _, req in pairs}
     _, per_request = _strict_counts(others, paired.values())
-    blocked = _blocked_requests(s, list(paired))
-    unknown = unallocated_id(s, 'out')
-    names = {c.id: c.name for c in s.scalars(select(Category).where(
-        Category.id.in_({entry.category_id for _, entry, _ in pairs} | {req.category_id for req in paired.values()})))}
-    payer = {}
-    for req in paired.values():
-        try:
-            check_payer(s, user, req)
-        except HTTPException as exc:
-            payer[req.id] = str(exc.detail)
+    if ctx is None:
+        blocked = _blocked_requests(s, list(paired))
+        unknown = unallocated_id(s, 'out')
+        names = {c.id: c.name for c in s.scalars(select(Category).where(
+            Category.id.in_({entry.category_id for _, entry, _ in pairs} | {req.category_id for req in paired.values()})))}
+        payer = {}
+        for req in paired.values():
+            try:
+                check_payer(s, user, req)
+            except HTTPException as exc:
+                payer[req.id] = str(exc.detail)
+    else:
+        blocked, unknown, names, payer = ctx['blocked'], ctx['unknown'], ctx['names'], ctx['payer']
     rows = []
     for line, entry, req in pairs:
         numbers = _request_ids(line)
@@ -240,9 +271,9 @@ def _candidates(s, user, batch, account):
         elif req.id in blocked:
             reason = blocked[req.id]
         elif per_line[line.id] > 1:
-            reason = 'К списанию подходят несколько заявок.'
+            reason = MANY_REQUESTS
         elif per_request[req.id] > 1:
-            reason = 'К заявке подходят несколько списаний.'
+            reason = MANY_DEBITS
         elif req.id in payer:
             reason = payer[req.id]
         rows.append({'line_id': line.id, 'ledger_id': entry.id, 'request_id': req.id, 'number': _number(req.id),
@@ -260,7 +291,7 @@ def _candidates(s, user, batch, account):
     requests_used = Counter(row['request_id'] for row in ready)
     for row in ready:
         if lines_used[row['line_id']] > 1 or requests_used[row['request_id']] > 1:
-            row['status'] = 'blocked'; row['reason'] = 'Совпадение не взаимно однозначное.'
+            row['status'] = 'blocked'; row['reason'] = NOT_MUTUAL
     return rows
 
 
@@ -309,6 +340,42 @@ def _review(s, user, batch, account):
         'ready_count': sum(row['status'] == 'ready' for row in rows),
         'blocked_count': sum(row['status'] != 'ready' for row in rows),
         'linked': _linked(s, user, batch, account), 'can_link': can_link(user), 'can_unlink': can_unlink(user)}
+
+
+def _link_one(s, user, row, batch, account, reason, extra=None):
+    """Link one shown pair; the caller owns the savepoint and the signed preview.
+
+    ``extra`` (2.41.0) adds fields to the link audit, e.g. a company-wide or a
+    manual choice; without it the audit is exactly the per-statement one.
+    """
+    req = get(s, PaymentRequest, row['request_id'])
+    entry = get(s, Ledger, row['ledger_id'])
+    line = get(s, BankStatementLine, row['line_id'])
+    check_payer(s, user, req)
+    before = entry.category_id
+    # Moving the debit into the request's article spends its budget,
+    # exactly as paying the request would. When a rule already put
+    # it there, the article's spending does not change.
+    budget = None
+    if before != req.category_id:
+        budget = enforce_payment_budget(s, req, account, entry.date)
+    entry.request_id = req.id
+    entry.category_id = req.category_id
+    req.status = 'paid'
+    line.request_id = req.id
+    line.status = 'manual_paid'
+    line.reason = ''
+    s.flush()
+    log(s, user, 'Оплата заявки', 'request', req.id,
+        f'операция {entry.id}; {money(entry.amount)} {account.currency}; документ: {entry.reference}; '
+        f'привязано учтённое списание выписки')
+    log(s, user, LINK_ACTION, 'bank_statement_line', line.id, json.dumps({
+        'batch_id': batch.id, 'request_id': req.id, 'ledger_id': entry.id,
+        'before_category_id': before, 'category_id': entry.category_id,
+        'request_version': row['request_version'], 'bank_date': str(entry.date),
+        'amount': money(entry.amount), 'currency': account.currency,
+        'budget_over': bool(budget and budget['over']), 'reason': reason, **(extra or {})}, ensure_ascii=False))
+    return {'line_id': line.id, 'request_id': req.id, 'number': row['number']}
 
 
 @router.get('/api/bank-statements/request-links/batches')
@@ -363,34 +430,7 @@ def commit_request_links(id: int, data: LinkConfirm, request: Request):
         for row in sorted((ready[line_id] for line_id in data.line_ids), key=lambda r: (r['date'], r['line_id'])):
             try:
                 with s.begin_nested():
-                    req = get(s, PaymentRequest, row['request_id'])
-                    entry = get(s, Ledger, row['ledger_id'])
-                    line = get(s, BankStatementLine, row['line_id'])
-                    check_payer(s, user, req)
-                    before = entry.category_id
-                    # Moving the debit into the request's article spends its budget,
-                    # exactly as paying the request would. When a rule already put
-                    # it there, the article's spending does not change.
-                    budget = None
-                    if before != req.category_id:
-                        budget = enforce_payment_budget(s, req, account, entry.date)
-                    entry.request_id = req.id
-                    entry.category_id = req.category_id
-                    req.status = 'paid'
-                    line.request_id = req.id
-                    line.status = 'manual_paid'
-                    line.reason = ''
-                    s.flush()
-                    log(s, user, 'Оплата заявки', 'request', req.id,
-                        f'операция {entry.id}; {money(entry.amount)} {account.currency}; документ: {entry.reference}; '
-                        f'привязано учтённое списание выписки')
-                    log(s, user, LINK_ACTION, 'bank_statement_line', line.id, json.dumps({
-                        'batch_id': batch.id, 'request_id': req.id, 'ledger_id': entry.id,
-                        'before_category_id': before, 'category_id': entry.category_id,
-                        'request_version': row['request_version'], 'bank_date': str(entry.date),
-                        'amount': money(entry.amount), 'currency': account.currency,
-                        'budget_over': bool(budget and budget['over']), 'reason': data.reason}, ensure_ascii=False))
-                    linked.append({'line_id': line.id, 'request_id': req.id, 'number': row['number']})
+                    linked.append(_link_one(s, user, row, batch, account, data.reason))
             except HTTPException as exc:
                 failed.append({'line_id': row['line_id'], 'request_id': row['request_id'], 'number': row['number'],
                                'reason': str(exc.detail)})

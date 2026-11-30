@@ -142,14 +142,20 @@ def matching_payment_date(line, entry):
              and line.request_id is not None and line.classification == f'paid:{entry.date}'))
 
 
-def accounted_line_ids(s, lines, account):
-    """Bank rows backed by a unique, active ledger movement on the correct side."""
+def accounted_line_ids(s, lines, account, *, entries=None, deleted=None):
+    """Bank rows backed by a unique, active ledger movement on the correct side.
+
+    ``entries`` ({id: active effective_cashflows row}) and ``deleted`` (2.41.0)
+    are the same reads prefetched once for many statements; the rules do not change.
+    """
     from collections import Counter
     from .services import deleted_ledger_ids, effective_cashflows
-    ids = {line.ledger_id for line in lines if line.ledger_id is not None}
-    entries = {entry.id: entry for entry in s.scalars(effective_cashflows(s).where(
-        Ledger.id.in_(ids)))} if ids else {}
-    deleted = deleted_ledger_ids(s)
+    if entries is None:
+        ids = {line.ledger_id for line in lines if line.ledger_id is not None}
+        entries = {entry.id: entry for entry in s.scalars(effective_cashflows(s).where(
+            Ledger.id.in_(ids)))} if ids else {}
+    if deleted is None:
+        deleted = deleted_ledger_ids(s)
     ties = Counter((line.ledger_id, line.direction) for line in lines if line.ledger_id is not None)
     from .bank_statement_cash_funding import MATCHED as FUNDING_MATCHED, accounted_funding_line_ids
     result = accounted_funding_line_ids(s, lines, account)
