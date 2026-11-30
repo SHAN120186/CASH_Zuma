@@ -280,6 +280,32 @@ class ClosePaidTests(RequestLinkTests):
         self.assertEqual(matched.status_code, 200, matched.text)
         self.assertEqual(self.whole()['manual'], [])
 
+    def test_payment_is_not_one_click_while_a_posted_debit_also_claims_the_request(self):
+        """One-to-one across both kinds: the request is a manual link candidate of another posted debit."""
+        batch, line_id, rid = self.review_line_with_number()
+        later = date.fromisoformat(self.date) + timedelta(days=1)
+        _, posted_line, posted_entry = self.statement_row(period_from=later, period_to=later)
+        with unit(True) as s:
+            s.get(BankStatementLine, posted_line).date = later
+            s.get(Ledger, posted_entry).date = later
+        before = self.ledger_snapshot()
+        preview = self.whole()
+        self.assertEqual(preview['ready'], [], 'the request has two candidate debits')
+        by_kind = {row['kind']: row for row in preview['manual']}
+        self.assertEqual(sorted(by_kind), ['link', 'match'])
+        self.assertEqual((by_kind['link']['line_id'], [c['request_id'] for c in by_kind['link']['candidates']]),
+                         (posted_line, [rid]))
+        self.assertEqual((by_kind['match']['line_id'], by_kind['match']['reason'], [c['request_id'] for c in by_kind['match']['candidates']]),
+                         (line_id, 'Совпадение не взаимно однозначное.', [rid]))
+        self.assertEqual(self.close(preview, line_ids=[], pay_line_ids=[line_id]).status_code, 409)
+        self.assertEqual(self.ledger_snapshot(), before)
+        # A person chooses the posted debit: no new operation, and the review line is no longer a payment of it.
+        result = self.close(preview, line_ids=[], pay_line_ids=[], pairs=[{'line_id': posted_line, 'request_id': rid}])
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.json()['manual_linked'], 1)
+        self.assertEqual(self.ledger_snapshot(), before)
+        self.assertEqual(self.whole()['ready'], [])
+
     def test_debit_named_before_approval_stays_blocked(self):
         batch, line_id, rid = self.review_line_with_number()
         with unit(True) as s:
@@ -288,6 +314,28 @@ class ClosePaidTests(RequestLinkTests):
         self.assertEqual((preview['ready'], preview['manual']), ([], []))
         self.assertEqual([(row['kind'], row['line_id'], row['reason']) for row in preview['blocked']],
                          [('pay', line_id, 'Банк списал раньше утверждения заявки. Сопоставьте строку вручную.')])
+
+    def test_planned_date_debit_before_approval_is_not_offered_as_one_click(self):
+        """The planned-date key has no approval check, but the payment itself refuses an earlier bank date."""
+        rid = self.approved_request()
+        with unit(True) as s:
+            s.get(PaymentRequest, rid).due_date = date.fromisoformat(self.date) + timedelta(days=3)
+        batch = self.posted()
+        with unit(True) as s:
+            line = s.scalar(select(BankStatementLine).where(BankStatementLine.batch_id == batch,
+                                                            BankStatementLine.document_number == 'OTH001'))
+            self.assertEqual((line.status, line.ledger_id), ('review', None))
+            line_id = line.id
+            req = s.get(PaymentRequest, rid)
+            req.due_date = date.fromisoformat(self.date)
+            req.approved_at = now() + timedelta(days=1)
+        before = self.ledger_snapshot()
+        preview = self.whole()
+        self.assertEqual((preview['ready'], preview['manual']), ([], []))
+        self.assertEqual([(row['kind'], row['line_id'], row['request_id'], row['reason']) for row in preview['blocked']],
+                         [('pay', line_id, rid, 'Банк списал раньше утверждения заявки. Сопоставьте строку вручную.')])
+        self.assertEqual(self.close(preview, line_ids=[], pay_line_ids=[line_id]).status_code, 409)
+        self.assertEqual(self.ledger_snapshot(), before)
 
     # ---------------------------------------------------------------- manual choice
     def test_manual_pair_only_for_an_ambiguous_row_and_one_to_one(self):

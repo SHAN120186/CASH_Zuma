@@ -294,7 +294,9 @@ def _pay_rows(s, user, ctx, pay, pay_context, skipped, blocked, manual):
             decision = decisions.get(line.id) or {}
             if decision.get('status') == 'auto_pay_candidate':
                 req = by_id[decision['request_id']]
-                stop = ctx['blocked'].get(req.id) or ctx['payer'].get(req.id) or ''
+                # The planned-date key does not look at the approval; post_ledger refuses a bank date before it.
+                early = line.date < local_date(req.approved_at or req.created_at)
+                stop = (PREDATES_APPROVAL if early else '') or ctx['blocked'].get(req.id) or ctx['payer'].get(req.id) or ''
                 if summary['partial_allowed'] or stop:
                     rows.append({'kind': 'pay', **_place(batch, account), **_line_fields(line), 'ledger_id': None,
                         'request_id': req.id, 'number': _number(req.id), 'request_version': decision['request_version'],
@@ -350,8 +352,13 @@ def _rows(s, user, eligible, approved, visible, accounts, categories):
             # A person allocated this debit to the article as a separate expense (as in payment_guards).
             row['status'], row['reason'] = 'blocked', ALLOCATED
     ready = [row for row in ready if row['status'] == 'ready']
-    lines_used = Counter(row['line_id'] for row in ready)
-    requests_used = Counter(row['request_id'] for row in ready)
+    # One-to-one across both kinds and every statement: a posted debit that is a valid link
+    # candidate apart from the choice (it goes to the manual list) still claims its request, so
+    # a review line of the same request is not paid in one click either.
+    claims = ready + [row for row in link_rows if row['status'] != 'ready' and row['reason'] in MANUAL_REASONS
+                      and row['request_id'] not in ctx['payer']]
+    lines_used = Counter(row['line_id'] for row in claims)
+    requests_used = Counter(row['request_id'] for row in claims)
     for row in ready:
         if lines_used[row['line_id']] > 1 or requests_used[row['request_id']] > 1:
             row['status'], row['reason'] = 'blocked', NOT_MUTUAL
