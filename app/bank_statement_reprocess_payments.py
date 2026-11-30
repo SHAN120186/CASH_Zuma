@@ -97,6 +97,16 @@ def classify_reprocess_payments(s, batch, lines, account, user, context=None):
             continue
         result[line.id] = {'status': 'auto_pay_candidate', 'reason': '',
                            'request_id': req.id, 'request_version': req.version}
+    # 2.41.3: a debit already recorded by hand on another bank card of the company is not paid a second time.
+    paying = [line for line in lines if result.get(line.id, {}).get('status') == 'auto_pay_candidate']
+    if paying:
+        if context is not None and 'elsewhere' in context:
+            found = {line.id: context['elsewhere'][line.id] for line in paying if line.id in context['elsewhere']}
+        else:
+            from .bank_statement_other_card import manual_elsewhere
+            found = manual_elsewhere(s, account, paying, user, owner_inn=batch.owner_inn)
+        for line_id, item in found.items():
+            result[line_id] = {'status': 'review', 'reason': item['reason'], 'other_card': True}
     return result
 
 

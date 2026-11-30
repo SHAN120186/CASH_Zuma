@@ -260,7 +260,18 @@ def _context(s, user, eligible, approved, visible, names):
             for entry in s.scalars(effective_cashflows(s).where(Ledger.account_id == account_id,
                     Ledger.kind.in_(('out', 'transfer')), Ledger.date.in_(chunk))):
                 debits[account_id].add((entry.date, entry.amount))
-    return ctx, pay, {'requests': every, 'lines': committed, 'debits': debits}
+    # 2.41.3: open debits that repeat an operation recorded by hand on another bank card — one read per account.
+    from .bank_statement_other_card import manual_elsewhere
+    elsewhere, grouped = {}, defaultdict(list)
+    for batch, account in pay:
+        grouped[account.id].append((batch, account))
+    for items in grouped.values():
+        account = items[0][1]
+        owner = next((batch.owner_inn for batch, _ in items if batch.owner_inn), '')
+        elsewhere.update(manual_elsewhere(s, account, [line for batch, _ in items for line in lines[batch.id]
+                                                       if _is_open(line)], user, owner_inn=owner))
+    ctx['elsewhere'] = elsewhere
+    return ctx, pay, {'requests': every, 'lines': committed, 'debits': debits, 'elsewhere': elsewhere}
 
 
 # ---------------------------------------------------------------- rows of a payer
@@ -301,10 +312,15 @@ def _pay_rows(s, user, ctx, pay, pay_context, skipped, blocked, manual):
         summary = _posting_summary(s, batch, lines, account, [_line_data(line) for line in lines], scope='result',
                                    balances=ctx['journal'], accounted=ctx['accounted'][batch.id])
         decisions = classify_reprocess_payments(s, batch, lines, account, user, context=pay_context)
+        choices = []
         for line in lines:
             if not _is_open(line):
                 continue
             decision = decisions.get(line.id) or {}
+            if decision.get('other_card'):
+                # 2.41.3: the debit repeats an operation recorded by hand on another bank card of the company.
+                blocked.append(_blocked({'kind': 'pay', **_place(batch, account), **_line_fields(line)}, decision['reason']))
+                continue
             if decision.get('status') == 'auto_pay_candidate':
                 req = by_id[decision['request_id']]
                 # The planned-date key does not look at the approval; post_ledger refuses a bank date before it.
@@ -327,6 +343,12 @@ def _pay_rows(s, user, ctx, pay, pay_context, skipped, blocked, manual):
                 continue
             row = _match_row(batch, account, line, NOT_AUTOMATIC if summary['partial_allowed'] else NOT_RECONCILED, ctx)
             if row:
+                choices.append((line, row))
+        # 2.41.3: nor is a person offered to pay it a second time.
+        for line, row in choices:
+            if line.id in ctx['elsewhere']:
+                blocked.append(_blocked(row, ctx['elsewhere'][line.id]['reason']))
+            else:
                 manual.append(row)
     return rows
 

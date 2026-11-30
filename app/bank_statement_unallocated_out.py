@@ -117,6 +117,10 @@ def classify_unallocated_out(s, batch, lines, account, user, outgoing_category_i
     known_accounts = {item.account_number for item in s.scalars(select(BankStatementBatch).where(
         BankStatementBatch.status == 'committed', BankStatementBatch.company_id == batch.company_id))}
     known_accounts.add(batch.account_number)
+    # 2.41.3: G1 also covers every operation recorded by hand on another bank card (not only a request there): the
+    # payment, transfer or other debit of the same amount (and payee INN) within ±10 days, not linked to any statement.
+    from .bank_statement_other_card import manual_elsewhere
+    elsewhere = manual_elsewhere(s, account, rows, user, owner_inn=batch.owner_inn, numbers=known_accounts)
     decisions = {}
     posted_statuses = {'auto_outgoing_posted','other_matched','auto_paid','paid_match','manual_paid',
                        'manual_match','auto_fee_posted','fee_matched','auto_interest_posted','interest_matched','historical_request_paid'}
@@ -146,6 +150,8 @@ def classify_unallocated_out(s, batch, lines, account, user, outgoing_category_i
             result['reason'] = 'Возможный повтор выписки требует проверки.'; continue
         if line.classification not in ('','unresolved','other'):
             result['reason'] = 'Выбранное назначение операции требует проверки.'; continue
+        if line.id in elsewhere:
+            result.update(reason=elsewhere[line.id]['reason'], other_card=True); continue
         if not allowed:
             result['reason'] = 'Для проведения списания нужно право записи операций.'; continue
         if not opening_ok:

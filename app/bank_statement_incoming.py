@@ -187,6 +187,14 @@ def classify_incoming(s, batch, lines, account, user, income_category_id=None, u
             result['reason'] = 'Для поступления не выбрана действующая статья.'; continue
         result.update(status='income_candidate', category_id=category_id,
                       receipt_id=receipt.id if receipt else None)
+    # 2.41.3: an income or own transfer recorded by hand on another bank card of the company (same amount, ±10 days,
+    # not linked to any statement) is not posted a second time; a link to this card's own row is kept.
+    held = [line for line in rows if decisions[line.id]['status'] in ('income_candidate', 'review')]
+    if held:
+        from .bank_statement_other_card import manual_elsewhere
+        for line_id, found in manual_elsewhere(s, account, held, user, owner_inn=batch.owner_inn).items():
+            decisions[line_id] = {'status': 'review', 'reason': found['reason'], 'category_id': None,
+                                  'receipt_id': None, 'ledger_id': None, 'other_card': True}
     # One pre-existing transaction cannot satisfy two different bank lines.
     ledger_counts = Counter(item['ledger_id'] for item in decisions.values()
                             if item['ledger_id'] is not None)
