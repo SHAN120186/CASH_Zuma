@@ -2308,6 +2308,45 @@ class BankAccountMoveTests(payment_account.PaymentAccountTests):
         with unit() as s:
             self.assertEqual(s.get(Receipt, receipt_id).status, 'received')
 
+    # ---------------------------------------------------------------- 14. 2.41.5: последний результат
+    def test_the_latest_check_and_move_are_kept_for_their_user_only(self):
+        """2.41.5: a check or a move that outlives the client's wait still finishes; its user reads the answer back.
+        Another user sees nothing, a refusal is kept as a refusal, and an old answer never moves anything by itself."""
+        from app import bank_account_move
+        bank_account_move._LAST.clear()
+        self.scenario()
+        finance = self.stage_user('finance')
+        director = self.stage_user('director')
+        last = lambda client: client[0].get('/api/ledger/bank-move/last', headers=client[1])
+        self.assertEqual((last(finance).status_code, last(finance).json()), (200, {'preview': None, 'commit': None}))
+
+        review = self.checked(bank_balance=self.bank)
+        kept = last(finance).json()
+        self.assertEqual(kept['preview']['reply'], review)
+        self.assertEqual(kept['preview']['input'], self.body(bank_balance=self.bank) | {
+            'accept_old_statement_breaks': False, 'keep_balance': False, 'link_statement': False,
+            'align_target_opening': False, 'delete_source_drafts': False})
+        self.assertIsNone(kept['commit'])
+        self.assertEqual(last(director).json(), {'preview': None, 'commit': None}, 'another user sees nothing')
+
+        state = self.state()
+        refused = self.commit('0' * 64, bank_balance=self.bank)
+        self.assertEqual(refused.status_code, 409, refused.text)
+        self.assertEqual(self.state(), state)
+        self.assertEqual(last(finance).json()['commit']['error'], {'status': 409, 'detail': refused.json()['detail']})
+        self.assertNotIn('token', last(finance).json()['commit']['input'])
+
+        done = self.commit(review['token'], bank_balance=self.bank)
+        self.assertEqual(done.status_code, 200, done.text)
+        kept = last(finance).json()
+        self.assertEqual(kept['commit']['reply'], done.json())
+        self.assertEqual(kept['preview']['reply']['token'], review['token'])
+        again = self.commit(kept['preview']['reply']['token'], bank_balance=self.bank)
+        self.assertEqual(again.status_code, 409, 'a kept answer cannot move anything a second time')
+        self.assertEqual(last(finance).json()['commit']['error']['detail'], again.json()['detail'], 'the latest attempt')
+        records = finance[0].get('/api/ledger/bank-move/records', headers=finance[1]).json()['items']
+        self.assertEqual(len(records), 1, 'the move itself stays in the records')
+
 def load_tests(loader, tests, pattern):
     return unittest.TestSuite(BankAccountMoveTests(name) for name in BankAccountMoveTests.__dict__ if name.startswith('test_'))
 
