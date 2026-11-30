@@ -114,6 +114,10 @@ export default {
     'Avvalgi № {id} konvertatsiya yakunlanmagan. O‘tkazishdan oldin uni yakunlang yoki bekor qiling.',
   'В выписке старого банка № {batch} за {start} — {end} не учтено списание {amount} {currency} от {date}. Закройте его до переноса: «Закрыть оплаченные по выпискам», сопоставление или распределение.':
     'Eski bankning {start} — {end} davridagi № {batch} ko‘chirmasida {date} sanadagi {amount} {currency} yechib olish hisobga olinmagan. O‘tkazishdan oldin uni yoping: «Ko‘chirmalar bo‘yicha to‘langanlarni yopish», solishtirish yoki taqsimlash.',
+  'В выписке старого банка № {batch} за {start} — {end} не учтено списание {amount} {currency} от {date} по заявке {number}, которая уже на другом банке. Перенос операций его не закроет: финансовый директор возвращает заявку на старый банк и сопоставляет её там.':
+    'Eski bankning {start} — {end} davridagi № {batch} ko‘chirmasida {date} sanadagi {amount} {currency} yechib olish hisobga olinmagan, u allaqachon boshqa bankdagi {number} ariza bo‘yicha. Operatsiyalarni o‘tkazish uni yopmaydi: moliya direktori arizani eski bankka qaytaradi va uni o‘sha yerda solishtiradi.',
+  'В выписке старого банка № {batch} за {start} — {end} не учтено списание {amount} {currency} от {date}, похожее на оплату заявки другого банка компании. Перенос операций его не закроет: финансовый директор возвращает заявку на старый банк и сопоставляет её там.':
+    'Eski bankning {start} — {end} davridagi № {batch} ko‘chirmasida {date} sanadagi {amount} {currency} yechib olish hisobga olinmagan, u kompaniyaning boshqa bankidagi ariza to‘loviga o‘xshaydi. Operatsiyalarni o‘tkazish uni yopmaydi: moliya direktori arizani eski bankka qaytaradi va uni o‘sha yerda solishtiradi.',
   'В выписках старого банка до {cutoff} не учтены поступления: {count} на {amount} {currency}. После их проведения повторите перенос.':
     'Eski bank ko‘chirmalarida {cutoff} gacha tushumlar hisobga olinmagan: {count} ta, {amount} {currency}. Ular o‘tkazilgach, o‘tkazishni takrorlang.',
   'Остаток старого банка на конец {date} отрицательный: {amount} {currency}. Перенос невозможен.':

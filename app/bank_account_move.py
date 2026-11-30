@@ -27,12 +27,13 @@ from sqlalchemy import or_, select
 
 from .bank_statement_identity import bank_moves, confirmed_bank_binding, move_key
 from .bank_statement_models import BankStatementBatch, BankStatementLine
+from .bank_statement_request_number import request_numbers
 from .db import Account, CashFunding, Category, Ledger, PaymentRequest, Receipt, Setting, now, unit
 from .request_payment_account import (_account_json, _funds_json, _require_right, _review_statements, hidden_card_ids,
                                       move_approved, request_problems)
 from .security import jwt_key, session_user
-from .services import (account_balance, deleted_ledger_ids, enforce_reservations_after_correction, funds_state, get, log,
-                       money, require_unused_conversion_document, today)
+from .services import (account_balance, deleted_ledger_ids, enforce_reservations_after_correction, funds_state, get,
+                       local_date, log, money, require_unused_conversion_document, today)
 
 router = APIRouter()
 POLICY = 'bank_move_v1'
@@ -259,6 +260,35 @@ def _pending(s, sets, lines_by_batch, *, upto=None):
     return [(group['line'], group['batch']) for group in groups.values() if not group['done']]
 
 
+def _other_bank_requests(s, source, debits):
+    """{line id: approved requests on another bank of the company} that an unposted old-card debit seems to pay:
+    the request named by the CF number in the purpose, or (without a number) the same amount and payee INN, not
+    earlier than the approval. A move never transfers such a debit (it predates the cutoff), so the request is
+    returned to the old bank and matched there."""
+    if not debits:
+        return {}
+    named = {number for line in debits for number in request_numbers(line.purpose)}
+    found = {}
+    for column, values in ((PaymentRequest.amount, {line.amount for line in debits}), (PaymentRequest.id, named)):
+        for part in _chunks(values):
+            for req in s.scalars(select(PaymentRequest).join(Account, Account.id == PaymentRequest.account_id).where(
+                    PaymentRequest.status == 'approved', PaymentRequest.account_id != source.id, Account.kind == 'bank',
+                    Account.company_id == source.company_id, Account.currency == source.currency, column.in_(part))):
+                found[req.id] = req
+    result = {}
+    for line in debits:
+        numbers = request_numbers(line.purpose)
+        if numbers:
+            matches = [found[number] for number in sorted(numbers) if number in found]
+        else:
+            matches = [req for req in sorted(found.values(), key=lambda item: item.id)
+                       if req.amount == line.amount and req.counterparty_inn and req.counterparty_inn == line.correspondent_inn
+                       and req.approved_at is not None and line.date >= local_date(req.approved_at)]
+        if matches:
+            result[line.id] = matches
+    return result
+
+
 # ---------------------------------------------------------------- счета и права
 
 def _accounts(s, data):
@@ -478,13 +508,28 @@ def _plan(s, user, source, target, data):
     # ---- непроведённые строки старых выписок
     ready_staying = [b for b in staying if b.status == 'committed' and b.source_ready]
     old_pending = _pending(s, [(ready_staying, source, source.opening_date)], lines_by_batch)
+    elsewhere = _other_bank_requests(s, source, [line for line, _ in old_pending if line.direction == 'out'])
     for line, batch in old_pending:
-        if line.direction == 'out':
+        if line.direction != 'out':
+            continue
+        pending = dict(batch=batch.id, start=_day(batch.period_from), end=_day(batch.period_to), amount=money(line.amount),
+                       currency=source.currency, date=_day(line.date))
+        # «Закрыть оплаченные» and the move cannot close a debit of a request that already sits on another bank.
+        shown = [r for r in elsewhere.get(line.id, []) if can_view_request(s, user, r)]
+        if shown:
+            blockers.append(_item('old_pending_request', 'В выписке старого банка № {batch} за {start} — {end} не учтено '
+                                  'списание {amount} {currency} от {date} по заявке {number}, которая уже на другом банке. '
+                                  'Перенос операций его не закроет: финансовый директор возвращает заявку на старый банк '
+                                  'и сопоставляет её там.', number=', '.join(f'CF-{r.id:05d}' for r in shown), **pending))
+        elif line.id in elsewhere:
+            blockers.append(_item('old_pending_other_bank', 'В выписке старого банка № {batch} за {start} — {end} не учтено '
+                                  'списание {amount} {currency} от {date}, похожее на оплату заявки другого банка компании. '
+                                  'Перенос операций его не закроет: финансовый директор возвращает заявку на старый банк '
+                                  'и сопоставляет её там.', **pending))
+        else:
             blockers.append(_item('old_pending_debits', 'В выписке старого банка № {batch} за {start} — {end} не учтено '
                                   'списание {amount} {currency} от {date}. Закройте его до переноса: «Закрыть оплаченные '
-                                  'по выпискам», сопоставление или распределение.', batch=batch.id,
-                                  start=_day(batch.period_from), end=_day(batch.period_to), amount=money(line.amount),
-                                  currency=source.currency, date=_day(line.date)))
+                                  'по выпискам», сопоставление или распределение.', **pending))
     credits = [line for line, _ in old_pending if line.direction == 'in']
     if credits:
         warnings.append(_item('pending_credits', 'В выписках старого банка до {cutoff} не учтены поступления: {count} на '
