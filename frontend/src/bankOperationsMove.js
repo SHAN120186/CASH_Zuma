@@ -3,6 +3,7 @@
 // параметрами: интерфейс берёт свой шаблон по коду (он переводится), а текст сервера — запасной вариант.
 import {N_} from './i18n/index.js';
 import {ungroupAmount} from './amountInput.js';
+import {toCents, formatCents} from './overview/format.js';
 
 export const TEMPLATES = {
   self_transfer: N_('Перевод между старым и новым банком (операция № {id} от {date}) стал бы переводом на тот же счёт. Удалите его (администратор) до переноса.'),
@@ -54,10 +55,18 @@ export function moveBody(form) {
     accept_old_statement_breaks: form.accept === true};
 }
 
-export function itemText(item, translate) {
+// 2.41.1: суммы в параметрах сервера приходят как «1149090.00»; в карточке они показываются так же, как остальные
+// суммы карточки (группы разрядов, минус «−», UZS без тийинов). Тексты сервера не меняются.
+const MONEY_PARAM = /^-?\d+\.\d{2}$/;
+export function moneyParam(value, currency) {
+  return typeof value === 'string' && MONEY_PARAM.test(value) ? formatCents(toCents(value), currency) : value;
+}
+
+export function itemText(item, translate, currency = '') {
   if (!item) return '';
   const template = TEMPLATES[item.code] || item.template || item.text || '';
   const params = {...(item.params || {})};
+  for (const key of Object.keys(params)) params[key] = moneyParam(params[key], params.currency || currency);
   if (item.code === 'request' && Array.isArray(item.reasons)) params.reasons = item.reasons.map(reason => translate(reason)).join(' ');
   if (item.code === 'binding' && params.detail) params.detail = translate(params.detail);
   if (item.code === 'document_split' && DOCUMENTS.includes(params.document)) params.document = translate(params.document);

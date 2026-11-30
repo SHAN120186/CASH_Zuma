@@ -117,11 +117,11 @@ test('preview, reason and tick, then one signed commit; the success points to cl
   assert.match(page, /Операций: 5/);
   assert.match(page, /Выписок: 2, строк: 6/, 'every moved statement is counted, not only the reconciled ones');
   assert.match(page, /Новых расходов: 0/);
-  assert.match(page, /Сверка с банком на конец 2026-10-20/);
+  assert.match(page, /Сверка с банком на конец 20\.10\.2026/);
   assert.match(page, /Сходится с банком\./);
   assert.match(page, /Учёт совпадёт с банком, когда непроведённые строки выписок будут проведены\./);
   assert.match(page, /CF-00042: списание уже учтено выпиской \(операция № 77\)/);
-  assert.match(page, /В выписках старого банка до 05\.10\.2026 не учтены поступления: 1 на 20\.00 UZS/);
+  assert.match(page, /В выписках старого банка до 05\.10\.2026 не учтены поступления: 1 на 20 UZS/);
   assert.match(page, /Дата — сам день переноса/);
 
   await view.state.commit();
@@ -144,6 +144,7 @@ test('preview, reason and tick, then one signed commit; the success points to cl
   assert.equal(changed.length, 1);
   assert.match(text(view.container), /Операции перенесены на «New synthetic bank»: операций 5, выписок 1\./);
   assert.match(text(view.container), /Закрыть оплаченные по выпискам/);
+  assert.match(text(view.container), /Остаток 1\s200\s000 UZS перенесён датой 05\.10\.2026\./, 'the notice shows dd.mm.yyyy');
   assert.equal(view.state.open, false);
 });
 
@@ -363,4 +364,103 @@ test('the stuck item passes both banks, StatementPaidRequests gets the move righ
   const visibility = app.slice(app.indexOf('async function setCardVisibility'), app.indexOf('const listPageSize'));
   assert.ok(visibility.indexOf('await bootstrap()') > visibility.indexOf('card-visibility'), 'bootstrap after the visibility change');
   assert.ok(visibility.indexOf('await bootstrap()') < visibility.indexOf('await load()'), 'then the page reload');
+});
+
+// 2.41.1: косметика карточки после проверки в браузере.
+test('money in server templates is shown like the other sums of the card; dates and counts stay as sent', () => {
+  const previous = lang.value;
+  try {
+    setLang('ru');
+    const check = {code: 'bank_check', template: TEMPLATES.bank_check, text: 'server text',
+      params: {date: '05.11.2026', expected: '1149090.00', bank: '1149000.00', difference: '-90.00', currency: 'UZS'}};
+    assert.match(itemText(check, tx), /^Остаток по учёту нового банка на конец 05\.11\.2026 с учётом непроведённых строк выписок — 1\s149\s090 UZS, а по банку — 1\s149\s000 UZS\. Разница −90 UZS\.$/);
+    assert.doesNotMatch(itemText(check, tx), /\d\.\d{2} UZS|-\d/, 'no raw decimal strings and no ASCII minus');
+    const statement = {code: 'statement_check', template: TEMPLATES.statement_check, text: 'server text',
+      params: {date: '05.11.2026', statement: '1149090.00', bank: '1149000.00', currency: 'UZS'}};
+    assert.match(itemText(statement, tx), /— 1\s149\s090 UZS, а введено 1\s149\s000 UZS\.$/);
+    // Tiyin stay when they are not zero, and a currency other than UZS keeps two decimals.
+    const usd = {code: 'negative_carry', template: TEMPLATES.negative_carry, params: {date: '04.10.2026', amount: '-1250.50', currency: 'USD'}};
+    assert.match(itemText(usd, tx), /отрицательный: −1\s250,50 USD\./);
+    const credits = {code: 'pending_credits', template: TEMPLATES.pending_credits,
+      params: {cutoff: '05.10.2026', count: '2', amount: '0.00', currency: 'UZS'}};
+    assert.equal(itemText(credits, tx), 'В выписках старого банка до 05.10.2026 не учтены поступления: 2 на 0 UZS. После их проведения повторите перенос.');
+    // Ids and counts are not sums; without a currency in the params the card currency is used.
+    const rows = {code: 'target_rows', template: TEMPLATES.target_rows, params: {date: '05.10.2026', count: '12'}};
+    assert.match(itemText(rows, tx), /с 05\.10\.2026: 12\./);
+    assert.match(itemText({code: 'unknown', template: 'Сумма {amount}', params: {amount: '1500.00'}}, tx, 'UZS'), /^Сумма 1\s500$/);
+    setLang('uz');
+    assert.match(itemText(check, tx), /1\s149\s090 UZS/);
+    assert.match(itemText(check, tx), /−90 UZS/);
+  } finally {setLang(previous);}
+});
+
+test('the card shows dates as dd.mm.yyyy and formatted sums in its blockers', async t => {
+  const previous = lang.value;
+  setLang('ru');
+  t.after(() => setLang(previous));
+  const refused = {...review, can_commit: false, token: null,
+    kept_in_place: [{id: 31, date: '2026-10-07', amount: '15.00', reference: 'SYN-31'}],
+    blockers: [{code: 'bank_check', template: TEMPLATES.bank_check, text: 'server text',
+      params: {date: '20.10.2026', expected: '1149090.00', bank: '1149000.00', difference: '-90.00', currency: 'UZS'}}],
+    bank_check: {...review.bank_check, bank: '1149000.00', ledger: '1149040.00', statement: null, difference: '-90.00', matches: false}};
+  const view = await filled(async () => refused);
+  t.after(view.unmount);
+  await view.state.check();
+  await settle();
+  const page = text(view.container);
+  assert.doesNotMatch(page, /\d{4}-\d{2}-\d{2}/, 'no ISO dates in the card');
+  assert.match(page, /1\s200\s000 UZS переходит на «New synthetic bank» датой 05\.10\.2026\./);
+  assert.match(page, /Даты операций: 06\.10\.2026 — 19\.10\.2026/);
+  assert.match(page, /Операция № 31 от 07\.10\.2026: 15 UZS/);
+  assert.match(page, /New synthetic bank · 20\.10\.2026/);
+  assert.match(page, /Сверка с банком на конец 20\.10\.2026/);
+  assert.match(page, /Доступно на новом счёте на 30\.10\.2026/);
+  assert.match(page, /Выписка № 7 за 06\.10\.2026 — 19\.10\.2026/);
+  const alert = text(find(view.container, node => node.props?.role === 'alert'));
+  assert.match(alert, /— 1\s149\s090 UZS, а по банку — 1\s149\s000 UZS\. Разница −90 UZS\./);
+  const block = find(view.container, node => node.tag === 'section' && String(node.props.class || '').includes('ops-move-block')
+    && /Сверка с банком/.test(text(node)));
+  assert.match(block.props.class, /\bbad\b/);
+  assert.ok(find(block, node => node.tag === 'p' && node.props.class === 'error' && /Разница: −90 UZS/.test(text(node))));
+});
+
+test('a matching bank check is marked good, and the card has styles for both states and room under the top bar', async t => {
+  const previous = lang.value;
+  setLang('ru');
+  t.after(() => setLang(previous));
+  const view = await filled(async () => review);
+  t.after(view.unmount);
+  await view.state.check();
+  await settle();
+  const block = find(view.container, node => node.tag === 'section' && String(node.props.class || '').includes('ops-move-block')
+    && /Сверка с банком/.test(text(node)));
+  assert.match(block.props.class, /\bgood\b/);
+  assert.ok(find(block, node => node.tag === 'p' && node.props.class === 'ops-move-good' && text(node) === 'Сходится с банком.'));
+  const source = readFileSync(new URL('../src/BankOperationsMove.vue', import.meta.url), 'utf8');
+  const style = source.slice(source.indexOf('<style scoped>'));
+  assert.match(style, /\.ops-move\{[^}]*scroll-margin-top:72px/, 'scrollIntoView keeps the title below the 60px sticky top bar');
+  assert.match(style, /\.ops-move-block\.good\{[^}]*var\(--good\)/);
+  assert.match(style, /\.ops-move-block\.bad\{[^}]*var\(--bad\)/);
+  assert.match(style, /\.ops-move-good\{[^}]*color:var\(--good\)/);
+});
+
+test('moved «Не распределено» debits point to closing paid requests after the move', async t => {
+  const previous = lang.value;
+  setLang('ru');
+  t.after(() => setLang(previous));
+  let answer = {...review, moves: {...review.moves, ledger: {...review.moves.ledger, unallocated_debits: 3}}};
+  const view = await filled(async () => answer);
+  t.after(view.unmount);
+  await view.state.check();
+  await settle();
+  const line = 'После переноса откройте «Закрыть оплаченные по выпискам»: списаний «Не распределено» среди переносимых — 3.';
+  assert.ok(find(view.container, node => node.tag === 'p' && text(node) === line), 'one line with the count');
+  setLang('uz');
+  await settle();
+  assert.match(text(view.container), /O‘tkazgandan keyin «Ko‘chirmalar bo‘yicha to‘langanlarni yopish»ni oching: .*— 3\./);
+  setLang('ru');
+  answer = {...review, moves: {...review.moves, ledger: {...review.moves.ledger, unallocated_debits: 0}}};
+  await view.state.check();
+  await settle();
+  assert.doesNotMatch(text(view.container), /Не распределено/, 'no line without such debits');
 });

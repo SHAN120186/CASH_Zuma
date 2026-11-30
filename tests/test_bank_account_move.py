@@ -560,6 +560,24 @@ class BankAccountMoveTests(payment_account.PaymentAccountTests):
             record = json.loads(s.get(Setting, move_key(self.company, self.old)).value)
         self.assertEqual([run['carry_amount'] for run in record['runs']], ['1200000.00', '20.00'])
 
+    def test_repeat_check_does_not_count_what_the_earlier_move_brought_to_the_new_bank(self):
+        # 2.41.1: the operations and statements an earlier run moved are not the new bank's own rows.
+        self.scenario()
+        self.run_move(bank_balance=self.bank)
+
+        def warning(review, code):
+            return next((item for item in review['warnings'] if item['code'] == code), None)
+
+        again = self.checked(bank_balance=self.bank)
+        self.assertIsNone(warning(again, 'target_rows'), again['warnings'])
+        self.assertIsNone(warning(again, 'target_batches'), again['warnings'])
+        # A genuinely own operation and statement of the new bank are still named, and only they are counted.
+        self.entry(self.new, 'out', 1_000, self.day(1))
+        self.batch(self.new, self.day(1), self.day(1), 0, number=N_NEW)
+        again = self.checked(bank_balance=self.bank)
+        self.assertEqual(warning(again, 'target_rows')['params'], {'date': self.cutoff.strftime('%d.%m.%Y'), 'count': '1'})
+        self.assertEqual(warning(again, 'target_batches')['params'], {'date': self.cutoff.strftime('%d.%m.%Y'), 'count': '1'})
+
     def test_moved_statement_is_deleted_on_the_new_card(self):
         self.scenario()
         self.run_move(bank_balance=self.bank)

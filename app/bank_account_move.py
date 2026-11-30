@@ -28,7 +28,7 @@ from sqlalchemy import or_, select
 from .bank_statement_identity import bank_moves, confirmed_bank_binding, move_key
 from .bank_statement_models import BankStatementBatch, BankStatementLine
 from .bank_statement_request_number import request_numbers
-from .db import Account, CashFunding, Category, Ledger, PaymentRequest, Receipt, Setting, now, unit
+from .db import Account, Audit, CashFunding, Category, Ledger, PaymentRequest, Receipt, Setting, now, unit
 from .request_payment_account import (_account_json, _funds_json, _require_right, _review_statements, hidden_card_ids,
                                       move_approved, request_problems)
 from .security import jwt_key, session_user
@@ -108,6 +108,25 @@ def _load(s, cls, column, values):
 
 def _digest(value):
     return sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'), default=str).encode()).hexdigest()
+
+
+def _earlier_moved(s, source, target):
+    """Operations and statements that earlier runs of this move put on the new bank (2.41.1).
+
+    The move record keeps only the totals of each run; the ids are in the journal entry «Операции перенесены на другой
+    банк» of every committed run. A repeat check does not count them as the new bank's own rows."""
+    ledger_ids, batch_ids = set(), set()
+    for detail in s.scalars(select(Audit.detail).where(Audit.company_id == source.company_id, Audit.action == MOVE_ACTION,
+                                                       Audit.entity == 'account', Audit.entity_id == str(source.id))):
+        try:
+            data = json.loads(detail)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(data, dict) or (data.get('to') or {}).get('id') != target.id:
+            continue
+        ledger_ids.update(value for value in data.get('ledger_ids') or [] if isinstance(value, int))
+        batch_ids.update(value for value in data.get('statement_ids') or [] if isinstance(value, int))
+    return ledger_ids, batch_ids
 
 
 def _effect(entry, account_id):
@@ -576,12 +595,15 @@ def _plan(s, user, source, target, data):
     if plans:
         warnings.append(_item('fx_plans', 'Заявки, переведённые в валюту со счёта старого банка: {count}. Их сумовой счёт '
                               'не меняется.', count=len(plans)))
+    # Повторная проверка: то, что прежние переносы этой пары уже переложили на новый банк, — не его собственные операции.
+    earlier_rows, earlier_batches = _earlier_moved(s, source, target) if runs else (set(), set())
     own = [row for row in rows if row.date >= carry_date and target.id in (row.account_id, row.to_account_id)
-           and row.id not in carry_ids and not between(row)]
+           and row.id not in carry_ids and row.id not in earlier_rows and not between(row)]
     if own:
         warnings.append(_item('target_rows', 'На новом банке уже есть операции с {date}: {count}. Проверьте, что они не '
                               'повторяют операции старого банка.', date=_day(carry_date), count=len(own)))
-    own_batches = [b for b in target_batches if b.status == 'committed' and b.period_to >= carry_date]
+    own_batches = [b for b in target_batches if b.status == 'committed' and b.period_to >= carry_date
+                   and b.id not in earlier_batches]
     if own_batches:
         warnings.append(_item('target_batches', 'На новом банке уже есть подтверждённые выписки с {date}: {count}.',
                               date=_day(carry_date), count=len(own_batches)))
