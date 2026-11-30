@@ -21,7 +21,7 @@ const review = {
   cutoff: '2026-10-05', check_date: '2026-10-20', carry: {date: '2026-10-05', amount: '1200000.00', rule: 'keeps_october'}, repeat: null,
   moves: {ledger: {count: 5, by_kind: {in: 2, out: 3}, unallocated_debits: 1, reversed_pairs: 0, deleted_pairs: 0,
     first_date: '2026-10-06', last_date: '2026-10-19'}, paid_requests: [{id: 9, number: 'CF-00009', amount: '600.00', status: 'paid'}],
-    receipts: [], cash_fundings: [], conversions: [], lines: 6,
+    receipts: [], cash_fundings: [], conversions: [], lines: 6, statements: 2,
     approved_requests: [{id: 42, number: 'CF-00042', amount: '600.00', due_date: '2026-10-30', link_ledger_ids: [77]}]},
   kept_in_place: [], binding: {numbers: ['20208000900000000001'], moved_numbers: ['20208000900000000001'], handover_numbers: []},
   warnings: [{code: 'pending_credits', template: TEMPLATES.pending_credits, text: 'server text',
@@ -115,6 +115,7 @@ test('preview, reason and tick, then one signed commit; the success points to cl
     bank_balance: '1149840.00', accept_old_statement_breaks: false});
   const page = text(view.container);
   assert.match(page, /Операций: 5/);
+  assert.match(page, /Выписок: 2, строк: 6/, 'every moved statement is counted, not only the reconciled ones');
   assert.match(page, /Новых расходов: 0/);
   assert.match(page, /Сверка с банком на конец 2026-10-20/);
   assert.match(page, /Сходится с банком\./);

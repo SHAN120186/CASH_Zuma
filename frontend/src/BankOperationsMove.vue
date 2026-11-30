@@ -156,7 +156,7 @@ async function commit() {
           <ul>
             <li>{{ tx('Операций: {count}', {count: moves.ledger?.count ?? 0}) }}<template v-for="(n, kind) in moves.ledger?.by_kind || {}" :key="kind"> · {{ tx(kinds[kind] || kind) }}: {{ n }}</template></li>
             <li v-if="moves.ledger?.first_date">{{ tx('Даты операций: {from} — {to}', {from: moves.ledger.first_date, to: moves.ledger.last_date}) }}</li>
-            <li>{{ tx('Выписок: {count}, строк: {lines}', {count: (review.statements || []).filter(item => item.moved).length, lines: moves.lines ?? 0}) }}</li>
+            <li>{{ tx('Выписок: {count}, строк: {lines}', {count: moves.statements ?? 0, lines: moves.lines ?? 0}) }}</li>
             <li>{{ tx('Оплаченных заявок: {count}', {count: moves.paid_requests?.length ?? 0}) }}</li>
             <li>{{ tx('Утверждённых неоплаченных заявок: {count}', {count: moves.approved_requests?.length ?? 0}) }}</li>
             <li>{{ tx('Полученных поступлений: {count}', {count: moves.receipts?.length ?? 0}) }}</li>

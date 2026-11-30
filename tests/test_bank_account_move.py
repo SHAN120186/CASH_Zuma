@@ -206,6 +206,8 @@ class BankAccountMoveTests(payment_account.PaymentAccountTests):
     # ---------------------------------------------------------------- 1. перенос целиком
     def test_happy_path_moves_operations_statements_documents_and_balance(self):
         self.scenario()
+        # Удалённая выписка после даты переноса — история старого банка: она тоже переходит и считается в предпросмотре.
+        deleted_batch, _ = self.batch(self.old, self.day(3), self.day(2), 0, status='deleted')
         report_before = self.report()
         days = [self.day(n) for n in range(0, 11)]
         totals_before = {d: self.balance_on(self.old, d) + self.balance_on(self.new, d) + self.balance_on(self.cash, d)
@@ -219,6 +221,7 @@ class BankAccountMoveTests(payment_account.PaymentAccountTests):
         self.assertTrue(review['can_commit'])
         self.assertEqual(review['carry'], {'date': str(self.cutoff), 'amount': '1200000.00', 'rule': 'keeps_october'})
         self.assertEqual(review['moves']['ledger']['count'], 5)
+        self.assertEqual(review['moves']['statements'], 2, 'the preview counts every statement that moves')
         self.assertEqual([r['id'] for r in review['moves']['approved_requests']], [self.approved_rid])
         self.assertEqual([r['id'] for r in review['moves']['paid_requests']], [self.paid_rid])
         self.assertEqual(review['bank_check'], {'date': str(self.check_day), 'bank': '1149840.00', 'ledger': '1149790.00',
@@ -233,7 +236,7 @@ class BankAccountMoveTests(payment_account.PaymentAccountTests):
         _, result = self.run_move(bank_balance=self.bank)
         self.assert_journal_matches_the_ledger()
         self.assertEqual(result['moved']['ledger'], 5)
-        self.assertEqual(result['moved']['statements'], 1)
+        self.assertEqual(result['moved']['statements'], 2)
         self.assertEqual(result['next_step'], 'close_paid')
         after_rows = self.ledger_rows(self.i1, self.o1, self.i2, self.f1, self.p1, self.t1)
         self.assertEqual(after_rows[self.i1], before_rows[self.i1], 'October stays on the old card')
@@ -247,6 +250,7 @@ class BankAccountMoveTests(payment_account.PaymentAccountTests):
             self.assertEqual({l.account_id for l in s.scalars(select(BankStatementLine).where(
                 BankStatementLine.batch_id == self.batch_b))}, {self.new})
             self.assertEqual(s.get(BankStatementBatch, self.batch_a).account_id, self.old)
+            self.assertEqual(s.get(BankStatementBatch, deleted_batch).account_id, self.new)
             self.assertIsNone(s.get(Setting, f'bsu:{self.company}:{self.old}:{self.batch_b}'))
             self.assertIsNotNone(s.get(Setting, f'bsu:{self.company}:{self.new}:{self.batch_b}'), 'the pending credit keeps a marker')
             carry = s.get(Ledger, result['carry_ledger_id'])
@@ -595,6 +599,172 @@ class BankAccountMoveTests(payment_account.PaymentAccountTests):
         self.assertEqual(cancelled.status_code, 200, cancelled.text)
         self.assertEqual(self.balance_on(self.new, today()), 100_000_000)
         self.assertEqual(self.balance_on(self.old, today()), 0)
+
+    def test_double_counted_new_bank_and_negative_carry_are_refused(self):
+        # У нового банка уже есть свой остаток: перенесённая выписка и остаток банка его не содержат.
+        with unit(True) as s:
+            s.get(Account, self.new).opening = 50_000_000
+            s.get(Account, self.new).opening_date = self.day(20)
+        self.scenario()
+        state = self.state()
+        review = self.checked(bank_balance=self.bank)
+        self.assertEqual(self.codes(review), {'reconciliation', 'bank_check'})
+        self.assertIn(f'выписка № {self.batch_b} ', next(b['text'] for b in review['blockers'] if b['code'] == 'reconciliation'))
+        self.assertEqual(review['bank_check']['difference'], '-500000.00')
+        self.assertIsNone(review['token'])
+        self.assertEqual(self.state(), state)
+        # Отрицательный остаток старого банка не переносится.
+        self.entry(self.old, 'out', 130_000_000, self.day(7))
+        review = self.checked(bank_balance=self.bank)
+        self.assertIn('negative_carry', self.codes(review))
+        self.assertFalse(review['checked'])
+        self.assertEqual(self.commit('e' * 64, bank_balance=self.bank).status_code, 409)
+
+    def test_old_statement_pinned_to_a_moved_payment_blocks(self):
+        self.scenario()
+        # Строка октябрьской выписки старого банка связана с ноябрьской операцией: связь порвалась бы.
+        with unit(True) as s:
+            line = s.get(BankStatementLine, self.lines_a[0])
+            line.status, line.ledger_id = 'manual_match', self.o1
+        review = self.checked(bank_balance=self.bank)
+        self.assertIn('cross_link', self.codes(review))
+        self.assertIn(f'операцией № {self.o1}', next(b['text'] for b in review['blockers'] if b['code'] == 'cross_link'))
+
+    def test_marker_or_request_change_after_the_check_needs_a_new_check(self):
+        self.scenario()
+        review = self.checked(bank_balance=self.bank)
+        with unit(True) as s:
+            s.add(Setting(key=f'bsu:{self.company}:{self.old}:{self.batch_a}', value='{}'))
+        self.assertEqual(self.commit(review['token'], bank_balance=self.bank).json()['detail'],
+                         'Операции или счета изменились. Проверьте перенос заново.')
+        with unit(True) as s:
+            s.delete(s.get(Setting, f'bsu:{self.company}:{self.old}:{self.batch_a}'))
+        review = self.checked(bank_balance=self.bank)
+        with unit(True) as s:
+            s.get(PaymentRequest, self.approved_rid).decision_note = 'Синтетическое уточнение'
+        self.assertEqual(self.commit(review['token'], bank_balance=self.bank).status_code, 409)
+        with unit() as s:
+            self.assertEqual(s.get(PaymentRequest, self.approved_rid).account_id, self.old)
+
+    def test_cash_withdrawal_follows_its_statement_and_stays_linked(self):
+        from app.bank_statement_guard import accounted_line_ids
+        from app.db import CashFunding, Category
+        self.hide(self.old)
+        self.batch(self.old, self.day(10), self.day(6), 100_000_000)
+        day = self.day(3)
+        with unit(True) as s:
+            s.info['company_id'] = self.company
+            opened = s.get(Account, self.old).opening_date
+            cash = Account(company_id=self.company, name='Синтетическая касса', kind='cash', currency='UZS', opening=0,
+                           opening_date=opened, created_by=self.admin_id())
+            transit = Account(company_id=self.company, name='Синтетические деньги в пути', kind='transit', currency='UZS',
+                              opening=0, opening_date=opened, created_by=self.admin_id())
+            fee_category = Category(company_id=self.company, name='Синтетическая комиссия за снятие', type='outcome',
+                                    activity='operating')
+            s.add_all([cash, transit, fee_category])
+            s.flush()
+            cash_request = PaymentRequest(creator_id=self.admin_id(), last_editor_id=self.admin_id(), category_id=self.cat,
+                                          account_id=cash.id, counterparty='Synthetic payee', amount=9_900_000, due_date=day,
+                                          purpose='Синтетическая выдача наличных', status='approved', priority='normal')
+            s.add(cash_request)
+            s.flush()
+            funding = CashFunding(company_id=self.company, request_id=cash_request.id, bank_account_id=self.old,
+                                  cash_account_id=cash.id, transit_account_id=transit.id, gross_amount=10_000_000,
+                                  fee_percent='1', fee_amount=100_000, net_amount=9_900_000, fee_category_id=fee_category.id,
+                                  state='in_transit', withdraw_date=day, withdraw_reference='WITHDRAW-SYN-1',
+                                  created_by=self.admin_id())
+            s.add(funding)
+            s.flush()
+            transfer = Ledger(account_id=self.old, to_account_id=transit.id, kind='transfer', amount=9_900_000, date=day,
+                              reference=f'CF-CASH-{funding.id}-WITHDRAW', creator_id=self.admin_id())
+            fee = Ledger(account_id=self.old, category_id=fee_category.id, kind='out', amount=100_000, date=day,
+                         reference=f'CF-CASH-{funding.id}-FEE', creator_id=self.admin_id())
+            s.add_all([transfer, fee])
+            s.flush()
+            funding.transfer_ledger_id, funding.fee_ledger_id = transfer.id, fee.id
+            funding_id, legs = funding.id, (transfer.id, fee.id)
+        batch_id, (line_id,) = self.batch(self.old, self.day(4), self.day(1), 100_000_000,
+                                          [self.line('out', 10_000_000, day, 'cash_funding_matched', ledger=legs[0])])
+        with unit(True) as s:
+            line = s.get(BankStatementLine, line_id)
+            line.document_number, line.classification = 'WITHDRAW-SYN-1', 'internal_transfer'
+            line.review_note = json.dumps({'cash_funding_binding': 1, 'funding_id': funding_id, 'component': 'gross',
+                                           'ledger_ids': list(legs), 'gross_amount': '100000.00', 'fee_amount': '1000.00',
+                                           'net_amount': '99000.00'})
+        review, _ = self.run_move(bank_balance='900000.00')
+        self.assertEqual(review['moves']['cash_fundings'], [funding_id])
+        self.assertTrue(next(item for item in review['statements'] if item['id'] == batch_id)['after']['complete'])
+        with unit() as s:
+            s.info['company_id'] = self.company
+            self.assertEqual(s.get(CashFunding, funding_id).bank_account_id, self.new)
+            self.assertEqual({s.get(Ledger, leg).account_id for leg in legs}, {self.new})
+            lines = list(s.scalars(select(BankStatementLine).where(BankStatementLine.batch_id == batch_id)))
+            self.assertEqual(accounted_line_ids(s, lines, s.get(Account, self.new)), {line_id},
+                             'the withdrawal stays one linked bank fact on the new card, without a second debit')
+            self.assertIsNone(s.get(Setting, f'bsu:{self.company}:{self.new}:{batch_id}'))
+
+    def legacy(self, state, block_day=None, *, sold=0, fee=0):
+        """Прежняя конвертация 2.37 со старого банка: план без денег или перевод на блочный счёт."""
+        from app.treasury_models import CurrencyConversion
+        with unit(True) as s:
+            s.info['company_id'] = self.company
+            if not getattr(self, 'usd', None):
+                old = s.get(Account, self.old)
+                self.usd = Account(company_id=self.company, name='Синтетический банк USD', kind='bank', currency='USD',
+                                   opening=0, opening_date=old.opening_date, created_by=self.admin_id())
+                self.block = Account(company_id=self.company, name='Синтетический блочный счёт', kind='block', currency='UZS',
+                                     opening=0, opening_date=old.opening_date, created_by=self.admin_id())
+                s.add_all([self.usd, self.block])
+                s.flush()
+                self.usd, self.block = self.usd.id, self.block.id
+            request = PaymentRequest(creator_id=self.admin_id(), last_editor_id=self.admin_id(), category_id=self.cat,
+                                     account_id=self.usd, counterparty='Supplier GmbH', amount=80_000, due_date=self.day(1),
+                                     purpose='Синтетический валютный платёж', status='paid', priority='normal')
+            s.add(request)
+            s.flush()
+            conversion = CurrencyConversion(company_id=self.company, request_id=request.id, source_account_id=self.old,
+                                            target_account_id=self.usd, block_account_id=self.block, planned_amount=80_000,
+                                            planned_rate='12500.00', planned_uzs=10_000_000, fee_percent='0.00', planned_fee=0,
+                                            block_amount=10_000_000, fee_category_id=self.cat, state=state,
+                                            sold_uzs=sold or None, actual_fee=fee or None, created_by=self.admin_id())
+            if block_day is not None:
+                self.counter += 1
+                entry = Ledger(account_id=self.old, to_account_id=self.block, kind='transfer', amount=10_000_000,
+                               date=block_day, reference=f'PP-B-{self.counter}', counterparty='Перевод на блочный счёт',
+                               creator_id=self.admin_id())
+                s.add(entry)
+                s.flush()
+                conversion.block_date, conversion.block_ledger_id = block_day, entry.id
+            s.add(conversion)
+            s.flush()
+            return conversion.id
+
+    def test_legacy_conversion_blocks_only_while_its_return_would_land_on_the_old_bank(self):
+        from app.treasury_models import CurrencyConversion
+        self.hide(self.old)
+        # План 2.37 без денег: этапов блочного счёта больше нет, отменить его нечем — перенос он не держит.
+        self.legacy('planned')
+        # Валюта куплена полностью до даты переноса: на блочном счёте ничего не осталось.
+        self.legacy('credited', self.day(8), sold=9_990_000, fee=10_000)
+        review = self.checked(bank_balance='900000.00')
+        self.assertEqual(review['blockers'], [], review['blockers'])
+        # Остаток на блочном счёте с переводом до даты переноса: его возврат пришёл бы на старый банк.
+        left = self.legacy('credited', self.day(7), sold=9_000_000, fee=10_000)
+        review = self.checked(bank_balance='800000.00')
+        self.assertEqual(self.codes(review), {'legacy_unfinished'})
+        self.assertFalse(review['can_commit'])
+        with unit(True) as s:
+            s.delete(s.get(CurrencyConversion, left))
+        # Перевод на блочный счёт с даты переноса уходит на новый банк вместе с конвертацией.
+        moving = self.legacy('blocked', self.day(3))
+        review, _ = self.run_move(bank_balance='700000.00')
+        self.assertEqual(review['moves']['conversions'], [{'kind': 'CurrencyConversion', 'id': moving}])
+        with unit() as s:
+            conversion = s.get(CurrencyConversion, moving)
+            self.assertEqual(conversion.source_account_id, self.new)
+            self.assertEqual(s.get(Ledger, conversion.block_ledger_id).account_id, self.new)
+        self.assertEqual(self.balance_on(self.old, today()), 0)
+        self.assertEqual(self.balance_on(self.new, today()), 70_000_000)
 
     # ---------------------------------------------------------------- 9. номер банковского счёта после переноса
     def upload_statement(self, source, account_id=None):

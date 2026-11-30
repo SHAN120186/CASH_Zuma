@@ -438,13 +438,27 @@ def _plan(s, user, source, target, data):
                                                             FxConversion.to_account_id == source.id))))
     legacy_rows = list(s.scalars(select(CurrencyConversion).where(or_(CurrencyConversion.source_account_id == source.id,
                                                                       CurrencyConversion.target_account_id == source.id))))
+
+    def legacy_open(conversion):
+        """Сумы прежней конвертации ещё на блочном счёте, а их возврат придёт на старый банк: перевод на блочный счёт был
+        до даты переноса. План 2.37 без перевода денег не двигал (этапов блочного счёта больше нет) и перенос не держит;
+        перевод с даты переноса переходит на новый банк вместе с конвертацией."""
+        from .treasury import conversion_leftover
+        if (conversion.source_account_id != source.id or conversion.state not in ('blocked', 'credited')
+                or conversion.return_ledger_id is not None):
+            return False
+        block = by_id.get(conversion.block_ledger_id) if conversion.block_ledger_id else None
+        if block is not None and block.date >= cutoff:
+            return False
+        return conversion_leftover(conversion, block) > 0
+
     for document, name, legs_of, fields in (
             *((fx, 'Конвертация', (fx.sell_ledger_id, fx.fee_ledger_id, fx.buy_ledger_id), ('from_account_id', 'to_account_id'))
               for fx in fx_rows),
             *((c, 'Прежняя конвертация', (c.block_ledger_id, c.sell_ledger_id, c.buy_ledger_id, c.fee_ledger_id, c.return_ledger_id),
                ('source_account_id', 'target_account_id')) for c in legacy_rows)):
         legs = legs_on_source(legs_of)
-        if name == 'Прежняя конвертация' and document.state in ('planned', 'blocked') and document.source_account_id == source.id:
+        if name == 'Прежняя конвертация' and legacy_open(document):
             blockers.append(_item('legacy_unfinished', 'Прежняя конвертация № {id} не завершена. Завершите или отмените её до '
                                   'переноса.', id=document.id))
         elif legs & moving_ids and legs - moving_ids:
@@ -578,6 +592,8 @@ def _plan(s, user, source, target, data):
                        'deleted_pairs': len([row for row in moving if row.id in deleted]) // 2,
                        'first_date': str(moving[0].date) if moving else None,
                        'last_date': str(moving[-1].date) if moving else None},
+            # Все выписки с даты переноса, как и в ответе подтверждения: и удалённые, и с несходящимися итогами файла.
+            'statements': len(moved_batches),
             'paid_requests': [{'id': r.id, 'number': f'CF-{r.id:05d}', 'amount': money(r.amount), 'status': r.status}
                               for r in paid if can_view_request(s, user, r)],
             'receipts': [{'id': r.id, 'counterparty': r.counterparty, 'amount': money(r.amount)} for r in receipts],
