@@ -4,6 +4,8 @@
 // остаток старого банка — одной внутренней операцией, и сверяет остаток нового банка на конец дня сверки с
 // остатком банка, который вводит человек. Сначала проверка (пробный перенос без сохранения), затем перенос
 // по подписанной проверке: если что-то изменилось, ничего не переносится. Здесь только форма и показ ответа.
+// 2.41.2: отметка «Не переносить остаток старого банка» — операции переходят без внутренней операции остатка,
+// остаток остаётся на старом банке (повторный перенос — в том же режиме, это проверяет сервер).
 import {ref, computed, watch, nextTick, onUnmounted} from 'vue';
 import {tx, N_} from './i18n/index.js';
 import {toCents, formatCents} from './overview/format.js';
@@ -21,7 +23,8 @@ const props = defineProps({
 });
 const emit = defineEmits(['changed']);
 const open = ref(false), busy = ref(false), uncertain = ref(false), error = ref(''), notice = ref(''), review = ref(null);
-const form = ref({from_account_id: null, to_account_id: null, cutoff: '', check_date: '', bank_balance: '', accept: false});
+const form = ref({from_account_id: null, to_account_id: null, cutoff: '', check_date: '', bank_balance: '', accept: false,
+  keep: false});
 const reason = ref(''), confirmed = ref(false), root = ref(null);
 let generation = 0;
 
@@ -54,8 +57,8 @@ watch(targets, list => {
   if (list.length && !list.some(a => a.id === form.value.to_account_id)) form.value.to_account_id = list[0].id;
 });
 function resetReview() {generation++; review.value = null; reason.value = ''; confirmed.value = false; busy.value = false;}
-watch(() => [form.value.from_account_id, form.value.to_account_id, form.value.cutoff, form.value.check_date, form.value.bank_balance],
-  () => {resetReview(); form.value.accept = false; uncertain.value = false;});
+watch(() => [form.value.from_account_id, form.value.to_account_id, form.value.cutoff, form.value.check_date, form.value.bank_balance,
+  form.value.keep], () => {resetReview(); form.value.accept = false; uncertain.value = false;});
 function invalidate() {resetReview(); open.value = false; uncertain.value = false; error.value = ''; notice.value = '';}
 watch(() => [props.companyId, props.canMove], invalidate);
 onUnmounted(invalidate);
@@ -71,7 +74,8 @@ function start(sourceId = null, targetId = null) {
     if (named) notice.value = tx('Обновите страницу: карточка старого банка ещё не скрыта в списке счетов.');
     return false;
   }
-  form.value = {from_account_id: chosen.id, to_account_id: null, cutoff: '', check_date: '', bank_balance: '', accept: false};
+  form.value = {from_account_id: chosen.id, to_account_id: null, cutoff: '', check_date: '', bank_balance: '', accept: false,
+    keep: false};
   form.value.to_account_id = (targets.value.find(a => a.id === targetId) || targets.value[0])?.id ?? null;
   open.value = true; error.value = ''; notice.value = ''; uncertain.value = false; resetReview();
   return true;
@@ -116,10 +120,12 @@ async function commit() {
       body: JSON.stringify({...moveBody(form.value), token, reason: reason.value.trim(), confirm: true})});
     if (current !== generation || company !== props.companyId) return;
     if (!result?.moved || result.next_step !== 'close_paid') throw Error(tx('Не удалось подтвердить перенос.'));
+    const balance = result.carry?.amount && result.carry.amount !== '0.00' ? result.carry : null;
     notice.value = [tx('Операции перенесены на «{account}»: операций {ledger}, выписок {statements}.', {
         account: result.to_account?.name || '', ledger: result.moved.ledger, statements: result.moved.statements}),
-      result.carry?.amount && result.carry.amount !== '0.00' ? tx('Остаток {amount} перенесён датой {date}.', {
-        amount: money(result.carry.amount), date: dateRu(result.carry.date)}) : '',
+      !balance ? '' : result.keep_balance === true
+        ? tx('Остаток {amount} остаётся на «{old}».', {amount: money(balance.amount), old: result.from_account?.name || ''})
+        : tx('Остаток {amount} перенесён датой {date}.', {amount: money(balance.amount), date: dateRu(balance.date)}),
       tx('Теперь закройте оплаченные заявки: «Закрыть оплаченные по выпискам».')].filter(Boolean).join(' ');
     review.value = null; open.value = false; reason.value = ''; confirmed.value = false;
     emit('changed', result);
@@ -150,6 +156,8 @@ async function commit() {
         <label>{{ tx('Сверить остаток на конец дня') }}<input v-model="form.check_date" type="date" required :min="form.cutoff || null" :disabled="busy"></label>
         <label>{{ tx('Остаток по банку на конец дня') }}<MoneyInput v-model="form.bank_balance" required :disabled="busy"/></label>
       </div>
+      <label class="check"><input v-model="form.keep" type="checkbox" :disabled="busy">
+        {{ tx('Не переносить остаток старого банка (по выписке нового банка остаток на дату переноса другой)') }}</label>
       <p v-if="source && !targets.length" class="warning" role="status">{{ tx('Нет действующего банковского счёта в {currency} этой компании.', {currency: source.currency}) }}</p>
       <div class="form-actions"><button type="button" class="secondary" :disabled="busy" @click="open = false">{{ tx('Закрыть') }}</button>
         <button type="button" :disabled="busy || !ready" @click="check">{{ busy && !review ? tx('Проверяем…') : tx('Проверить перенос') }}</button></div>
@@ -165,7 +173,8 @@ async function commit() {
 
         <section class="ops-move-block">
           <h4>{{ tx('Остаток старого банка') }}</h4>
-          <p v-if="review.carry.rule !== 'none'">{{ tx('{amount} переходит на «{account}» датой {date}.', {amount: money(review.carry.amount), account: review.to_account.name, date: dateRu(review.carry.date)}) }}</p>
+          <p v-if="review.keep_balance && review.carry.rule === 'stays'">{{ tx('Остаток {amount} остаётся на «{old}».', {amount: money(review.carry.amount), old: review.from_account.name}) }}</p>
+          <p v-else-if="!review.keep_balance && review.carry.rule !== 'none'">{{ tx('{amount} переходит на «{account}» датой {date}.', {amount: money(review.carry.amount), account: review.to_account.name, date: dateRu(review.carry.date)}) }}</p>
           <p class="sub">{{ carryRule(review.carry.rule, tx) }}</p>
         </section>
 

@@ -69,8 +69,11 @@ test('every blocker template is the server template of the same code', () => {
 test('the request body carries the typed dates and the exact bank figure', () => {
   assert.deepEqual(moveBody({from_account_id: 1, to_account_id: 2, cutoff: '2026-10-05', check_date: '2026-10-20',
     bank_balance: '123 456 789.00', accept: true}), {from_account_id: 1, to_account_id: 2, cutoff: '2026-10-05',
-    check_date: '2026-10-20', bank_balance: '123456789.00', accept_old_statement_breaks: true});
+    check_date: '2026-10-20', bank_balance: '123456789.00', accept_old_statement_breaks: true, keep_balance: false});
   assert.equal(moveBody({bank_balance: '1,50'}).accept_old_statement_breaks, false);
+  assert.equal(moveBody({bank_balance: '1,50'}).keep_balance, false);
+  assert.equal(moveBody({bank_balance: '1,50', keep: true}).keep_balance, true);
+  assert.equal(moveBody({bank_balance: '1,50', keep: 'yes'}).keep_balance, false, 'only an explicit tick');
   assert.equal(moveBody({bank_balance: '1,50'}).bank_balance, '1.50');
   const ok = {busy: false, uncertain: false, review, reason, confirmed: true};
   assert.equal(canSubmitMove(ok), true);
@@ -112,7 +115,7 @@ test('preview, reason and tick, then one signed commit; the success points to cl
   await settle();
   assert.equal(calls[0].url, '/api/ledger/bank-move/preview');
   assert.deepEqual(body(calls[0]), {from_account_id: 1, to_account_id: 2, cutoff: '2026-10-05', check_date: '2026-10-20',
-    bank_balance: '1149840.00', accept_old_statement_breaks: false});
+    bank_balance: '1149840.00', accept_old_statement_breaks: false, keep_balance: false});
   const page = text(view.container);
   assert.match(page, /Операций: 5/);
   assert.match(page, /Выписок: 2, строк: 6/, 'every moved statement is counted, not only the reconciled ones');
@@ -137,7 +140,7 @@ test('preview, reason and tick, then one signed commit; the success points to cl
   const sent = calls.find(call => call.url.endsWith('/commit'));
   assert.equal(sent.url, '/api/ledger/bank-move/commit');
   assert.deepEqual(body(sent), {from_account_id: 1, to_account_id: 2, cutoff: '2026-10-05', check_date: '2026-10-20',
-    bank_balance: '1149840.00', accept_old_statement_breaks: false, token: review.token, reason, confirm: true});
+    bank_balance: '1149840.00', accept_old_statement_breaks: false, keep_balance: false, token: review.token, reason, confirm: true});
   finish(result);
   await first;
   await settle();
@@ -463,4 +466,74 @@ test('moved «Не распределено» debits point to closing paid reque
   await view.state.check();
   await settle();
   assert.doesNotMatch(text(view.container), /Не распределено/, 'no line without such debits');
+});
+
+// 2.41.2: «Не переносить остаток старого банка».
+test('the keep-balance tick is off by default, goes into the preview and the commit, and shows the balance staying', async t => {
+  const previous = lang.value;
+  setLang('ru');
+  t.after(() => setLang(previous));
+  const kept = {...review, keep_balance: true, carry: {date: '2026-10-05', amount: '1200000.00', rule: 'stays'},
+    balance_stays: {code: 'balance_stays', template: TEMPLATES.balance_stays, text: 'server text', items: [],
+      params: {date: '04.10.2026', amount: '1200000.00', currency: 'UZS', account: 'Old synthetic bank'}},
+    balances: {...review.balances, source: {end_before_cutoff: '1200000.00', after_from_carry_date: '1200000.00'}}};
+  const calls = [];
+  let finish;
+  const api = (url, options) => {
+    calls.push({url, options});
+    if (url.endsWith('/preview')) return Promise.resolve(body({options}).keep_balance ? kept : review);
+    return new Promise(resolve => {finish = resolve;});
+  };
+  const view = await filled(api);
+  t.after(view.unmount);
+  const label = 'Не переносить остаток старого банка (по выписке нового банка остаток на дату переноса другой)';
+  assert.ok(find(view.container, node => node.tag === 'label' && text(node).trim() === label), 'the tick is in the form');
+  assert.equal(view.state.form.keep, false, 'unchecked by default');
+  await view.state.check();
+  await settle();
+  assert.equal(body(calls[0]).keep_balance, false);
+  assert.match(text(view.container), /1\s200\s000 UZS переходит на «New synthetic bank» датой 05\.10\.2026\./);
+  // Ticking it drops the earlier check: the mode is part of the signed check.
+  view.state.form.keep = true;
+  await settle();
+  assert.equal(view.state.review, null);
+  await view.state.check();
+  await settle();
+  assert.equal(body(calls[1]).keep_balance, true);
+  const page = text(view.container);
+  assert.match(page, /Остаток 1\s200\s000 UZS остаётся на «Old synthetic bank»\./);
+  assert.doesNotMatch(page, /переходит на «New synthetic bank»/);
+  assert.match(page, /Остаток не переносится: старый банк сохраняет остаток на конец дня перед датой переноса/);
+  view.state.reason = reason;
+  view.state.confirmed = true;
+  await settle();
+  const first = view.state.commit();
+  await settle();
+  const sent = calls.find(call => call.url.endsWith('/commit'));
+  assert.deepEqual(body(sent), {from_account_id: 1, to_account_id: 2, cutoff: '2026-10-05', check_date: '2026-10-20',
+    bank_balance: '1149840.00', accept_old_statement_breaks: false, keep_balance: true, token: review.token, reason, confirm: true});
+  finish({...result, keep_balance: true, carry: kept.carry, carry_ledger_id: null, balance_stays: kept.balance_stays});
+  await first;
+  await settle();
+  const notice = text(view.container);
+  assert.match(notice, /Остаток 1\s200\s000 UZS остаётся на «Old synthetic bank»\./);
+  assert.doesNotMatch(notice, /перенесён датой/);
+  // A new form starts unticked again.
+  assert.equal(view.state.start(1), true);
+  assert.equal(view.state.form.keep, false);
+});
+
+test('the keep-balance texts follow the interface language', () => {
+  const previous = lang.value;
+  try {
+    setLang('uz');
+    const stays = {code: 'balance_stays', template: TEMPLATES.balance_stays, text: 'server text',
+      params: {date: '04.10.2026', amount: '1200000.00', currency: 'UZS', account: 'Old synthetic bank'}};
+    assert.match(itemText(stays, tx), /^Eski bankning 04\.10\.2026 kun oxiridagi qoldig‘i — 1\s200\s000 UZS — «Old synthetic bank» hisobida qoladi: qoldiq o‘tkazilmaydi/);
+    assert.equal(tx('Остаток {amount} остаётся на «{old}».', {amount: '5 UZS', old: 'Old synthetic bank'}),
+      '5 UZS qoldiq «Old synthetic bank» hisobida qoladi.');
+    assert.match(tx('Первый перенос операций этого банка проведён без переноса остатка. Повторный перенос — в том же режиме: '
+      + 'отметьте «Не переносить остаток старого банка».'), /^Bu bank operatsiyalari birinchi marta qoldiqsiz/);
+    for (const code of ['pending_credits_keep', 'target_opening_keep']) assert.doesNotMatch(tx(TEMPLATES[code]), /[А-Яа-яЁё]/, code);
+  } finally {setLang(previous);}
 });

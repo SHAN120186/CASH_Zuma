@@ -12,6 +12,11 @@
 номера документов, статьи, суммы и даты операций сохраняются. Предпросмотр выполняет тот же перенос в точке
 сохранения и откатывает её; подтверждение подписано и повторяет все проверки под общей блокировкой записи.
 Деньги — в минимальных единицах; запись только через объекты ORM (версии и границы компании проверяются).
+
+2.41.2 «без переноса остатка» (решение владельца): по выписке нового банка остаток на дату переноса другой, чем
+остаток старого банка в учёте. Тогда операции переносятся без внутренней операции остатка: остаток старого банка
+на конец дня перед датой переноса остаётся на старом банке и не меняется с этой даты. Режим подписан и записан
+в запись о переносе; повторный перенос — только в том же режиме.
 """
 import hmac
 import json
@@ -46,10 +51,14 @@ CARRY_COUNTERPARTY = 'Перенос остатка на другой банк'
 RIGHT_MESSAGE = 'Перенести операции могут финансовый директор, директор или расчётный бухгалтер.'
 SECTION_MESSAGE = 'Для переноса операций нужен доступ к разделам «Заявки» и «Операции» с правом изменения.'
 CHANGED = 'Операции или счета изменились. Проверьте перенос заново.'
+KEPT_BEFORE = ('Первый перенос операций этого банка проведён без переноса остатка. Повторный перенос — в том же режиме: '
+               'отметьте «Не переносить остаток старого банка».')
+CARRIED_BEFORE = ('Первый перенос операций этого банка проведён с переносом остатка. Повторный перенос — в том же режиме: '
+                  'снимите отметку «Не переносить остаток старого банка».')
 # Блокеры, при которых пробный перенос не выполняется: данные нельзя честно переложить.
 STRUCTURAL = frozenset({'straddle', 'draft_after_cutoff', 'self_transfer', 'cross_link', 'reference_collision',
                         'same_file', 'document_split', 'legacy_unfinished', 'target_opening_date', 'negative_carry',
-                        'hidden_requests'})
+                        'hidden_requests', 'target_opening_keep'})
 CHUNK = 500
 
 
@@ -61,6 +70,8 @@ class BankMoveIn(BaseModel):
     check_date: date
     bank_balance: str = Field(min_length=1, max_length=40)
     accept_old_statement_breaks: bool = False
+    # 2.41.2: не переносить остаток старого банка — он остаётся на старом банке.
+    keep_balance: bool = False
 
 
 class BankMoveCommit(BankMoveIn):
@@ -108,6 +119,18 @@ def _load(s, cls, column, values):
 
 def _digest(value):
     return sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'), default=str).encode()).hexdigest()
+
+
+def _record_keeps_balance(s, company_id, source_id):
+    """The mode of the first run of a move (2.41.2): True — the old balance stays on the old card.
+    Records written by 2.41.0 have no mode: they carried the balance."""
+    row = s.get(Setting, move_key(company_id, source_id))
+    if row is None:
+        return None
+    try:
+        return bool((json.loads(row.value) or {}).get('keep_balance'))
+    except (TypeError, ValueError, AttributeError):
+        return False
 
 
 def _earlier_moved(s, source, target):
@@ -347,6 +370,8 @@ def _accounts(s, data):
             moved_to = s.get(Account, move.target_id)
             raise HTTPException(409, f'Операции этого банка уже перенесены на «{moved_to.name if moved_to else ""}» '
                                      f'с {_day(move.cutoff)}. Повторный перенос — только на тот же счёт и с той же даты.')
+        if move.source_id == source.id and _record_keeps_balance(s, source.company_id, source.id) != data.keep_balance:
+            raise HTTPException(409, CARRIED_BEFORE if data.keep_balance else KEPT_BEFORE)
     return source, target
 
 
@@ -359,6 +384,7 @@ def _plan(s, user, source, target, data):
     from .requests_api import can_view_request
     from .treasury_models import CurrencyConversion, FxConversion, RequestFxPlan
     cid, cutoff, check_date = source.company_id, data.cutoff, data.check_date
+    keep = bool(data.keep_balance)
     bank = _bank_figure(data.bank_balance)
     ids = (source.id, target.id)
     blockers, warnings = [], []
@@ -550,23 +576,35 @@ def _plan(s, user, source, target, data):
                                   'списание {amount} {currency} от {date}. Закройте его до переноса: «Закрыть оплаченные '
                                   'по выпискам», сопоставление или распределение.', **pending))
     credits = [line for line, _ in old_pending if line.direction == 'in']
-    if credits:
+    if credits and keep:
+        warnings.append(_item('pending_credits_keep', 'В выписках старого банка до {cutoff} не учтены поступления: {count} на '
+                              '{amount} {currency}. Без переноса остатка их деньги остаются на старом банке.',
+                              cutoff=_day(cutoff), count=len(credits), amount=money(sum(line.amount for line in credits)),
+                              currency=source.currency))
+    elif credits:
         warnings.append(_item('pending_credits', 'В выписках старого банка до {cutoff} не учтены поступления: {count} на '
                               '{amount} {currency}. После их проведения повторите перенос.', cutoff=_day(cutoff),
                               count=len(credits), amount=money(sum(line.amount for line in credits)), currency=source.currency))
 
     # ---- дата и сумма переноса остатка
-    if runs:
+    if keep:
+        # 2.41.2: остаток остаётся на старом банке — правила даты переноса остатка не нужны, граница — дата переноса.
+        carry_date, rule = cutoff, 'stays'
+    elif runs:
         carry_date, rule = date.fromisoformat(runs[0]['carry_date']), 'repeat'
     elif any(b.status == 'committed' and b.source_ready and b.period_from == cutoff for b in moved_batches):
         carry_date, rule = cutoff - timedelta(days=1), 'batch_starts_on_cutoff'
     else:
         carry_date, rule = cutoff, 'keeps_october'
-    if carry < 0:
+    if carry < 0 and not keep:
         blockers.append(_item('negative_carry', 'Остаток старого банка на конец {date} отрицательный: {amount} {currency}. '
                               'Перенос невозможен.', date=_day(cutoff - timedelta(days=1)), amount=money(carry),
                               currency=source.currency))
-    if target.opening_date > carry_date:
+    if keep and target.opening_date > carry_date:
+        blockers.append(_item('target_opening_keep', 'Учёт нового банка начат {opening}, а операции переносятся с {date}. '
+                              'Перенесите дату начала учёта «{target}» в «Банк и касса» (директор или финансовый директор).',
+                              opening=_day(target.opening_date), date=_day(carry_date), target=target.name))
+    elif target.opening_date > carry_date:
         blockers.append(_item('target_opening_date', 'Учёт нового банка начат {opening}, а остаток переносится на {date}. '
                               'Перенесите дату начала учёта «{target}» в «Банк и касса» (директор или финансовый директор).',
                               opening=_day(target.opening_date), date=_day(carry_date), target=target.name))
@@ -630,7 +668,7 @@ def _plan(s, user, source, target, data):
                    [*approved, *paid, *receipts, *follow_fundings, *(doc for doc, _ in follow_docs)]])
     snapshot = {
         'user': user.id, 'company': cid, 'policy': POLICY,
-        'input': [source.id, target.id, str(cutoff), str(check_date), bank, bool(data.accept_old_statement_breaks)],
+        'input': [source.id, target.id, str(cutoff), str(check_date), bank, bool(data.accept_old_statement_breaks), keep],
         'carry': [str(carry_date), carry],
         'accounts': [[a.id, a.opening, str(a.opening_date), a.archived, a.allow_overdraft] for a in (source, target)],
         'ledger': [[row.id, _ledger_edit_token(row)] for row in rows if row.date >= carry_date - timedelta(days=1)],
@@ -641,7 +679,7 @@ def _plan(s, user, source, target, data):
         'record': record_row.value if record_row is not None else None,
     }
     token = hmac.new(jwt_key().encode(), _digest(snapshot).encode(), sha256).hexdigest()
-    nothing = not moving and not moved_batches and not approved and carry == 0
+    nothing = not moving and not moved_batches and not approved and (keep or carry == 0)
     by_kind = defaultdict(int)
     for row in moving:
         by_kind[row.kind] += 1
@@ -651,6 +689,12 @@ def _plan(s, user, source, target, data):
         'to_account': {**_account_json(target), 'opening': money(target.opening), 'opening_date': str(target.opening_date)},
         'cutoff': str(cutoff), 'check_date': str(check_date),
         'carry': {'date': str(carry_date), 'amount': money(carry), 'rule': rule if carry else 'none'},
+        'keep_balance': keep,
+        # 2.41.2: остаток старого банка, который остаётся на нём (только без переноса остатка).
+        'balance_stays': _item('balance_stays', 'Остаток старого банка на конец {date} — {amount} {currency} — остаётся на '
+                               '«{account}»: перенос остатка не проводится, с даты переноса старый банк показывает этот же '
+                               'остаток.', date=_day(cutoff - timedelta(days=1)), amount=money(carry),
+                               currency=source.currency, account=source.name) if keep else None,
         'repeat': {'runs': len(runs)} if runs else None,
         'moves': {
             'ledger': {'count': len(moving), 'by_kind': dict(by_kind),
@@ -674,6 +718,7 @@ def _plan(s, user, source, target, data):
         'funds_before': _funds_json(funds_before) if funds_before else None,
     }
     return {'source': source, 'target': target, 'data': data, 'bank': bank, 'cutoff': cutoff, 'check_date': check_date,
+            'keep': keep,
             'record_row': record_row, 'record': record, 'runs': runs, 'carry_ids': carry_ids,
             'rows': rows, 'moving': moving, 'kept': kept, 'carry': carry, 'carry_date': carry_date,
             'batches': batches, 'lines': lines_by_batch, 'moved_batches': moved_batches, 'staying': staying,
@@ -732,7 +777,7 @@ def _carry_reference(s, source, target, day):
 def _apply(s, user, plan, reason, *, strict):
     from .bank_statement_guard import refresh_batches
     source, target, cutoff, check_date = plan['source'], plan['target'], plan['cutoff'], plan['check_date']
-    carry_date, carry, bank = plan['carry_date'], plan['carry'], plan['bank']
+    carry_date, carry, bank, keep = plan['carry_date'], plan['carry'], plan['bank'], plan['keep']
     ids = (source.id, target.id)
     blockers = []
 
@@ -743,7 +788,7 @@ def _apply(s, user, plan, reason, *, strict):
 
     before = _before_reconciliation(s, plan)
     acknowledged = set()
-    if carry and carry_date == cutoff - timedelta(days=1):
+    if carry and not keep and carry_date == cutoff - timedelta(days=1):
         conflicts = [b for b, _ in _compare_set(plan) if b.account_id == source.id and b.period_to == carry_date
                      and before.get(b.id, {}).get('closing_matches')]
         if conflicts and not plan['data'].accept_old_statement_breaks:
@@ -756,10 +801,12 @@ def _apply(s, user, plan, reason, *, strict):
 
     # 1. Запись о переносе — до проверки привязки номеров банковских счетов.
     run = {'at': now().isoformat(timespec='seconds'), 'by': user.id, 'carry_date': str(carry_date), 'carry_ledger_id': None,
-           'carry_amount': money(carry), 'ledger': len(plan['moving']), 'statements': len(plan['moved_batches'])}
+           'carry_amount': money(0 if keep else carry), 'ledger': len(plan['moving']), 'statements': len(plan['moved_batches'])}
+    if keep:
+        run['kept_amount'] = money(carry)
     record = {'version': 1, 'source_id': source.id, 'target_id': target.id, 'cutoff': str(cutoff),
               'account_numbers': plan['numbers'], 'moved_numbers': plan['moved_numbers'],
-              'owner_inn': plan['owner_inn'], 'runs': [*plan['runs'], run]}
+              'owner_inn': plan['owner_inn'], 'keep_balance': keep, 'runs': [*plan['runs'], run]}
     setting = plan['record_row']
     if setting is None:
         setting = Setting(key=move_key(source.company_id, source.id), value='')
@@ -808,9 +855,10 @@ def _apply(s, user, plan, reason, *, strict):
     versions = move_approved(s, user, movable, source, target, reason,
                              {'with_operations': True, 'cutoff': str(cutoff)}) if movable else {}
 
-    # 5. Остаток старого банка — одной внутренней операцией, без изменения начальных остатков.
+    # 5. Остаток старого банка — одной внутренней операцией, без изменения начальных остатков
+    # (2.41.2: без переноса остатка операция не создаётся, остаток остаётся на старом банке).
     entry = None
-    if carry > 0:
+    if carry > 0 and not keep:
         reference = _carry_reference(s, source, target, carry_date)
         require_unused_conversion_document(s, [source.id, target.id], reference, carry_date)
         entry = Ledger(account_id=source.id, to_account_id=target.id, kind='transfer', category_id=None, amount=carry,
@@ -821,6 +869,8 @@ def _apply(s, user, plan, reason, *, strict):
         save_record()
 
     # 6a. Остатки по дням: старый банк — ноль с даты переноса остатка, новый — сумма двух прежних.
+    # 2.41.2 без переноса остатка: старый банк с даты переноса держит свой остаток на конец предыдущего дня,
+    # новый — свой прежний остаток плюс движение старого банка с этой даты.
     flows_before, flows_after = plan['flows_before'], _flows(s, ids)
     days = {carry_date - timedelta(days=1), carry_date, cutoff, check_date}
     for flows in (flows_before, flows_after):
@@ -830,11 +880,12 @@ def _apply(s, user, plan, reason, *, strict):
     for stage, flows in (('before', flows_before), ('after', flows_after)):
         for account in (source, target):
             series[stage, account.id] = _end_of_day(account, flows[account.id], days)
+    kept = series['before', source.id][cutoff - timedelta(days=1)] if keep else 0
     for day in sorted(days):
         b_source, b_target = series['before', source.id][day], series['before', target.id][day]
         a_source, a_target = series['after', source.id][day], series['after', target.id][day]
         if day >= carry_date:
-            ok = a_source == 0 and a_target == b_target + b_source
+            ok = a_source == kept and a_target == b_target + b_source - kept
         else:
             ok = (a_source, a_target) == (b_source, b_target)
         if not ok or a_source + a_target != b_source + b_target:
@@ -901,7 +952,9 @@ def _apply(s, user, plan, reason, *, strict):
     target_batches = [b for b in plan['batches'] if b.account_id == target.id and b.status == 'committed' and b.source_ready]
     pending = _pending(s, [(target_batches, target, target.opening_date)], plan['lines'], upto=check_date)
     seen = {(line.fingerprint, line.occurrence) for line, _ in pending}
-    old_pending = [line for line, _ in plan['old_pending'] if (line.fingerprint, line.occurrence) not in seen]
+    # 2.41.2: без переноса остатка деньги этих строк остаются на старом банке и в остаток нового банка не входят.
+    old_pending = [line for line, _ in plan['old_pending']
+                   if (line.fingerprint, line.occurrence) not in seen] if not keep else []
     pending += [(line, None) for line in old_pending]
     net = sum(line.amount if line.direction == 'in' else -line.amount for line, _ in pending)
     values = defaultdict(set)
@@ -946,7 +999,10 @@ def _apply(s, user, plan, reason, *, strict):
     # 7. Журнал: итог и по каждому документу; участником согласования перенос никого не делает.
     moved_ledger = sorted(row.id for row in plan['moving'])
     detail = {'from': _account_json(source), 'to': _account_json(target), 'cutoff': str(cutoff),
-              'carry': {'date': str(carry_date), 'amount': money(carry), 'ledger_id': entry.id if entry else None},
+              'mode': 'keep_balance' if keep else 'carry_balance', 'keep_balance': keep,
+              'carry': {'date': str(carry_date), 'amount': money(0 if keep else carry), 'ledger_id': entry.id if entry else None},
+              'kept_balance': {'account_id': source.id, 'amount': money(carry), 'currency': source.currency,
+                               'date': str(cutoff - timedelta(days=1))} if keep else None,
               'ledger_ids': moved_ledger, 'statement_ids': [b.id for b in plan['moved_batches']], 'lines': lines_moved,
               'paid_request_ids': [r.id for r in plan['paid']], 'approved_request_ids': sorted(versions),
               'receipt_ids': [r.id for r in plan['receipts']], 'cash_funding_ids': [f.id for f in plan['follow_fundings']],
@@ -1032,6 +1088,7 @@ def commit(data: BankMoveCommit, request: Request):
                           'paid_requests': len(plan['paid']), 'approved_requests': len(result['approved_requests']),
                           'receipts': len(plan['receipts'])},
                 'from_account': view['from_account'], 'to_account': view['to_account'], 'carry': view['carry'],
+                'keep_balance': plan['keep'], 'balance_stays': view['balance_stays'],
                 'carry_ledger_id': result['carry_ledger_id'], 'balances': result['balances'],
                 'bank_check': result['bank_check'], 'funds': {'before': view['funds_before'], 'after': result['funds_after']},
                 'approved_requests': result['approved_requests'], 'review_statements': result['review_statements'],
@@ -1052,6 +1109,8 @@ def records(request: Request):
             data = json.loads(s.get(Setting, move_key(source.company_id, source.id)).value)
             items.append({'from_account': _account_json(source), 'to_account': _account_json(target),
                           'cutoff': str(move.cutoff), 'account_numbers': sorted(move.numbers),
-                          'runs': [{key: run.get(key) for key in ('at', 'carry_date', 'carry_amount', 'carry_ledger_id')}
+                          'keep_balance': bool(data.get('keep_balance')),
+                          'runs': [{key: run.get(key) for key in ('at', 'carry_date', 'carry_amount', 'carry_ledger_id',
+                                                                  'kept_amount')}
                                    for run in data.get('runs') or []]})
         return {'items': items}
