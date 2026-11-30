@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import or_, select
 
 from .bank_statement_guard import accounted_line_ids, set_statement_reconciliation
-from .bank_statement_identity import known_bindings, number_owner
+from .bank_statement_identity import bank_moves, dated_identity, dated_owner, known_bindings
 from .bank_statement_models import BankStatementBatch, BankStatementLine
 from .bank_statement_unallocated_out import POSSIBLE_FEE
 from .clock import today
@@ -78,8 +78,9 @@ def _destination(s, line, batch, source, account_id):
             or account.archived or account.currency != source.currency or account.opening_date > line.date):
         raise HTTPException(409, 'Выберите действующий собственный банковский счёт той же компании и валюты на дату перевода.')
     # 2.41.0: after «Перенести операции на другой банк» the owner of a handed-over number depends on the date.
-    owner = number_owner(s, batch.company_id, line.correspondent_account, line.date, line.date)
-    bindings, conflict = known_bindings(s, account, line.correspondent_account, source_ready=True)
+    moves = bank_moves(s, batch.company_id)
+    owner = dated_owner(moves, line.correspondent_account, line.date)
+    bindings, conflict = known_bindings(s, account, line.correspondent_account, source_ready=True, moves=moves)
     if (owner is not None and owner != account.id) or conflict or any(other.currency != source.currency for other in bindings):
         raise HTTPException(409, 'Счёт получателя не соответствует подтверждённым банковским реквизитам строки.')
     # A prior explicitly confirmed transfer is also evidence of the mapping;
@@ -91,6 +92,9 @@ def _destination(s, line, batch, source, account_id):
     ids = {entry.id for _, entry in pairs}
     active = set(s.scalars(effective_cashflows(s).where(Ledger.id.in_(ids)).with_only_columns(Ledger.id))) if ids else set()
     deleted = deleted_ledger_ids(s)
+    # 2.41.0: a number handed over by a move is held by the old card before the cutoff and by the new card from it.
+    # Evidence and the line are compared by that dated identity; without a move record it is the card itself.
+    target = dated_identity(moves, account.id, line.correspondent_account, line.date)
     confirmed_mapping = False
     for old, entry in pairs:
         if entry.id not in active or entry.id in deleted or old.date != entry.date or old.amount != entry.amount or not old.correspondent_account:
@@ -99,11 +103,11 @@ def _destination(s, line, batch, source, account_id):
         incoming = old.direction == 'in' and old.account_id == entry.to_account_id
         if not outgoing and not incoming:
             continue
-        other_id = entry.to_account_id if outgoing else entry.account_id
-        if ((other_id == account.id and old.correspondent_account != line.correspondent_account)
-                or (old.correspondent_account == line.correspondent_account and other_id != account.id)):
+        other_id = dated_identity(moves, entry.to_account_id if outgoing else entry.account_id, old.correspondent_account, old.date)
+        if ((other_id == target and old.correspondent_account != line.correspondent_account)
+                or (old.correspondent_account == line.correspondent_account and other_id != target)):
             raise HTTPException(409, 'Счёт получателя не соответствует подтверждённым банковским реквизитам строки.')
-        confirmed_mapping = confirmed_mapping or (other_id == account.id and old.correspondent_account == line.correspondent_account)
+        confirmed_mapping = confirmed_mapping or (other_id == target and old.correspondent_account == line.correspondent_account)
     return account, bool(bindings or confirmed_mapping)
 
 

@@ -9,6 +9,7 @@ import re
 from sqlalchemy import or_, select
 
 from .bank_statement_fees import SWIFT_COMMISSION, exact_iabs_fee
+from .bank_statement_identity import bank_moves, dated_owner
 from .bank_statement_models import BankStatementBatch, BankStatementLine
 from .db import Account, Category, Ledger, PaymentRequest
 from .requests_api import can_view_request
@@ -99,6 +100,15 @@ def expense_annotations(s, batch, lines, user):
         BankStatementBatch.status == 'committed', BankStatementBatch.source_ready.is_(True))):
         if confirmed.account_id in own_accounts:
             bindings[confirmed.account_number].add(confirmed.account_id)
+    moves = bank_moves(s, batch.company_id)
+
+    def own_cards(line):
+        # 2.41.0: a number handed over by a move sits on both cards of the pair; on the line's date it is one card.
+        known = bindings.get(line.correspondent_account, set())
+        move = next((move for move in moves if line.correspondent_account in move.numbers), None)
+        if move is not None and known & {move.source_id, move.target_id}:
+            known = (known - {move.source_id, move.target_id}) | {dated_owner([move], line.correspondent_account, line.date)}
+        return known
 
     result = {}
     for line in debits:
@@ -141,7 +151,7 @@ def expense_annotations(s, batch, lines, user):
         if broad_requests:
             row['expense_reason'] = 'possible_request_different_date'; continue
         evidence = _fee_evidence(batch, line)
-        known_own = bindings.get(line.correspondent_account, set()) - {account_id}
+        known_own = own_cards(line) - {account_id}
         if len(known_own) > 1:
             row['expense_reason'] = 'own_account_not_unique'; continue
         transfer = bool(entry_matches and entry.kind == 'transfer') or len(known_own) == 1

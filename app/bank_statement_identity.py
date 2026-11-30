@@ -84,6 +84,26 @@ def _canonical(moves, account_id, number):
     return account_id
 
 
+def dated_owner(moves, number, day):
+    """The card that holds a recorded bank number on `day`, or None when no move records the number."""
+    for move in moves:
+        if number in move.numbers:
+            return move.target_id if day >= move.cutoff else move.source_id
+    return None
+
+
+def dated_identity(moves, account_id, number, day):
+    """The card identity behind «`number` held by `account_id` on `day`».
+
+    The dated owner of a recorded number (the old card before the cutoff, the new card from it) is the old card's
+    identity, so evidence on either side of the cutoff compares equal. Any other card, number or date, and every
+    card without a move record, is the card itself (the old rule)."""
+    for move in moves:
+        if number in move.numbers:
+            return move.source_id if account_id == dated_owner([move], number, day) else account_id
+    return account_id
+
+
 def number_owner(s, company_id, number, period_from, period_to):
     """The card that owns a recorded bank number in this period, or None when no move records the number."""
     for move in bank_moves(s, company_id):

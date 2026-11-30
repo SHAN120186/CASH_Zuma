@@ -23,6 +23,7 @@ from app.services import account_balance, today
 N_OLD = '20208000900000000001'
 N_NEW = '20208000900000000777'
 N_OTHER = '20208000900000000555'
+N_THIRD = '20208000900000000333'
 OWNER_INN = '309999999'
 REASON = 'Выписки нового банка загружены на старую карточку'
 
@@ -870,6 +871,210 @@ class BankAccountMoveTests(payment_account.PaymentAccountTests):
             self.run_move(bank_balance=self.bank)
             self.assertEqual(missing(2), [], 'the moved statement covers the new card; the old card is not missing')
             self.assertEqual(missing(7), ['Новый банк UZS'], 'before the cutoff the old card still reports')
+
+    # ---------------------------------------------------------------- 11. собственные переводы на перенесённый номер
+    def own_statement(self, account_id, start, end, lines):
+        """Выписка третьего банка компании: строки (день, сумма, номер получателя, статус, операция) — переводы себе."""
+        self.counter += 1
+        with unit(True) as s:
+            account = s.get(Account, account_id)
+            debit = sum(item[1] for item in lines)
+            batch = BankStatementBatch(company_id=account.company_id, account_id=account.id, created_by=self.admin_id(),
+                                       filename=f'third-{self.counter}.xlsx',
+                                       sha256=hashlib.sha256(f'third{self.counter}'.encode()).hexdigest(),
+                                       account_number=N_THIRD, owner_name='Synthetic owner', owner_inn=OWNER_INN,
+                                       currency='UZS', period_from=start, period_to=end, opening=debit, closing=0,
+                                       debit_total=debit, credit_total=0, balance_matches=True, declared_totals_match=True,
+                                       source_ready=True, status='committed')
+            s.add(batch)
+            s.flush()
+            ids = []
+            for index, (day, amount, number, status, ledger) in enumerate(lines, 1):
+                fingerprint = hashlib.sha256(f'third{self.counter}-{index}'.encode()).hexdigest()
+                line = BankStatementLine(company_id=batch.company_id, batch_id=batch.id, account_id=account.id, line=index,
+                                         date=day, direction='out', amount=amount, document_number=f'T{self.counter}-{index}',
+                                         correspondent_mfo='00000', correspondent_account=number,
+                                         correspondent_name='Synthetic owner', correspondent_inn=OWNER_INN,
+                                         purpose='Перевод собственных средств', fingerprint=fingerprint, status=status,
+                                         include_in_daily=True, ledger_id=ledger)
+                s.add(line)
+                s.flush()
+                if ledger:
+                    s.get(Ledger, ledger).reference = 'BANK-' + fingerprint
+                ids.append(line.id)
+            return batch.id, ids
+
+    def destinations(self, line_id):
+        """Счета, которые «Оформить исторический перевод» предлагает для строки, и ответ проверки по каждому банку пары."""
+        from app.bank_statement_historical_transfers import _destination
+        response = self.client.get(f'/api/bank-statements/lines/{line_id}/historical-transfer/options', headers=self.h)
+        self.assertEqual(response.status_code, 200, response.text)
+        offered = [(row['id'], row['correspondence_confirmed']) for row in response.json()['accounts']]
+        checks = {}
+        with unit() as s:
+            s.info['company_id'] = self.company
+            line = s.get(BankStatementLine, line_id)
+            batch = s.get(BankStatementBatch, line.batch_id)
+            for card in (self.old, self.new):
+                try:
+                    checks[card] = _destination(s, line, batch, s.get(Account, line.account_id), card)[1]
+                except HTTPException as exc:
+                    checks[card] = exc.detail
+        return offered, checks
+
+    def annotations(self, *line_ids):
+        from app.bank_statement_expenses import expense_annotations
+        result = {}
+        with unit() as s:
+            s.info['company_id'] = self.company
+            for line_id in line_ids:
+                line = s.get(BankStatementLine, line_id)
+                batch = s.get(BankStatementBatch, line.batch_id)
+                lines = list(s.scalars(select(BankStatementLine).where(BankStatementLine.batch_id == batch.id)))
+                row = expense_annotations(s, batch, lines, None)[line_id]
+                result[line_id] = (row['expense_kind'], row['expense_reason'], row['expense_evidence'])
+        return result
+
+    def same_number_handover(self):
+        """Номер N_OLD у обоих банков пары: октябрь — старый банк, ноябрь — новый. Третий банк уже переводил на N_OLD
+        и в октябре, и в ноябре (подтверждённые пары), а две строки на N_OLD ещё на проверке — до и после даты переноса."""
+        self.hide(self.old)
+        self.third = self.account('Третий банк', 'bank', 'UZS', '10000000.00')
+        oct_entry = self.entry(self.third, 'transfer', 1_000_000, self.day(8), to=self.old)
+        nov_entry = self.entry(self.third, 'transfer', 1_000_000, self.day(3), to=self.old)
+        self.batch(self.old, self.day(10), self.day(6), 100_000_000,
+                   [self.line('in', 1_000_000, self.day(8), 'manual_transfer_match', ledger=oct_entry)])
+        self.batch(self.old, self.day(4), self.day(3), 101_000_000,
+                   [self.line('in', 1_000_000, self.day(3), 'manual_transfer_match', ledger=nov_entry)])
+        _, (self.oct_pair,) = self.own_statement(self.third, self.day(9), self.day(7),
+                                                 [(self.day(8), 1_000_000, N_OLD, 'manual_transfer_match', oct_entry)])
+        self.own_statement(self.third, self.day(4), self.day(3),
+                           [(self.day(3), 1_000_000, N_OLD, 'historical_transfer_posted', nov_entry)])
+        _, (self.oct_line, self.nov_line) = self.own_statement(self.third, self.day(7), self.day(2), [
+            (self.day(7), 500_000, N_OLD, 'review', None), (self.day(2), 400_000, N_OLD, 'review', None)])
+
+    def move_now(self):
+        review = self.checked(bank_balance='0.00')
+        return self.run_move(bank_balance=review['bank_check']['ledger'])
+
+    def test_own_transfer_to_a_handed_over_number_resolves_to_the_card_of_its_date(self):
+        self.same_number_handover()
+        wrong = 'Счёт получателя не соответствует подтверждённым банковским реквизитам строки.'
+        # Без записи о переносе правило прежнее: номер N_OLD — только старый банк, по обе стороны будущей даты.
+        for line_id in (self.oct_line, self.nov_line):
+            self.assertEqual(self.destinations(line_id), ([(self.old, True)], {self.old: True, self.new: wrong}))
+        self.move_now()
+        # После переноса подтверждённая пара по другую сторону даты не отменяет получателя: он определяется датой строки.
+        self.assertEqual(self.destinations(self.oct_line), ([(self.old, True)], {self.old: True, self.new: wrong}))
+        self.assertEqual(self.destinations(self.nov_line), ([(self.new, True)], {self.old: wrong, self.new: True}))
+
+    def test_moved_number_evidence_keeps_the_new_bank_own_number(self):
+        self.hide(self.old)
+        third = self.account('Третий банк', 'bank', 'UZS', '10000000.00')
+        self.batch(self.new, self.day(9), self.day(9), 0, number=N_NEW)
+        nov_entry = self.entry(third, 'transfer', 1_000_000, self.day(4), to=self.old)
+        self.batch(self.old, self.day(10), self.day(6), 100_000_000)
+        self.batch(self.old, self.day(4), self.day(3), 100_000_000,
+                   [self.line('in', 1_000_000, self.day(4), 'manual_transfer_match', ledger=nov_entry)])
+        self.own_statement(third, self.day(4), self.day(4), [(self.day(4), 1_000_000, N_OLD, 'historical_transfer_posted', nov_entry)])
+        _, (to_new_before, to_new_after, to_old_before, to_old_after) = self.own_statement(third, self.day(7), self.day(2), [
+            (self.day(7), 100_000, N_NEW, 'review', None), (self.day(2), 200_000, N_NEW, 'review', None),
+            (self.day(7), 300_000, N_OLD, 'review', None), (self.day(2), 400_000, N_OLD, 'review', None)])
+        for line_id in (to_new_before, to_new_after):
+            self.assertEqual(self.destinations(line_id)[0], [(self.new, True)])
+        self.move_now()
+        # Ноябрьская пара «третий банк → N_OLD» теперь на новом банке, но его собственный номер N_NEW остаётся за ним.
+        wrong = 'Счёт получателя не соответствует подтверждённым банковским реквизитам строки.'
+        self.assertEqual(self.destinations(to_new_before)[0], [(self.new, True)])
+        self.assertEqual(self.destinations(to_new_after)[0], [(self.new, True)])
+        self.assertEqual(self.destinations(to_old_before), ([(self.old, True)], {self.old: True, self.new: wrong}))
+        self.assertEqual(self.destinations(to_old_after), ([(self.new, True)], {self.old: wrong, self.new: True}))
+
+    def test_own_transfers_to_a_handed_over_number_stay_internal_transfers(self):
+        self.same_number_handover()
+        lines = (self.oct_line, self.nov_line, self.oct_pair)
+        own = ('internal_transfer', None, 'confirmed_own_account')
+        self.assertEqual(self.annotations(*lines), {line_id: own for line_id in lines})
+        self.move_now()
+        self.assertEqual(self.annotations(*lines), {line_id: own for line_id in lines},
+                         'the pair of cards is one own account on the line date, not «own_account_not_unique»')
+
+    def late_october_income(self):
+        """Поступление октября проведено на старый банк после переноса (до даты переноса — разрешено)."""
+        late = self.post('/api/ledger', {'account_id': self.old, 'category_id': self.income_category(), 'amount': '2000000',
+                                         'kind': 'in', 'date': str(self.day(7)), 'reference': 'OCT-LATE',
+                                         'note': 'Поступление октября'})
+        self.assertEqual(late.status_code, 200, late.text)
+        self.assertEqual(self.balance_on(self.old, today()), 200_000_000)
+
+    def old_rows_from_the_cutoff(self):
+        with unit() as s:
+            return sorted((row.kind, row.amount, row.reference) for row in s.scalars(
+                select(Ledger).where(Ledger.account_id == self.old, Ledger.date >= self.cutoff)))
+
+    def test_cash_withdrawal_through_the_old_bank_is_refused_from_the_cutoff(self):
+        from app.db import CashFunding
+        cash = self.account('Синтетическая касса', 'cash', 'UZS', '0')
+        fee = self.fee_category('Синтетическая комиссия за снятие')
+        body = self.request_body('990000', account=cash)
+        body['cash_funding'] = {'bank_account_id': self.old, 'gross_amount': '1000000', 'fee_percent': '1',
+                                'fee_category_id': fee}
+        created = self.post('/api/requests', body)
+        self.assertEqual(created.status_code, 200, created.text)
+        rid = created.json()['id']
+        self.approved(rid, ('internal',))
+        self.hide(self.old)
+        self.batch(self.old, self.day(10), self.day(6), 100_000_000)
+        review, _ = self.move_now()
+        self.assertIn('unfunded_fundings', {item['code'] for item in review['warnings']})
+        self.late_october_income()
+        rows, state = self.old_rows_from_the_cutoff(), self.state()
+        version = self.client.get(f'/api/requests/{rid}', headers=self.h).json()['cash_funding']['version']
+        payload = {'version': version, 'date': str(self.day(0)), 'reference': 'WITHDRAW-SYN-2',
+                   'note': 'Синтетическое снятие наличных'}
+        checker = self.stage_user('check')
+        moved = 'операции этого счёта ведутся на «Новый банк UZS»'
+        preview = self.post(f'/api/requests/{rid}/cash-funding/withdraw/preview', payload, *checker)
+        self.assertEqual(preview.status_code, 409, preview.text)
+        self.assertIn(moved, preview.json()['detail'])
+        commit = self.post(f'/api/requests/{rid}/cash-funding/withdraw/commit',
+                           {**payload, 'token': 'f' * 64, 'confirm': True}, *checker)
+        self.assertEqual(commit.status_code, 409, commit.text)
+        self.assertIn(moved, commit.json()['detail'])
+        self.assertEqual(self.old_rows_from_the_cutoff(), rows)
+        self.assertEqual(self.state(), state)
+        with unit() as s:
+            funding = s.scalar(select(CashFunding).where(CashFunding.request_id == rid))
+            self.assertEqual((funding.state, funding.transfer_ledger_id, funding.fee_ledger_id), ('unfunded', None, None))
+
+    def test_conversion_from_the_old_bank_is_refused_from_the_cutoff(self):
+        from app.treasury_models import FxConversion
+        self.hide(self.old)
+        self.batch(self.old, self.day(10), self.day(6), 100_000_000)
+        self.move_now()
+        self.late_october_income()
+        usd = self.account('Синтетический банк USD', 'bank', 'USD', '0.00')
+        rid = self.fx_request('10', account=usd)
+        payer = self.payer_client()
+
+        def convert(source, version):
+            return self.post(f'/api/treasury/requests/{rid}/conversions', {
+                'request_version': version, 'date': str(self.day(0)), 'from_account_id': source,
+                'uzs_amount': '128000.00', 'rate': '12800'}, *payer)
+        version = self.version_of(rid)
+        rows, state = self.old_rows_from_the_cutoff(), self.state()
+        refused = convert(self.old, version)
+        self.assertEqual(refused.status_code, 409, refused.text)
+        self.assertIn('операции этого счёта ведутся на «Новый банк UZS»', refused.json()['detail'])
+        self.assertEqual(self.old_rows_from_the_cutoff(), rows)
+        self.assertEqual(self.state(), state)
+        with unit() as s:
+            self.assertEqual(s.scalar(select(func.count()).select_from(FxConversion)), 0)
+        # Тот же перевод в валюту с нового банка проходит.
+        done = convert(self.new, version)
+        self.assertEqual(done.status_code, 200, done.text)
+        with unit() as s:
+            self.assertEqual(s.scalar(select(FxConversion.from_account_id)), self.new)
 
 
 def load_tests(loader, tests, pattern):
