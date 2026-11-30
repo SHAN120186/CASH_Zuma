@@ -169,7 +169,9 @@ async function commit() {
         </div>
         <label v-if="conflict || form.accept" class="check"><input type="checkbox" :checked="form.accept" :disabled="busy" @change="acknowledge($event.target.checked)">
           {{ tx('Согласен: выписка старого банка перестанет сходиться с учётом (карточка скрыта, оплат с неё нет)') }}</label>
-        <p v-if="review.nothing" class="notice" role="status">{{ tx('Переносить нечего: операций, выписок, заявок и остатка старого банка с этой даты нет.') }}</p>
+        <p v-if="review.nothing" class="notice" role="status">{{ review.keep_balance === true
+          ? tx('Переносить нечего: операций, выписок и заявок старого банка с этой даты нет. Его остаток остаётся на нём.')
+          : tx('Переносить нечего: операций, выписок, заявок и остатка старого банка с этой даты нет.') }}</p>
 
         <section class="ops-move-block">
           <h4>{{ tx('Остаток старого банка') }}</h4>

@@ -537,3 +537,25 @@ test('the keep-balance texts follow the interface language', () => {
     for (const code of ['pending_credits_keep', 'target_opening_keep']) assert.doesNotMatch(tx(TEMPLATES[code]), /[А-Яа-яЁё]/, code);
   } finally {setLang(previous);}
 });
+
+test('a repeat without the balance that has nothing to move does not claim the old bank has no balance', async t => {
+  const previous = lang.value;
+  setLang('ru');
+  t.after(() => setLang(previous));
+  const empty = {...review, nothing: true, can_commit: false, token: null, keep_balance: true,
+    carry: {date: '2026-10-05', amount: '1200000.00', rule: 'stays'},
+    moves: {...review.moves, ledger: {...review.moves.ledger, count: 0}, statements: 0, approved_requests: []}};
+  const view = await filled(() => Promise.resolve(empty));
+  t.after(view.unmount);
+  view.state.form.keep = true;
+  await settle();
+  await view.state.check();
+  await settle();
+  const page = text(view.container);
+  assert.match(page, /Переносить нечего: операций, выписок и заявок старого банка с этой даты нет\. Его остаток остаётся на нём\./);
+  assert.doesNotMatch(page, /заявок и остатка старого банка с этой даты нет/);
+  assert.match(page, /Остаток 1\s200\s000 UZS остаётся на «Old synthetic bank»\./);
+  setLang('uz');
+  await settle();
+  assert.match(text(view.container), /O‘tkazadigan narsa yo‘q: eski bankda bu sanadan boshlab operatsiyalar, ko‘chirmalar va arizalar yo‘q\. Uning qoldig‘i o‘zida qoladi\./);
+});

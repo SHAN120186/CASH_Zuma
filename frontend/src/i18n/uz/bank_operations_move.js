@@ -110,6 +110,8 @@ export default {
     'Bu bank operatsiyalari birinchi marta qoldiqsiz o‘tkazilgan. Takroriy o‘tkazish — xuddi shu tartibda: «Eski bank qoldig‘ini o‘tkazmaslik» belgisini qo‘ying.',
   'Первый перенос операций этого банка проведён с переносом остатка. Повторный перенос — в том же режиме: снимите отметку «Не переносить остаток старого банка».':
     'Bu bank operatsiyalari birinchi marta qoldiq bilan birga o‘tkazilgan. Takroriy o‘tkazish — xuddi shu tartibda: «Eski bank qoldig‘ini o‘tkazmaslik» belgisini olib tashlang.',
+  'Переносить нечего: операций, выписок и заявок старого банка с этой даты нет. Его остаток остаётся на нём.':
+    'O‘tkazadigan narsa yo‘q: eski bankda bu sanadan boshlab operatsiyalar, ko‘chirmalar va arizalar yo‘q. Uning qoldig‘i o‘zida qoladi.',
 
   // Блокеры и предупреждения (шаблоны совпадают с сервером).
   'Перевод между старым и новым банком (операция № {id} от {date}) стал бы переводом на тот же счёт. Удалите его (администратор) до переноса.':

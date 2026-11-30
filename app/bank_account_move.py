@@ -55,6 +55,9 @@ KEPT_BEFORE = ('Первый перенос операций этого банк
                'отметьте «Не переносить остаток старого банка».')
 CARRIED_BEFORE = ('Первый перенос операций этого банка проведён с переносом остатка. Повторный перенос — в том же режиме: '
                   'снимите отметку «Не переносить остаток старого банка».')
+NOTHING = 'Переносить нечего: операций, выписок, заявок и остатка старого банка с этой даты нет.'
+# 2.41.2: без переноса остатка остаток старого банка не считается тем, что переносится, и остаётся на нём.
+NOTHING_KEEP = 'Переносить нечего: операций, выписок и заявок старого банка с этой даты нет. Его остаток остаётся на нём.'
 # Блокеры, при которых пробный перенос не выполняется: данные нельзя честно переложить.
 STRUCTURAL = frozenset({'straddle', 'draft_after_cutoff', 'self_transfer', 'cross_link', 'reference_collision',
                         'same_file', 'document_split', 'legacy_unfinished', 'target_opening_date', 'negative_carry',
@@ -1081,7 +1084,7 @@ def commit(data: BankMoveCommit, request: Request):
         if plan['blockers']:
             raise HTTPException(409, plan['blockers'][0]['text'])
         if plan['nothing']:
-            raise HTTPException(409, 'Переносить нечего: операций, выписок, заявок и остатка старого банка с этой даты нет.')
+            raise HTTPException(409, NOTHING_KEEP if plan['keep'] else NOTHING)
         result = _apply(s, user, plan, data.reason, strict=True)
         view = plan['view']
         return {'moved': {'ledger': len(plan['moving']), 'statements': len(plan['moved_batches']), 'lines': result['lines'],
