@@ -13,6 +13,8 @@ export default {
  'Оплаченных заявок для закрытия не найдено.': 'Yopish uchun to‘langan arizalar topilmadi.',
  'Закрыть сейчас нечего: сначала перенесите операции старого банка («Перенести операции на другой банк»), затем проверьте заново.':
   'Hozir yopadigan narsa yo‘q: avval eski bank operatsiyalarini o‘tkazing («Operatsiyalarni boshqa bankka o‘tkazish»), keyin qayta tekshiring.',
+ 'Закрыть сейчас нечего. Что сделать с заявками ниже, написано у каждой.':
+  'Hozir yopadigan narsa yo‘q. Quyidagi arizalar bilan nima qilish kerakligi har birining yonida yozilgan.',
  'Однозначные: {count}': 'Bir qiymatli: {count}',
  'Как закроется': 'Qanday yopiladi',
  'Совпали: {basis}': 'Mos keldi: {basis}',
@@ -42,6 +44,10 @@ export default {
  'Списание в выписке «{line}», а заявка на «{request}». Проверьте, каким банком оплачена заявка.':
   'Chiqim «{line}» ko‘chirmasida, ariza esa «{request}»da. Ariza qaysi bank orqali to‘langanini tekshiring.',
  'Открыть перенос операций': 'Operatsiyalarni o‘tkazishni ochish',
+ // Списание учтено выпиской старого банка до даты переноса: перенос операций его не закроет.
+ 'Не закрываются переносом операций: {count}': 'Operatsiyalarni o‘tkazish bilan yopilmaydi: {count}',
+ 'Списание учтено выпиской старого банка до даты переноса — перенос операций его не закроет. Финансовый директор возвращает заявку на старый банк и сопоставляет её там.':
+  'Chiqim eski bank ko‘chirmasida o‘tkazish sanasidan oldin hisobga olingan — operatsiyalarni o‘tkazish uni yopmaydi. Moliya direktori arizani eski bankka qaytaradi va uni o‘sha yerda moslashtiradi.',
  'Не закрываются автоматически: {count}': 'Avtomatik yopilmaydi: {count}',
  'Выписки не проверены: {count}': 'Tekshirilmagan ko‘chirmalar: {count}',
  'выбрано вручную': 'qo‘lda tanlangan',

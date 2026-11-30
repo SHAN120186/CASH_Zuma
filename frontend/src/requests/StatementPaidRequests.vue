@@ -11,6 +11,8 @@ const props = defineProps({
   api: {type: Function, required: true},
   companyId: {type: Number, required: true},
   canView: {type: Boolean, default: false},
+  // Право «Перенести операции на другой банк»: без него кнопки «Открыть перенос операций» нет.
+  canMove: {type: Boolean, default: false},
 });
 const emit = defineEmits(['changed', 'open-operations-move']);
 const preview = ref(null), links = ref([]), pays = ref([]), picks = ref({}), reason = ref(''), confirmed = ref(false);
@@ -21,6 +23,8 @@ let generation = 0;
 // The server takes at most this many rows in one confirmation; the rest closes on the next check.
 const LIMITS = {link: 500, pay: 200, pairs: 100};
 
+// Списание учтено выпиской старого банка до даты переноса: перенос операций его не закроет.
+const BEFORE_CUTOFF = N_('Списание учтено выпиской старого банка до даты переноса — перенос операций его не закроет. Финансовый директор возвращает заявку на старый банк и сопоставляет её там.');
 const KIND = {link: N_('привязка без новой операции'), pay: N_('оплата по строке выписки (первый расход)')};
 const BASIS = {cf_number: N_('номер заявки в назначении'), amount_inn: N_('сумма и ИНН получателя'),
   amount_inn_date: N_('сумма, ИНН и плановая дата')};
@@ -43,10 +47,13 @@ const canLink = computed(() => preview.value?.can_link === true);
 const canUnlink = computed(() => preview.value?.can_unlink === true);
 const pairs = computed(() => Object.entries(picks.value).filter(([, request]) => Number.isInteger(request))
   .map(([line, request]) => ({line_id: Number(line), request_id: request})));
+const stuckMove = computed(() => (preview.value?.stuck || []).filter(item => item.action !== 'before_cutoff'));
+const stuckBeforeCutoff = computed(() => (preview.value?.stuck || []).filter(item => item.action === 'before_cutoff'));
 const oneClick = computed(() => links.value.length + pays.value.length);
 const canSubmit = computed(() => !busy.value && !uncertain.value && canLink.value && typeof preview.value?.token === 'string'
   && oneClick.value + pairs.value.length > 0 && reason.value.trim().length >= 10 && confirmed.value
   && links.value.length <= LIMITS.link && pays.value.length <= LIMITS.pay && pairs.value.length <= LIMITS.pairs
+  && new Set(pairs.value.map(pair => pair.request_id)).size === pairs.value.length
   && links.value.every(id => ready.value.some(row => row.kind === 'link' && row.line_id === id))
   && pays.value.every(id => ready.value.some(row => row.kind === 'pay' && row.line_id === id)));
 const closeLabel = computed(() => pairs.value.length
@@ -67,7 +74,10 @@ function pick(row, requestId) {
   if (busy.value || uncertain.value || !manualLinks.value.includes(row)) return;
   if (requestId !== null && !row.candidates.some(item => item.request_id === requestId)) return;
   if (requestId !== null && !Number.isInteger(picks.value[row.line_id]) && pairs.value.length >= LIMITS.pairs) return;
-  picks.value = {...picks.value, [row.line_id]: requestId};
+  // Одна заявка — одна строка: выбор этой же заявки в другой спорной строке снимается.
+  const kept = Object.fromEntries(Object.entries(picks.value).filter(([line, request]) => requestId === null
+    || request !== requestId || Number(line) === row.line_id));
+  picks.value = {...kept, [row.line_id]: requestId};
   confirmed.value = false;
 }
 function lost(e) {
@@ -113,7 +123,9 @@ async function close() {
     busy.value = false; await check(true);
   } catch (e) {
     if (current !== generation) return;
-    resetPreview();
+    // 409: выписки или заявки изменились — нужна новая проверка. Другой отказ (403, 422) оставляет проверку,
+    // выбор и причину: исправьте выбор и подтвердите снова.
+    if (lost(e) || e.status === 409) resetPreview(); else confirmed.value = false;
     if (lost(e)) { uncertain.value = true; error.value = tx('Ответ о закрытии не получен. Проверьте выписки заново перед повтором.'); }
     else error.value = e.message || tx('Не удалось подтвердить закрытие.');
   } finally { if (current === generation) busy.value = false; }
@@ -173,6 +185,7 @@ async function unlink() {
 }
 
 function stuckHint(item) {
+  if (item.action === 'before_cutoff') return tx(item.hint || item.text || BEFORE_CUTOFF);
   if (item.action === 'move_operations') return tx('Списание учтено выпиской старого банка «{from}». Перенесите операции на «{to}», затем проверьте заново.',
     {from: item.line_account_name, to: item.request_account_name});
   if (item.action === 'change_bank') return tx('Заявка на старом банке «{from}», а списание — в выписке «{to}». Смените банк оплаты заявки, затем проверьте заново.',
@@ -194,8 +207,9 @@ function openMove(item) {
   <ul v-if="failed.length" class="failed"><li v-for="item in failed" :key="item.line_id">{{tx('Не закрыта {number}:', {number: item.number})}} {{tx(item.reason)}}</li></ul>
   <template v-if="preview">
    <p v-if="!canLink" class="sub">{{tx('Закрывает заявки расчётный бухгалтер. Здесь видно, какие заявки ждут переноса операций и что уже привязано.')}}</p>
-   <p v-else-if="!ready.length && !preview.manual.length" class="sub" role="status">{{preview.stuck.length
+   <p v-else-if="!ready.length && !preview.manual.length" class="sub" role="status">{{stuckMove.length
      ? tx('Закрыть сейчас нечего: сначала перенесите операции старого банка («Перенести операции на другой банк»), затем проверьте заново.')
+     : stuckBeforeCutoff.length ? tx('Закрыть сейчас нечего. Что сделать с заявками ниже, написано у каждой.')
      : tx('Оплаченных заявок для закрытия не найдено.')}}</p>
 
    <template v-if="ready.length && canLink">
@@ -244,12 +258,18 @@ function openMove(item) {
     </div>
    </template>
 
-   <template v-if="preview.stuck.length">
-    <h4>{{tx('Ждут переноса операций: {count}', {count: preview.stuck.length})}}</h4>
+   <template v-if="stuckMove.length">
+    <h4>{{tx('Ждут переноса операций: {count}', {count: stuckMove.length})}}</h4>
     <p class="sub">{{tx('Списание по этим заявкам учтено выпиской другого банка компании. Такая заявка закроется после «Перенести операции на другой банк»: операции старого банка переносятся на банк заявки, затем проверьте выписки заново.')}}</p>
-    <ul class="stuck"><li v-for="item in preview.stuck" :key="item.request_id">
+    <ul class="stuck"><li v-for="item in stuckMove" :key="item.request_id">
      <b>{{item.number}}</b> · {{item.counterparty}} · {{money(item.amount, item.currency)}} · {{formatShortDate(item.date)}} — {{stuckHint(item)}}
-     <button v-if="item.action === 'move_operations'" type="button" class="secondary tiny" :disabled="busy" @click="openMove(item)">{{tx('Открыть перенос операций')}}</button>
+     <button v-if="item.action === 'move_operations' && canMove" type="button" class="secondary tiny" :disabled="busy" @click="openMove(item)">{{tx('Открыть перенос операций')}}</button>
+    </li></ul>
+   </template>
+   <template v-if="stuckBeforeCutoff.length">
+    <h4>{{tx('Не закрываются переносом операций: {count}', {count: stuckBeforeCutoff.length})}}</h4>
+    <ul class="stuck"><li v-for="item in stuckBeforeCutoff" :key="item.request_id">
+     <b>{{item.number}}</b> · {{item.counterparty}} · {{money(item.amount, item.currency)}} · {{formatShortDate(item.date)}} — {{stuckHint(item)}}
     </li></ul>
    </template>
 
