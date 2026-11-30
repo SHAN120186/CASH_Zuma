@@ -32,6 +32,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select, union_all
 from sqlalchemy.orm.attributes import flag_modified
 
+from .bank_statement_identity import refuse_moved_source
 from .db import Account, Category, Ledger, PaymentRequest, Setting, now, unit
 from .security import act_with_right, perms_of, role_perms, session_user
 from .section_access import can_edit_section
@@ -711,6 +712,9 @@ def create_conversion(id: int, data: ConversionIn, request: Request):
             raise HTTPException(422, 'Конвертацию вносят фактической датой банка, без будущей даты.')
         if day < max(source.opening_date, target.opening_date):
             raise HTTPException(422, 'Дата раньше начала учёта одного из счетов.')
+        # 2.41.0: an old card whose operations moved to another bank takes no conversion from the cutoff.
+        refuse_moved_source(s, source, day)
+        refuse_moved_source(s, target, day)
         uzs_minor = amount(data.uzs_amount)
         rate = rate_value(data.rate) if data.rate.strip() else None
         currency_minor = amount(data.currency_amount) if data.currency_amount.strip() else None
