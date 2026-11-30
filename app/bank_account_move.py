@@ -34,6 +34,7 @@
 """
 import hmac
 import json
+import threading
 from bisect import bisect_right
 from collections import Counter, defaultdict
 from datetime import date, timedelta
@@ -1665,33 +1666,71 @@ def _response(plan, result):
     return payload
 
 
+# 2.41.5: the latest check and the latest move of each user in each company, kept in this process only. On the hosted
+# server a month statement can take longer to check or move than a client or proxy waits for the answer; the work still
+# finishes (and a move still commits), and «Последний результат» reads its answer here instead of losing it. A restart
+# forgets it; the commit re-verifies the signed check against the current data, so an old answer can never move anything.
+_LAST = {}
+_LAST_LOCK = threading.Lock()
+
+
+def _remember(key, kind, data, reply=None, error=None):
+    if key[0] is None:
+        return
+    entry = {'at': now().isoformat(), 'input': data.model_dump(mode='json', exclude={'token', 'reason', 'confirm'})}
+    entry.update({'reply': reply} if error is None else {'error': {'status': error.status_code, 'detail': error.detail}})
+    with _LAST_LOCK:
+        _LAST.setdefault(key, {})[kind] = entry
+
+
 @router.post('/api/ledger/bank-move/preview')
 def preview(data: BankMoveIn, request: Request):
     """Пробный перенос: тот же код в точке сохранения, затем откат. Ничего не сохраняется."""
-    with unit(True) as s:
-        user, _ = session_user(s, request)
-        _require_right(user, RIGHT_MESSAGE, SECTION_MESSAGE)
-        source, target = _accounts(s, data)
-        plan = _plan(s, user, source, target, data)
-        result = None
-        if not _structural(plan):
-            savepoint = s.begin_nested()
-            try:
-                result = _apply(s, user, plan, 'Предпросмотр переноса операций', strict=False)
-            except HTTPException as exc:
-                plan['blockers'].append(_item('dry_run', str(exc.detail)))
-            finally:
-                savepoint.rollback()
-        return _response(plan, result)
+    key = [None, None]
+    try:
+        with unit(True) as s:
+            user, _ = session_user(s, request)
+            _require_right(user, RIGHT_MESSAGE, SECTION_MESSAGE)
+            key = [user.id, s.info.get('company_id')]
+            source, target = _accounts(s, data)
+            plan = _plan(s, user, source, target, data)
+            result = None
+            if not _structural(plan):
+                savepoint = s.begin_nested()
+                try:
+                    result = _apply(s, user, plan, 'Предпросмотр переноса операций', strict=False)
+                except HTTPException as exc:
+                    plan['blockers'].append(_item('dry_run', str(exc.detail)))
+                finally:
+                    savepoint.rollback()
+            reply = _response(plan, result)
+    except HTTPException as exc:
+        _remember(tuple(key), 'preview', data, error=exc)
+        raise
+    _remember(tuple(key), 'preview', data, reply)
+    return reply
 
 
 @router.post('/api/ledger/bank-move/commit')
 def commit(data: BankMoveCommit, request: Request):
     if data.confirm is not True:
         raise HTTPException(422, 'Подтвердите перенос операций.')
+    key = [None, None]
+    try:
+        reply = _commit(data, request, key)
+    except HTTPException as exc:
+        _remember(tuple(key), 'commit', data, error=exc)
+        raise
+    # Remembered only after the transaction has committed.
+    _remember(tuple(key), 'commit', data, reply)
+    return reply
+
+
+def _commit(data, request, key):
     with unit(True) as s:
         user, _ = session_user(s, request)
         _require_right(user, RIGHT_MESSAGE, SECTION_MESSAGE)
+        key[:] = [user.id, s.info.get('company_id')]
         source, target = _accounts(s, data)
         plan = _plan(s, user, source, target, data)
         # Without the opening alignment nothing is posted: the snapshot is the whole check. With it, the signature also
@@ -1725,6 +1764,18 @@ def commit(data: BankMoveCommit, request: Request):
                 'deleted_drafts': result['deleted_drafts'], 'posted': result['posted'],
                 'new_expenses': sum(item['debits'] for item in result['posted']),
                 'new_incomes': sum(item['credits'] for item in result['posted']), 'next_step': 'close_paid'}
+
+
+@router.get('/api/ledger/bank-move/last')
+def last(request: Request):
+    """The latest check and move of this user in this company in this process (2.41.5), with their input and time."""
+    with unit() as s:
+        user, _ = session_user(s, request)
+        _require_right(user, RIGHT_MESSAGE, SECTION_MESSAGE)
+        key = (user.id, s.info.get('company_id'))
+    with _LAST_LOCK:
+        entry = dict(_LAST.get(key, {}))
+    return {'preview': entry.get('preview'), 'commit': entry.get('commit')}
 
 
 @router.get('/api/ledger/bank-move/records')

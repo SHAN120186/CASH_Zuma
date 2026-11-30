@@ -6,6 +6,7 @@ the same boundary, including imports, downloads and aggregate subqueries.
 """
 import json
 import re
+from functools import lru_cache
 from fastapi import HTTPException
 from sqlalchemy import event, select, inspect, text, or_, exists, literal, cast, String
 from sqlalchemy.orm import Session, with_loader_criteria
@@ -119,7 +120,13 @@ def activate(s, request, user):
 
 def criteria(cid):
     from .clock import today
-    day = today()
+    return list(_criteria(cid, today()))
+
+
+@lru_cache(maxsize=64)
+def _criteria(cid, day):
+    # 2.41.4: built once per company and day. The expressions are immutable SQL and carry the same values; rebuilding
+    # them before every query cost about 2 ms of CPU each, which on the hosted server made statement posting take minutes.
     a = Account.__table__.c
     l = Ledger.__table__.c
     c = Category.__table__.c
@@ -127,7 +134,7 @@ def criteria(cid):
     lids = select(l.id).where(l.account_id.in_(aids))
     rids = select(PaymentRequest.id).where(PaymentRequest.account_id.in_(aids))
     cats = select(c.id).where(c.company_id == cid)
-    return [(cls, cls.company_id == cid) for cls in DIRECT] + [
+    return tuple([(cls, cls.company_id == cid) for cls in DIRECT] + [
         (PaymentRequest, PaymentRequest.account_id.in_(aids)),
         (Receipt, Receipt.account_id.in_(aids)),
         (Ledger, Ledger.account_id.in_(aids)),
@@ -137,17 +144,20 @@ def criteria(cid):
         (User, or_(User.role.in_(('admin', 'founder')), User.id.in_(select(CompanyUser.user_id).where(CompanyUser.company_id == cid)),
                    User.id.in_(select(Delegation.user_id).where(Delegation.company_id == cid, Delegation.revoked_at.is_(None),
                                                                  Delegation.starts_on <= day, Delegation.ends_on >= day)))),
-    ]
+    ])
 
 
 @event.listens_for(Session, 'do_orm_execute')
 def restrict_queries(state):
     cid = state.session.info.get('company_id')
     if cid is not None and state.is_select and not state.execution_options.get('company_unscoped'):
-        state.statement = state.statement.options(*[
-            with_loader_criteria(cls, condition, include_aliases=True)
-            for cls, condition in criteria(cid)
-        ])
+        from .clock import today
+        state.statement = state.statement.options(*_options(cid, today()))
+
+
+@lru_cache(maxsize=64)
+def _options(cid, day):
+    return tuple(with_loader_criteria(cls, condition, include_aliases=True) for cls, condition in _criteria(cid, day))
 
 
 def check_object(s, obj):
