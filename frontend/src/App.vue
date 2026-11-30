@@ -181,14 +181,14 @@ async function openPaymentSource(row){
 // 2.41.0: «Перенести операции на другой банк» — финансовый директор, директор и расчётный бухгалтер.
 const canMoveOperations=computed(()=>(has('approve')&&has('request_edit'))||has('pay_bank'));
 // Заявка ждёт переноса операций: открыть перенос со старого банка, а без права — просто «Операции».
-function openStuckMove(e){ return canMoveOperations.value&&e?.from_account_id ? openOperationsMove({id:e.from_account_id}) : go('ledger'); }
-async function openOperationsMove(a){
+function openStuckMove(e){ return canMoveOperations.value&&e?.from_account_id ? openOperationsMove({id:e.from_account_id},e.to_account_id) : go('ledger'); }
+async function openOperationsMove(a,targetId=null){
  const company=companyId.value, epoch=companyEpoch;
  if(saving.value||!canMoveOperations.value||!canNavigate('ledger'))return;
  await go('ledger');
  if(epoch!==companyEpoch||company!==companyId.value||page.value!=='ledger')return;
  await nextTick();
- await bankStatementsPanel.value?.openOperationsMove(a.id);
+ await bankStatementsPanel.value?.openOperationsMove(a.id,targetId);
 }
 const paymentBankAccount=computed(()=>modal.value?.paymentRequestId ? boot.value.accounts.find(a=>a.kind==='bank'&&a.id===Number(form.value.account_id)) : null);
 const canViewDailyReconciliation = computed(() => (has('view') || has('pay_bank')) && companyId.value && (user.value?.holding_role || ['finance','director','accountant'].includes(user.value?.company_role)));
@@ -259,7 +259,13 @@ async function setCardVisibility(a){
  saving.value=true;
  try{
   await post(`/api/accounts/${a.id}/card-visibility`,{hidden:!a.hidden_from_list});
-  if(epoch===companyEpoch)await load();
+  if(epoch!==companyEpoch)return;
+  // Ярлык «Перенести операции на другой банк» и формы берут признак скрытой карточки из bootstrap.
+  let refreshFailed=false;
+  try{await bootstrap();}catch{if(epoch!==companyEpoch)return;refreshFailed=true;}
+  if(epoch!==companyEpoch)return;
+  await load();
+  if(epoch===companyEpoch&&refreshFailed)error.value=N_('Изменения сохранены. Не удалось обновить данные. Нажмите «Обновить данные», повторно сохранять не нужно.');
  }catch(e){if(epoch===companyEpoch)error.value=e.message}finally{saving.value=false}
 }
 const listPageSize=computed(()=>page.value==='requests'?15:10);
@@ -785,7 +791,7 @@ onMounted(async()=>{const epoch=companyEpoch;try{const r=await api('/api/me');if
      <p class="sub">{{tx('Сначала ранние сроки оплаты: просроченные, затем сегодняшние и ближайшие.')}}</p>
      <PeriodFilter :key="page" :date-from="dateFrom" :date-to="dateTo" @apply="applyPeriod"><select :aria-label="tx('Статус заявки')" v-model="requestStatus" @change="applyRequestStatus"><option value="">{{tx('Статус: все')}}</option><option v-for="(label,key) in requestStatuses" :key="key" :value="key">{{tx(label)}}</option></select><label class="search"><AppIcon name="search"/><input v-model="search" @input="queueSearch" :placeholder="tx('Номер заявки, контрагент или назначение')" :aria-label="tx('Поиск заявки')"></label><div class="grow actions"><button v-if="has('request')" @click="requestForm()"><AppIcon name="plus"/> {{tx('Создать заявку')}}</button></div></PeriodFilter>
      <PaymentAccountMove :api="api" :accounts="boot.accounts" :rows="rows" :money="money" @changed="load"/>
-     <StatementPaidRequests v-if="companyId" :key="`statement-paid-${companyId}`" :api="api" :company-id="companyId" :can-view="canNavigate('ledger')&&(has('pay_bank')||has('write'))" @changed="bankStatementsChanged" @open-operations-move="openStuckMove"/>
+     <StatementPaidRequests v-if="companyId" :key="`statement-paid-${companyId}`" :api="api" :company-id="companyId" :can-view="canNavigate('ledger')&&(has('pay_bank')||has('write'))" :can-move="canMoveOperations" @changed="bankStatementsChanged" @open-operations-move="openStuckMove"/>
      <p class="sumline"><span>{{tx('Найдено')}} <b>{{listTotal}}</b></span><span>{{listTotal<=4?tx('До 4 заявок — карточки'):tx('Следующие заявки загружаются при прокрутке')}}</span></p>
      <div v-if="listTotal<=4&&visibleRows.length" class="rq-grid"><section v-for="r in visibleRows" :key="r.id" class="card rq-card" :class="{backdated: isBackdated(r)}" :title="isBackdated(r)?tx(BACKDATED_HINT):null">
       <div class="rq-top"><span>{{r.number}}</span><span class="pill" :class="statusClass(r)">{{stageLabel(r)}}</span></div>

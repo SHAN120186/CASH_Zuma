@@ -560,8 +560,8 @@ async function openPaymentSource(source, bankAccount) {
 }
 // 2.41.0: ярлык «Перенести операции на другой банк» на скрытой карточке «Банк и касса».
 const operationsMove = ref(null);
-async function openOperationsMove(sourceId) {
-  return await operationsMove.value?.openOperationsMove(sourceId) ?? false;
+async function openOperationsMove(sourceId, targetId = null) {
+  return await operationsMove.value?.openOperationsMove(sourceId, targetId) ?? false;
 }
 defineExpose({openPaymentSource, openOperationsMove});
 
@@ -816,7 +816,7 @@ async function confirmAndPost(event) {
         </li></ul>
       </div>
       <BankOperationsMove ref="operationsMove" :api="api" :accounts="accounts" :company-id="companyId" :can-move="canMoveOperations" @changed="refreshResolution(true,N_('Операции перенесены на другой банк. Данные выписок и отчётов обновляются.'))"/>
-      <StatementPaidRequests :api="api" :company-id="companyId" :can-view="canReview || canPost" @changed="refreshResolution(true,N_('Заявки закрыты учтёнными списаниями. Данные выписки и отчётов обновляются.'))" @open-operations-move="openOperationsMove($event.from_account_id)"/>
+      <StatementPaidRequests :api="api" :company-id="companyId" :can-view="canReview || canPost" :can-move="canMoveOperations" @changed="refreshResolution(true,N_('Заявки закрыты учтёнными списаниями. Данные выписки и отчётов обновляются.'))" @open-operations-move="openOperationsMove($event.from_account_id, $event.to_account_id)"/>
       <SavedBankStatements :api="api" :company-id="companyId" :can-resume="canImport" :busy="busy || reprocessBusy" :refresh-key="savedRefresh" @resume="resumeSaved"/>
       <p v-if="canImport && !canPost" class="sub">{{tx('Для проведения поступлений и комиссий требуется право записи операций.')}}</p>
       <p v-if="account && currency && !validSelection" class="error" role="alert">{{tx('Валюта выписки должна совпадать с валютой выбранного счёта.')}}</p>

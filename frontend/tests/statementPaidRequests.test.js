@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {compileComponent, mount, settle, text} from './helpers/mountVue.js';
+import {compileComponent, mount, settle, text, find, all} from './helpers/mountVue.js';
 import {sources} from '../src/i18n/uz/index.js';
 
 // 2.41.0 «Закрыть оплаченные по выпискам». Banks, requests and amounts are synthetic.
@@ -161,4 +161,79 @@ test('the block sits on «Заявки» under the bank move of requests and has
   assert.ok(closePaid < requests.indexOf('</template>'), 'inside the «Заявки» page');
   assert.match(requests.slice(closePaid, requests.indexOf('/>', closePaid)), /@changed="bankStatementsChanged"/);
   assert.ok(sources.statement_paid_requests['Закрыть оплаченные по выпискам']);
+});
+
+// Проверка 2.41.0: одна заявка — одна строка; отказ 422 не стирает выбор и причину.
+const twin = line_id => ({...manual, line_id, ledger_id: 100 + line_id, document_number: `SYN${line_id}`,
+  reason: 'К заявке подходят несколько списаний.', reasons: ['К заявке подходят несколько списаний.'], candidates: [manual.candidates[0]]});
+const button = (root, label) => find(root, node => node.tag === 'button' && text(node).trim() === label);
+
+test('one request is chosen for one disputed line only; a 422 keeps the preview, the choice and the reason', async t => {
+  const calls = [];
+  const twins = {...snapshot, ready: [], manual: [twin(13), twin(15)]};
+  const api = async (url, options) => { calls.push([url, options]); if (url === PREVIEW) return twins;
+    throw Object.assign(Error('Synthetic refusal of the closing.'), {status: 422}); };
+  const view = await opened(api);
+  t.after(view.unmount);
+  const [first, second] = view.state.manualLinks;
+  view.state.pick(first, 31); view.state.pick(second, 31); await settle();
+  assert.deepEqual(view.state.pairs, [{line_id: 15, request_id: 31}], 'the request moves to the line chosen last');
+  const radios = all(view.container, node => node.tag === 'input' && node.props.name === 'pick-13');
+  assert.deepEqual(radios.map(node => node.props.checked), [false, true], 'the first line is back to «Не выбирать сейчас»');
+  view.state.pick(first, null);
+  assert.deepEqual(view.state.pairs, [{line_id: 15, request_id: 31}], '«Не выбирать сейчас» keeps the other line');
+  // A duplicate never leaves the page, however the choice was made.
+  view.state.picks = {13: 31, 15: 31}; view.state.reason = reason; view.state.confirmed = true; await settle();
+  assert.equal(view.state.canSubmit, false);
+  await view.state.close();
+  assert.equal(commits(calls).length, 0);
+  view.state.picks = {15: 31}; view.state.confirmed = true; await settle();
+  assert.equal(view.state.canSubmit, true);
+  await view.state.close(); await settle();
+  assert.equal(commits(calls).length, 1);
+  assert.deepEqual(JSON.parse(commits(calls)[0][1].body).pairs, [{line_id: 15, request_id: 31}]);
+  assert.ok(view.state.preview, 'a 422 keeps the preview');
+  assert.deepEqual(view.state.pairs, [{line_id: 15, request_id: 31}]);
+  assert.equal(view.state.reason, reason);
+  assert.equal(view.state.confirmed, false, 'the tick is given again after the refusal');
+  assert.equal(view.state.uncertain, false);
+  assert.match(text(view.container), /Synthetic refusal of the closing\./);
+  assert.equal(calls.filter(([url]) => url === PREVIEW).length, 1, 'no new check after a 422');
+});
+
+test('an item whose debit predates the move cutoff has no move button and no «перенесите операции» advice', async t => {
+  const early = {...stuck, request_id: 52, number: 'CF-00052', date: '2026-09-20', action: 'before_cutoff'};
+  const view = await opened(async () => ({...snapshot, ready: [], manual: [], stuck: [early]}), {canMove: true});
+  t.after(view.unmount);
+  const page = text(view.container);
+  assert.doesNotMatch(page, /сначала перенесите операции/);
+  assert.match(page, /Закрыть сейчас нечего\. Что сделать с заявками ниже, написано у каждой\./);
+  assert.match(page, /Не закрываются переносом операций: 1/);
+  assert.match(page, /CF-00052[^]*Списание учтено выпиской старого банка до даты переноса — перенос операций его не закроет\. Финансовый директор возвращает заявку на старый банк и сопоставляет её там\./);
+  assert.doesNotMatch(page, /Ждут переноса операций/);
+  assert.doesNotMatch(page, /Такая заявка закроется после/);
+  assert.equal(!!button(view.container, 'Открыть перенос операций'), false, 'no move button');
+
+  const hinted = await opened(async () => ({...snapshot, ready: [], manual: [], stuck: [{...early, hint: 'Synthetic server hint.'}]}), {canMove: true});
+  t.after(hinted.unmount);
+  assert.match(text(hinted.container), /CF-00052[^]*Synthetic server hint\./, 'the server text comes first');
+
+  const mixed = await opened(async () => ({...snapshot, ready: [], manual: [], stuck: [stuck, early]}), {canMove: true});
+  t.after(mixed.unmount);
+  const both = text(mixed.container);
+  assert.match(both, /Закрыть сейчас нечего: сначала перенесите операции старого банка/);
+  assert.match(both, /Ждут переноса операций: 1/);
+  assert.match(both, /Не закрываются переносом операций: 1/);
+  assert.equal(all(mixed.container, node => node.tag === 'button' && text(node).trim() === 'Открыть перенос операций').length, 1);
+});
+
+test('«Открыть перенос операций» needs the move right', async t => {
+  const api = async () => ({...snapshot, ready: [], manual: [], stuck: [stuck]});
+  const reader = await opened(api);
+  t.after(reader.unmount);
+  assert.match(text(reader.container), /Ждут переноса операций: 1/);
+  assert.equal(!!button(reader.container, 'Открыть перенос операций'), false, 'no move button without the right');
+  const mover = await opened(api, {canMove: true});
+  t.after(mover.unmount);
+  assert.equal(!!button(mover.container, 'Открыть перенос операций'), true);
 });

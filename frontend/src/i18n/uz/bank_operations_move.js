@@ -55,6 +55,9 @@ export default {
   'По выписке на этот день: {amount}': 'Shu kunga ko‘chirma bo‘yicha: {amount}',
   'Сходится с банком.': 'Bank bilan mos keladi.',
   'Разница: {amount}': 'Farq: {amount}',
+  'По выписке {statement}, введено {bank}: разница {difference}': 'Ko‘chirma bo‘yicha {statement}, kiritilgani {bank}: farq {difference}',
+  'Обновите страницу: карточка старого банка ещё не скрыта в списке счетов.':
+    'Sahifani yangilang: eski bank kartochkasi hisoblar ro‘yxatida hali yashirilmagan.',
   'Учёт совпадёт с банком, когда непроведённые строки выписок будут проведены.':
     'Ko‘chirmalarning hisobga olinmagan satrlari o‘tkazilgach, hisob bank bilan mos keladi.',
   'Доступно на новом счёте на {date}: было {before}, станет {after}.': 'Yangi hisobda {date} sanaga mavjud: {before} edi, {after} bo‘ladi.',

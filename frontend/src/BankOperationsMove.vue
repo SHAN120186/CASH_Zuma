@@ -30,6 +30,14 @@ const targets = computed(() => bankTargets(props.accounts, source.value));
 const target = computed(() => targets.value.find(a => a.id === form.value.to_account_id) || null);
 const currency = computed(() => review.value?.to_account?.currency || source.value?.currency || '');
 const money = value => value === null || value === undefined ? '—' : `${formatCents(toCents(value), currency.value)} ${currency.value}`;
+// Учёт с непроведёнными строками равен введённому остатку, а выписка нового банка — нет: показываем разницу выписки
+// и введённого остатка (в тийинах), а не «Разница: 0».
+const statementGap = computed(() => {
+  const check = review.value?.bank_check;
+  if (!check || check.matches || check.statement === null || check.statement === undefined || toCents(check.difference) !== 0) return null;
+  const statement = toCents(check.statement), bank = toCents(check.bank);
+  return statement === null || bank === null || statement === bank ? null : statement - bank;
+});
 const ready = computed(() => !!source.value && !!target.value && !!form.value.cutoff && !!form.value.check_date
   && String(form.value.bank_balance ?? '').trim() !== '');
 const conflict = computed(() => (review.value?.blockers || []).find(item => item.code === 'carry_conflict') || null);
@@ -40,8 +48,9 @@ const kinds = {in: N_('Поступления'), out: N_('Расходы'), tran
 const stateLabel = item => item ? (item.complete ? tx('сходится полностью') : item.opening_matches && item.closing_matches
   ? tx('сходится, есть непроведённые строки') : tx('не сходится')) : '—';
 
+// Пока список счетов перезагружается (он на миг пуст), выбранный новый банк не меняется.
 watch(targets, list => {
-  if (!list.some(a => a.id === form.value.to_account_id)) form.value.to_account_id = list[0]?.id ?? null;
+  if (list.length && !list.some(a => a.id === form.value.to_account_id)) form.value.to_account_id = list[0].id;
 });
 function resetReview() {generation++; review.value = null; reason.value = ''; confirmed.value = false; busy.value = false;}
 watch(() => [form.value.from_account_id, form.value.to_account_id, form.value.cutoff, form.value.check_date, form.value.bank_balance],
@@ -50,21 +59,29 @@ function invalidate() {resetReview(); open.value = false; uncertain.value = fals
 watch(() => [props.companyId, props.canMove], invalidate);
 onUnmounted(invalidate);
 
-function start(sourceId = props.initialSource) {
+// sourceId и targetId приходят с карточки «Банк и касса» или из «Ждут переноса операций». Названный старый банк
+// не подменяется другим скрытым банком: если его ещё нет среди скрытых, форма не открывается.
+function start(sourceId = null, targetId = null) {
   if (!props.canMove) return false;
-  const chosen = sources.value.find(a => a.id === sourceId) || sources.value[0];
-  if (!chosen) return false;
+  const named = sourceId !== null && sourceId !== undefined;
+  const chosen = named ? sources.value.find(a => a.id === sourceId)
+    : sources.value.find(a => a.id === props.initialSource) || sources.value[0];
+  if (!chosen) {
+    if (named) notice.value = tx('Обновите страницу: карточка старого банка ещё не скрыта в списке счетов.');
+    return false;
+  }
   form.value = {from_account_id: chosen.id, to_account_id: null, cutoff: '', check_date: '', bank_balance: '', accept: false};
-  form.value.to_account_id = targets.value[0]?.id ?? null;
+  form.value.to_account_id = (targets.value.find(a => a.id === targetId) || targets.value[0])?.id ?? null;
   open.value = true; error.value = ''; notice.value = ''; uncertain.value = false; resetReview();
   return true;
 }
 // «Банк и касса» → карточка старого банка → «Перенести операции на другой банк».
-async function openOperationsMove(sourceId) {
-  if (!start(sourceId)) return false;
+async function openOperationsMove(sourceId, targetId = null) {
+  const opened = start(sourceId, targetId);
+  if (!opened && !notice.value) return false;
   await nextTick();
   root.value?.scrollIntoView?.({block: 'start'});
-  return true;
+  return opened;
 }
 defineExpose({openOperationsMove});
 
@@ -195,7 +212,10 @@ async function commit() {
           <p>{{ tx('По банку: {amount}', {amount: money(review.bank_check.bank)}) }} · {{ tx('По учёту после переноса: {amount}', {amount: money(review.bank_check.ledger)}) }}</p>
           <p>{{ tx('Не проведено в выписках: строк {count} на {amount}', {count: review.bank_check.pending.count, amount: money(review.bank_check.pending.net)}) }}</p>
           <p v-if="review.bank_check.statement !== null">{{ tx('По выписке на этот день: {amount}', {amount: money(review.bank_check.statement)}) }}</p>
-          <p :class="review.bank_check.matches ? 'good-text' : 'error'">{{ review.bank_check.matches ? tx('Сходится с банком.') : tx('Разница: {amount}', {amount: money(review.bank_check.difference)}) }}</p>
+          <p :class="review.bank_check.matches ? 'good-text' : 'error'">{{ review.bank_check.matches ? tx('Сходится с банком.')
+            : statementGap !== null ? tx('По выписке {statement}, введено {bank}: разница {difference}', {statement: money(review.bank_check.statement),
+              bank: money(review.bank_check.bank), difference: `${formatCents(statementGap, currency)} ${currency}`})
+            : tx('Разница: {amount}', {amount: money(review.bank_check.difference)}) }}</p>
           <p v-if="review.bank_check.matches && !review.bank_check.ledger_equals_bank" class="sub">{{ tx('Учёт совпадёт с банком, когда непроведённые строки выписок будут проведены.') }}</p>
         </section>
 

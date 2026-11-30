@@ -260,3 +260,107 @@ test('the form sits before the extra tools on «Операции», and the hidd
   assert.match(app, /canMoveOperations=computed\(\(\)=>\(has\('approve'\)&&has\('request_edit'\)\)\|\|has\('pay_bank'\)\)/);
   assert.match(app, /a\.hidden_from_list&&a\.kind==='bank'[^>]*@click="openOperationsMove\(a\)"/);
 });
+
+// Проверка 2.41.0: ярлык из «Ждут переноса операций» называет и старый, и новый банк.
+test('a stuck item opens the move on the new bank it names; reloading the accounts keeps the choice', async t => {
+  // /api/bootstrap orders accounts by name, so another visible bank of the same currency comes first.
+  const named = [{id: 5, company_id: 3, kind: 'bank', currency: 'UZS', name: 'Alpha synthetic bank', opening_date: '2026-01-01',
+    hidden_from_list: false}, ...accounts];
+  const view = mount(component, {api: async () => review, accounts: named, companyId: 3, canMove: true});
+  t.after(view.unmount);
+  await settle();
+  assert.equal(await view.state.openOperationsMove(1, 2), true);
+  await settle();
+  assert.deepEqual(view.state.targets.map(a => a.id), [5, 2]);
+  assert.equal(view.state.form.to_account_id, 2, 'the bank of the request, not the first visible bank');
+  assert.equal(await view.state.openOperationsMove(1, 4), true, 'a target in another currency is not a valid choice');
+  await settle();
+  assert.equal(view.state.form.to_account_id, 5);
+  assert.equal(await view.state.openOperationsMove(1, 2), true);
+  await settle();
+  Object.assign(view.state.form, {cutoff: '2026-10-05', check_date: '2026-10-20', bank_balance: '1 149 840.00'});
+  await settle();
+  await view.state.check();
+  await settle();
+  assert.ok(view.state.review);
+  // «Операции» reload boot.accounts after a statement change: the list is empty for a moment.
+  view.app._instance.props.accounts = [];
+  await settle();
+  view.app._instance.props.accounts = named.map(a => ({...a}));
+  await settle();
+  assert.equal(view.state.form.from_account_id, 1);
+  assert.equal(view.state.form.to_account_id, 2, 'the chosen new bank survives a temporarily empty list');
+  assert.ok(view.state.review, 'the check stays: nothing in the form changed');
+});
+
+test('a card not yet hidden in the loaded accounts does not open another old bank', async t => {
+  // Card 1 was just hidden on «Банк и касса», but boot.accounts still has the old flag; card 3 is another old bank.
+  const stale = accounts.map(a => a.id === 1 ? {...a, hidden_from_list: false} : a);
+  const view = mount(component, {api: async () => assert.fail('no request'), accounts: stale, companyId: 3, canMove: true});
+  t.after(view.unmount);
+  await settle();
+  assert.equal(await view.state.openOperationsMove(1), false);
+  await settle();
+  assert.equal(view.state.open, false);
+  assert.equal(view.state.form.from_account_id, null, 'the form does not fall back to another hidden bank');
+  assert.match(text(view.container), /Обновите страницу: карточка старого банка ещё не скрыта в списке счетов\./);
+  assert.equal(view.state.start(), true, 'the form button still opens the first old bank');
+  assert.equal(view.state.form.from_account_id, 3);
+  await settle();
+  assert.doesNotMatch(text(view.container), /Обновите страницу/);
+
+  const none = mount(component, {api: async () => assert.fail('no request'), accounts: stale.filter(a => a.id !== 3),
+    companyId: 3, canMove: true});
+  t.after(none.unmount);
+  await settle();
+  assert.equal(text(none.container), '');
+  assert.equal(await none.state.openOperationsMove(1), false);
+  await settle();
+  assert.match(text(none.container), /Обновите страницу: карточка старого банка ещё не скрыта/, 'the notice is shown with no old bank listed');
+});
+
+test('when only the statement differs from the entered figure, the check shows that difference, not «Разница: 0»', async t => {
+  const previous = lang.value;
+  setLang('ru');
+  t.after(() => setLang(previous));
+  const statementOnly = {...review, can_commit: false, token: null,
+    blockers: [{code: 'statement_check', template: TEMPLATES.statement_check, text: 'server text',
+      params: {date: '20.10.2026', statement: '1149900.50', bank: '1149840.00', currency: 'UZS'}}],
+    bank_check: {...review.bank_check, statement: '1149900.50', difference: '0.00', matches: false}};
+  let answer = statementOnly;
+  const view = await filled(async () => answer);
+  t.after(view.unmount);
+  await view.state.check();
+  await settle();
+  const check = () => text(find(view.container, node => node.tag === 'section' && node.props.class?.includes?.('ops-move-block')
+    && /Сверка с банком/.test(text(node))));
+  assert.match(check(), /По выписке 1\s149\s900,50 UZS, введено 1\s149\s840 UZS: разница 60,50 UZS/);
+  assert.doesNotMatch(check(), /Разница: 0/);
+  // A lower statement: the difference statement − entered is negative.
+  answer = {...statementOnly, bank_check: {...statementOnly.bank_check, statement: '1149800.00'}};
+  await view.state.check();
+  await settle();
+  assert.match(check(), /По выписке 1\s149\s800 UZS, введено 1\s149\s840 UZS: разница −40 UZS/);
+  // The ledger differs from the bank too: the bank difference stays.
+  answer = {...statementOnly, bank_check: {...statementOnly.bank_check, difference: '-10.00'}};
+  await view.state.check();
+  await settle();
+  assert.match(check(), /Разница: −10 UZS/);
+  assert.doesNotMatch(check(), /введено 1\s149\s840 UZS: разница/);
+});
+
+test('the stuck item passes both banks, StatementPaidRequests gets the move right, and hiding a card reloads the accounts', () => {
+  const statements = readFileSync(new URL('../src/BankStatements.vue', import.meta.url), 'utf8');
+  const app = readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8');
+  assert.match(statements, /async function openOperationsMove\(sourceId, targetId = null\) \{\n\s*return await operationsMove\.value\?\.openOperationsMove\(sourceId, targetId\)/);
+  const paid = statements.slice(statements.indexOf('<StatementPaidRequests'), statements.indexOf('/>', statements.indexOf('<StatementPaidRequests')));
+  assert.match(paid, /:can-move="canMoveOperations"/);
+  assert.match(paid, /@open-operations-move="openOperationsMove\(\$event\.from_account_id, \$event\.to_account_id\)"/);
+  assert.match(app, /function openStuckMove\(e\)\{[^\n]*openOperationsMove\(\{id:e\.from_account_id\},e\.to_account_id\)/);
+  assert.match(app, /async function openOperationsMove\(a,targetId=null\)\{[\s\S]*?bankStatementsPanel\.value\?\.openOperationsMove\(a\.id,targetId\);\n\}/);
+  const appPaid = app.slice(app.indexOf('<StatementPaidRequests'), app.indexOf('/>', app.indexOf('<StatementPaidRequests')));
+  assert.match(appPaid, /:can-move="canMoveOperations"/);
+  const visibility = app.slice(app.indexOf('async function setCardVisibility'), app.indexOf('const listPageSize'));
+  assert.ok(visibility.indexOf('await bootstrap()') > visibility.indexOf('card-visibility'), 'bootstrap after the visibility change');
+  assert.ok(visibility.indexOf('await bootstrap()') < visibility.indexOf('await load()'), 'then the page reload');
+});
