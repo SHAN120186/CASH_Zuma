@@ -177,6 +177,16 @@ async function openPaymentSource(row){
  await nextTick();
  await bankStatementsPanel.value?.openPaymentSource(row,account);
 }
+// 2.41.0: «Перенести операции на другой банк» — финансовый директор, директор и расчётный бухгалтер.
+const canMoveOperations=computed(()=>(has('approve')&&has('request_edit'))||has('pay_bank'));
+async function openOperationsMove(a){
+ const company=companyId.value, epoch=companyEpoch;
+ if(saving.value||!canMoveOperations.value||!canNavigate('ledger'))return;
+ await go('ledger');
+ if(epoch!==companyEpoch||company!==companyId.value||page.value!=='ledger')return;
+ await nextTick();
+ await bankStatementsPanel.value?.openOperationsMove(a.id);
+}
 const paymentBankAccount=computed(()=>modal.value?.paymentRequestId ? boot.value.accounts.find(a=>a.kind==='bank'&&a.id===Number(form.value.account_id)) : null);
 const canViewDailyReconciliation = computed(() => (has('view') || has('pay_bank')) && companyId.value && (user.value?.holding_role || ['finance','director','accountant'].includes(user.value?.company_role)));
 const canCompareBank=computed(() => companyId.value && canNavigate('ledger') && canNavigate('requests') && has('requests-view')
@@ -738,7 +748,7 @@ onMounted(async()=>{const epoch=companyEpoch;try{const r=await api('/api/me');if
         <button type="button" class="secondary tiny" @click="go('ledger')">{{tx('Перейти к операциям')}}</button>
       </div>
       <div class="ac-o"><span>{{tx('Начальный остаток на {date}',{date:a.opening_date})}}</span><b class="num">{{money(a.opening)}} {{a.currency}}</b></div>
-      <div class="ac-b"><button v-if="has('write')&&!a.archived&&!['transit','block'].includes(a.kind)" class="secondary tiny" @click="account(a)"><AppIcon name="edit"/> {{tx('Изменить')}}</button><button v-if="has('write')&&!a.archived&&a.kind==='bank'" class="secondary tiny" :disabled="saving" @click="setCardVisibility(a)">{{a.hidden_from_list?tx('Вернуть в активные'):tx('Скрыть карточку')}}</button><button v-if="has('users')&&has('write')&&!['transit','block'].includes(a.kind)" class="secondary tiny" @click="archiveAccount(a)"><AppIcon :name="a.archived?'restore':'archive'"/> {{a.archived?tx('Восстановить'):tx('В архив')}}</button></div>
+      <div class="ac-b"><button v-if="has('write')&&!a.archived&&!['transit','block'].includes(a.kind)" class="secondary tiny" @click="account(a)"><AppIcon name="edit"/> {{tx('Изменить')}}</button><button v-if="has('write')&&!a.archived&&a.kind==='bank'" class="secondary tiny" :disabled="saving" @click="setCardVisibility(a)">{{a.hidden_from_list?tx('Вернуть в активные'):tx('Скрыть карточку')}}</button><button v-if="a.hidden_from_list&&a.kind==='bank'&&!a.archived&&canMoveOperations&&canNavigate('ledger')" class="secondary tiny" :disabled="saving" @click="openOperationsMove(a)">{{tx('Перенести операции на другой банк')}}</button><button v-if="has('users')&&has('write')&&!['transit','block'].includes(a.kind)" class="secondary tiny" @click="archiveAccount(a)"><AppIcon :name="a.archived?'restore':'archive'"/> {{a.archived?tx('Восстановить'):tx('В архив')}}</button></div>
      </section></div>
      <section v-if="!visibleRows.length&&!busy&&accountList==='active'" class="empty-state card"><div class="empty-icon" aria-hidden="true"><AppIcon name="accounts"/></div><h2>{{tx('Добавьте первый счёт в {currency}',{currency})}}</h2><p>{{tx('Укажите банк или кассу и начальный остаток. Дальше баланс будет рассчитываться по операциям.')}}</p><div class="actions"><button v-if="has('write')" @click="account()"><AppIcon name="plus"/> {{tx('Добавить счёт')}}</button><button v-for="c in otherCurrencies" :key="c" class="secondary" @click="switchCurrency(c)">{{tx('Показать {currency}',{currency:c})}}</button></div></section>
      <section v-if="!visibleRows.length&&!busy&&accountList==='hidden'" class="empty card">{{tx('Скрытых карточек нет')}}</section>
@@ -747,7 +757,7 @@ onMounted(async()=>{const epoch=companyEpoch;try{const r=await api('/api/me');if
 
     <!-- Операции -->
     <template v-if="page==='ledger'">
-     <BankStatements :active-currency="currency" ref="bankStatementsPanel" v-if="has('ledger')&&companyId" :key="`bank-statements-${companyId}`" :api="api" :company-id="companyId" :accounts="boot.accounts" :categories="boot.categories" :can-import="has('pay_bank')||has('import')" :can-review="has('pay_bank')" :can-link-existing-bank-facts="user.holding_role==='admin'&&has('write')" :can-allocate="has('pay_bank')||has('write')" :can-post="has('write')||has('pay_bank')" :can-manage-fee="has('write')" :can-delete-statements="user.holding_role==='admin'" :can-resolve-exceptions="user.holding_role==='admin'&&has('pay_bank')&&has('write')" :can-view-cash-flow="canNavigate('report')" :can-view-history="!!user.permissions?.some(p => p === 'pay_bank' || p === 'import')" @cash-flow="openStatementCashFlow" @changed="bankStatementsChanged" @draft-change="bankDraft=$event">
+     <BankStatements :active-currency="currency" ref="bankStatementsPanel" v-if="has('ledger')&&companyId" :key="`bank-statements-${companyId}`" :api="api" :company-id="companyId" :accounts="boot.accounts" :categories="boot.categories" :can-import="has('pay_bank')||has('import')" :can-review="has('pay_bank')" :can-link-existing-bank-facts="user.holding_role==='admin'&&has('write')" :can-allocate="has('pay_bank')||has('write')" :can-post="has('write')||has('pay_bank')" :can-manage-fee="has('write')" :can-delete-statements="user.holding_role==='admin'" :can-resolve-exceptions="user.holding_role==='admin'&&has('pay_bank')&&has('write')" :can-view-cash-flow="canNavigate('report')" :can-view-history="!!user.permissions?.some(p => p === 'pay_bank' || p === 'import')" :can-move-operations="canMoveOperations" @cash-flow="openStatementCashFlow" @changed="bankStatementsChanged" @draft-change="bankDraft=$event">
       <template #comparison>
        <StatementPeriod v-if="canCompareBank && bankDraft" :key="`statement-period-${companyId}-${bankDraft?.id || 0}`" :draft="bankDraft" :api="api" :company-id="companyId" :accounts="boot.accounts" :currency="bankDraft.account.currency" :today="boot.today" :refresh="homeRefresh" @open-request="openRequest"/>
       </template>

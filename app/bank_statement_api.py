@@ -22,7 +22,7 @@ from .bank_statement_models import BankStatementBatch, BankStatementLine
 from .bank_statement_approved_debit import check_early_debit, debit_predates_approval, payee_candidate, treasury_account
 from .bank_payment_date import documented_payee, may_correct
 from .bank_period_parser import parse_xlsx_statement
-from .bank_statement_identity import check_statement_currency, confirmed_bank_binding
+from .bank_statement_identity import check_statement_currency, confirmed_bank_binding, number_owner
 from .bank_statement_parser import MAX_BYTES, MAX_ROWS, StatementParseError, parse_bank_statement
 from .db import Account, Audit, Category, Ledger, PaymentRequest, Setting, now, unit
 from .erp import read_upload
@@ -370,11 +370,13 @@ def _previous_fingerprints(s, batch):
 
 
 def _validate_bank_binding(s, account, filename, source, *, auto_selected=False):
+    # 2.41.0: the statement period decides the card after «Перенести операции на другой банк».
+    period = (source['period_from'], source['period_to']) if source.get('period_from') and source.get('period_to') else None
     if auto_selected or filename.lower().endswith('.xlsx'):
         check_statement_currency(account, source)
-        confirmed_bank_binding(s, account, source['account_number'], source['owner_inn'])
+        confirmed_bank_binding(s, account, source['account_number'], source['owner_inn'], period=period)
     else:
-        confirmed_bank_binding(s, account, source['account_number'])
+        confirmed_bank_binding(s, account, source['account_number'], period=period)
 
 
 def _fee_category(s, category_id):
@@ -405,8 +407,11 @@ def _remember_fee_category(s, category_id, user):
     log(s, user, 'Настроена статья банковских комиссий', 'setting', key, str(category_id))
 
 
-def _posting_summary(s, batch, lines, account, rows, *, posted_ids=(), scope='preview'):
-    """Account for every source movement without making disputed cash spendable."""
+def _posting_summary(s, batch, lines, account, rows, *, posted_ids=(), scope='preview', balances=None):
+    """Account for every source movement without making disputed cash spendable.
+
+    `balances(batch, account) -> (opening_matches, ledger_closing)` may supply the two journal figures already
+    computed from the same session state (2.41.0 bank move: one query instead of two ledger scans per statement)."""
     def empty():
         return {'count': 0, 'credit_total': 0, 'debit_total': 0}
     groups = {key: empty() for key in ('ready', 'posted', 'pending', 'linked')}
@@ -428,11 +433,12 @@ def _posting_summary(s, batch, lines, account, rows, *, posted_ids=(), scope='pr
         if line.id in posted_ids and line.id in accounted:
             groups['posted']['count'] += 1
             groups['posted']['credit_total' if line.direction == 'in' else 'debit_total'] += line.amount
-    ledger_closing = account_balance(s, account, batch.period_to)
+    known_opening, ledger_closing = balances(batch, account) if balances else (None, account_balance(s, account, batch.period_to))
     projected = ledger_closing + groups['ready']['credit_total'] - groups['ready']['debit_total']
     expected = batch.closing - groups['pending']['credit_total'] + groups['pending']['debit_total']
     closing_matches = projected == expected
-    allowed = bool(batch.source_ready and opening_matches(s, batch, account) and closing_matches)
+    allowed = bool(batch.source_ready and (opening_matches(s, batch, account) if known_opening is None else known_opening)
+                   and closing_matches)
     if not allowed:
         for key in ('count', 'credit_total', 'debit_total'):
             groups['pending'][key] += groups['ready'][key]
@@ -780,6 +786,11 @@ async def preview(request: Request, account_id: int | None = None,
                 BankStatementBatch.company_id == company_id,
                 BankStatementBatch.status == 'committed',
                 BankStatementBatch.account_number == source['account_number'])
+            # 2.41.0: a number handed over by «Перенести операции на другой банк» belongs to one card per period.
+            owner = number_owner(s, company_id, source['account_number'], date.fromisoformat(source['period_from']),
+                                 date.fromisoformat(source['period_to']))
+            if owner is not None:
+                bound_ids = [owner]
             accounts = s.scalars(select(Account).where(
                 Account.company_id == company_id, Account.kind == 'bank',
                 Account.archived.is_(False), Account.id.in_(bound_ids)).limit(2)).all()

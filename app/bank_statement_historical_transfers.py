@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import or_, select
 
 from .bank_statement_guard import accounted_line_ids, set_statement_reconciliation
+from .bank_statement_identity import known_bindings, number_owner
 from .bank_statement_models import BankStatementBatch, BankStatementLine
 from .bank_statement_unallocated_out import POSSIBLE_FEE
 from .clock import today
@@ -65,9 +66,8 @@ def _target(s, line_id):
             or line.classification not in ('', 'unresolved', 'internal_transfer')
             or POSSIBLE_FEE.search((line.purpose or '') + ' ' + (line.correspondent_name or ''))):
         raise HTTPException(409, 'Реквизиты или классификация не подтверждают собственный перевод.')
-    bindings = list(s.scalars(select(BankStatementBatch).where(BankStatementBatch.status == 'committed',
-        or_(BankStatementBatch.account_id == account.id, BankStatementBatch.account_number == batch.account_number))))
-    if any(other.account_id != account.id or other.account_number != batch.account_number for other in bindings):
+    # 2.41.0: a number handed over by «Перенести операции на другой банк» still belongs to its pair of cards.
+    if known_bindings(s, account, batch.account_number)[1]:
         raise HTTPException(409, 'Банковский счёт связан с другими реквизитами. Сначала проверьте соответствие.')
     return line, batch, account
 
@@ -77,11 +77,10 @@ def _destination(s, line, batch, source, account_id):
     if (account.id == source.id or account.company_id != batch.company_id or account.kind != 'bank'
             or account.archived or account.currency != source.currency or account.opening_date > line.date):
         raise HTTPException(409, 'Выберите действующий собственный банковский счёт той же компании и валюты на дату перевода.')
-    bindings = list(s.scalars(select(BankStatementBatch).where(BankStatementBatch.status == 'committed',
-        BankStatementBatch.source_ready.is_(True), or_(BankStatementBatch.account_id == account.id,
-            BankStatementBatch.account_number == line.correspondent_account))))
-    if any(other.account_id != account.id or other.account_number != line.correspondent_account
-            or other.currency != source.currency for other in bindings):
+    # 2.41.0: after «Перенести операции на другой банк» the owner of a handed-over number depends on the date.
+    owner = number_owner(s, batch.company_id, line.correspondent_account, line.date, line.date)
+    bindings, conflict = known_bindings(s, account, line.correspondent_account, source_ready=True)
+    if (owner is not None and owner != account.id) or conflict or any(other.currency != source.currency for other in bindings):
         raise HTTPException(409, 'Счёт получателя не соответствует подтверждённым банковским реквизитам строки.')
     # A prior explicitly confirmed transfer is also evidence of the mapping;
     # do not let a later unknown destination contradict that reviewed choice.

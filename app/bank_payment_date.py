@@ -92,7 +92,7 @@ def _review(s, user, batch_id, data):
             or account.company_id != batch.company_id or account.currency != batch.currency):
         raise HTTPException(409, 'Проверьте счёт и итоги черновика выписки.')
     check_statement_currency(account, {'account_number':batch.account_number,'currency':batch.currency})
-    confirmed_bank_binding(s, account, batch.account_number, batch.owner_inn)
+    confirmed_bank_binding(s, account, batch.account_number, batch.owner_inn, period=(batch.period_from, batch.period_to))
     lines = list(s.scalars(select(BankStatementLine).where(BankStatementLine.batch_id == batch.id,
         BankStatementLine.direction == 'out', BankStatementLine.document_number == data.document_number.strip())))
     if len(lines) != 1:

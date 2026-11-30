@@ -1438,6 +1438,8 @@ from .requests_api import router as requests_router
 app.include_router(requests_router)
 from .request_payment_account import router as request_payment_account_router
 app.include_router(request_payment_account_router)
+from .bank_account_move import router as bank_account_move_router
+app.include_router(bank_account_move_router)
 from .cash_funding import router as cash_funding_router
 from .cash_funding_payments import router as cash_funding_payments_router
 app.include_router(cash_funding_payments_router)

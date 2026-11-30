@@ -800,12 +800,16 @@ def post_ledger(s,u,data,*,bank_statement_fact=False,bank_statement_import=False
         # funds and duplicate-payment checks below remain authoritative.
     if data.date>today():raise HTTPException(422,'Будущий платёж — это заявка или ожидаемое поступление, а не факт.')
     if data.date<a.opening_date:raise HTTPException(422,'Операция раньше даты начального остатка счёта.')
+    # 2.41.0: операции старого банка с даты переноса ведутся на новом банке; сторно и ранние даты не затронуты.
+    from .bank_statement_identity import refuse_moved_source
+    refuse_moved_source(s,a,data.date)
     n=amount(data.amount);kind=data.kind
     target=None
     if kind=='transfer':
         target=get(s,Account,data.to_account_id)
         require_regular_account(target)
         if target.archived:raise HTTPException(409,'Счёт-получатель в архиве.')
+        refuse_moved_source(s,target,data.date)
         if target.company_id!=a.company_id:raise HTTPException(422,'Переводы между компаниями оформляются отдельными поступлением и выплатой.')
         if target.id==a.id or target.currency!=a.currency:raise HTTPException(422,'Для перевода нужны разные счета одной валюты. Конвертация в этой версии не поддерживается.')
         if data.date<target.opening_date:raise HTTPException(422,'Дата перевода раньше начального остатка счёта-получателя.')
