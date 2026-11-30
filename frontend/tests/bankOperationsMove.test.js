@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {compileComponent, mount, settle, find, text} from './helpers/mountVue.js';
-import {TEMPLATES, moveBody, itemText, canSubmitMove} from '../src/bankOperationsMove.js';
+import {TEMPLATES, moveBody, moveOptions, itemText, canSubmitMove, linkBasis, unlinkedReason, linkKind} from '../src/bankOperationsMove.js';
 import {tx, setLang, lang} from '../src/i18n/index.js';
 
 // 2.41.0: «Перенести операции на другой банк». Счета, суммы и номера вымышлены.
@@ -69,7 +69,7 @@ test('every blocker template is the server template of the same code', () => {
 test('the request body carries the typed dates and the exact bank figure', () => {
   assert.deepEqual(moveBody({from_account_id: 1, to_account_id: 2, cutoff: '2026-10-05', check_date: '2026-10-20',
     bank_balance: '123 456 789.00', accept: true}), {from_account_id: 1, to_account_id: 2, cutoff: '2026-10-05',
-    check_date: '2026-10-20', bank_balance: '123456789.00', accept_old_statement_breaks: true, keep_balance: false});
+    check_date: '2026-10-20', bank_balance: '123456789.00', accept_old_statement_breaks: true, keep_balance: false, link_statement: false, align_target_opening: false, delete_source_drafts: false});
   assert.equal(moveBody({bank_balance: '1,50'}).accept_old_statement_breaks, false);
   assert.equal(moveBody({bank_balance: '1,50'}).keep_balance, false);
   assert.equal(moveBody({bank_balance: '1,50', keep: true}).keep_balance, true);
@@ -115,7 +115,8 @@ test('preview, reason and tick, then one signed commit; the success points to cl
   await settle();
   assert.equal(calls[0].url, '/api/ledger/bank-move/preview');
   assert.deepEqual(body(calls[0]), {from_account_id: 1, to_account_id: 2, cutoff: '2026-10-05', check_date: '2026-10-20',
-    bank_balance: '1149840.00', accept_old_statement_breaks: false, keep_balance: false});
+    bank_balance: '1149840.00', accept_old_statement_breaks: false, keep_balance: false, link_statement: false, align_target_opening: false,
+    delete_source_drafts: false});
   const page = text(view.container);
   assert.match(page, /Операций: 5/);
   assert.match(page, /Выписок: 2, строк: 6/, 'every moved statement is counted, not only the reconciled ones');
@@ -140,7 +141,8 @@ test('preview, reason and tick, then one signed commit; the success points to cl
   const sent = calls.find(call => call.url.endsWith('/commit'));
   assert.equal(sent.url, '/api/ledger/bank-move/commit');
   assert.deepEqual(body(sent), {from_account_id: 1, to_account_id: 2, cutoff: '2026-10-05', check_date: '2026-10-20',
-    bank_balance: '1149840.00', accept_old_statement_breaks: false, keep_balance: false, token: review.token, reason, confirm: true});
+    bank_balance: '1149840.00', accept_old_statement_breaks: false, keep_balance: false, link_statement: false, align_target_opening: false,
+    delete_source_drafts: false, token: review.token, reason, confirm: true});
   finish(result);
   await first;
   await settle();
@@ -511,7 +513,8 @@ test('the keep-balance tick is off by default, goes into the preview and the com
   await settle();
   const sent = calls.find(call => call.url.endsWith('/commit'));
   assert.deepEqual(body(sent), {from_account_id: 1, to_account_id: 2, cutoff: '2026-10-05', check_date: '2026-10-20',
-    bank_balance: '1149840.00', accept_old_statement_breaks: false, keep_balance: true, token: review.token, reason, confirm: true});
+    bank_balance: '1149840.00', accept_old_statement_breaks: false, keep_balance: true, link_statement: false, align_target_opening: false,
+    delete_source_drafts: false, token: review.token, reason, confirm: true});
   finish({...result, keep_balance: true, carry: kept.carry, carry_ledger_id: null, balance_stays: kept.balance_stays});
   await first;
   await settle();
@@ -558,4 +561,257 @@ test('a repeat without the balance that has nothing to move does not claim the o
   setLang('uz');
   await settle();
   assert.match(text(view.container), /O‘tkazadigan narsa yo‘q: eski bankda bu sanadan boshlab operatsiyalar, ko‘chirmalar va arizalar yo‘q\. Uning qoldig‘i o‘zida qoladi\./);
+});
+
+// ---------------------------------------------------------------- 2.41.3
+const options = {
+  link_statement: {available: true, default: true, statement_ids: [7]},
+  align_target_opening: {available: true, account: 'New synthetic bank', before: '15.00', after: '0.00', statement_id: 7,
+    statement_date: '2026-10-05', statement_opening: '0.00', problem: null},
+  delete_source_drafts: {available: true, count: 2, drafts: [
+    {id: 11, filename: 'copy-1.xlsx', period_from: '2026-10-05', period_to: '2026-10-20', lines: 9},
+    {id: 12, filename: 'copy-2.xlsx', period_from: '2026-10-05', period_to: '2026-10-12', lines: 4}]},
+};
+const linked = {
+  count: 3, dates_changed: 2, funding: [], manual: 2, posted: [],
+  items: [
+    {ledger_id: 31, kind: 'out', amount: '600.00', number: 'CF-00031', reference: 'MANUAL-PAY-1', old_date: '2026-10-07',
+      new_date: '2026-10-08', line_id: 501, line: 4, batch_id: 7, document_number: 'PP-601', counterparty: 'Supplier LLC',
+      basis: 'date', status: 'manual_match'},
+    {ledger_id: 32, kind: 'in', amount: '300.00', number: null, reference: 'PP-501', old_date: '2026-10-09',
+      new_date: '2026-10-09', line_id: 502, line: 5, batch_id: 7, document_number: 'PP-501', counterparty: 'Buyer LLC',
+      basis: 'document', status: 'income_matched'},
+    {ledger_id: 33, kind: 'transfer', amount: '200.00', number: null, reference: 'MANUAL-CASH-1', old_date: '2026-10-10',
+      new_date: '2026-10-11', line_id: 503, line: 6, batch_id: 7, document_number: 'PP-604', counterparty: 'Synthetic owner',
+      basis: 'date', status: 'manual_transfer_match'}],
+  unlinked_rows: [{ledger_id: 34, kind: 'in', amount: '100.00', date: '2026-10-12', reference: 'MANUAL-A',
+    counterparty: 'Synthetic LLC', number: null, candidates: 2, reason: 'ambiguous'}],
+  unlinked_lines: [{line_id: 504, batch_id: 7, line: 7, date: '2026-10-12', direction: 'in', amount: '100.00',
+    document_number: 'PP-777', counterparty: 'Second Buyer LLC', candidates: 2}],
+  totals: {unlinked_rows: 1, unlinked_lines: 1},
+};
+const opening = {account_id: 2, account: 'New synthetic bank', before: '15.00', after: '0.00', statement_id: 7,
+  statement_date: '2026-10-05', statement_opening: '0.00'};
+const drafts = options.delete_source_drafts.drafts;
+
+test('the 2.41.3 helpers: the body flags, the ticks shown and the labels', () => {
+  assert.deepEqual(moveOptions(null), {link: false, linkDefault: false, align: false, drop: false});
+  assert.deepEqual(moveOptions(options), {link: true, linkDefault: true, align: true, drop: true});
+  const none = {link_statement: {available: false, default: false}, align_target_opening: {available: false, problem: 'opening_rows'},
+    delete_source_drafts: {available: false, count: 0}};
+  assert.deepEqual(moveOptions(none), {link: false, linkDefault: false, align: false, drop: false});
+  assert.deepEqual(moveOptions(none, {link: true, align: true, drop: true}), {link: true, linkDefault: false, align: true, drop: true},
+    'a ticked box stays visible so it can be unticked');
+  const sent = moveBody({bank_balance: '1', link: true, align: true, drop: true});
+  assert.deepEqual([sent.link_statement, sent.align_target_opening, sent.delete_source_drafts], [true, true, true]);
+  assert.deepEqual(Object.values((({link_statement, align_target_opening, delete_source_drafts}) =>
+    ({link_statement, align_target_opening, delete_source_drafts}))(moveBody({bank_balance: '1', link: null, align: 'yes'}))),
+  [false, false, false], 'only an explicit tick');
+  assert.equal(linkBasis('cf_number', tx), 'по номеру CF');
+  assert.equal(unlinkedReason('ambiguous', tx), 'нужно сопоставить вручную');
+  assert.equal(linkKind('transfer', tx), 'Перевод');
+  assert.equal(linkBasis('other', tx), '');
+});
+
+test('the ticks come with the check: linking is ticked by default and a changed tick needs a new check', async t => {
+  const previous = lang.value;
+  setLang('ru');
+  t.after(() => setLang(previous));
+  const calls = [];
+  const blocked = {...review, checked: false, can_commit: false, token: null, options,
+    blockers: [{code: 'draft_after_cutoff', template: TEMPLATES.draft_after_cutoff, text: 'server text', items: [],
+      params: {id: '11', start: '05.10.2026', end: '20.10.2026', cutoff: '05.10.2026'}}]};
+  const api = (url, options) => {
+    calls.push({url, options});
+    const sent = body({options});
+    if (!sent.delete_source_drafts) return Promise.resolve(blocked);
+    return Promise.resolve({...review, options, links: linked, opening_change: sent.align_target_opening ? opening : null,
+      deleted_drafts: drafts, posted: []});
+  };
+  const view = await filled(api);
+  t.after(view.unmount);
+  const label = value => find(view.container, node => node.tag === 'label' && text(node).trim() === value);
+  assert.ok(!label('Связать с выпиской нового банка'), 'no tick before the check finds a statement');
+  await view.state.check();
+  await settle();
+  assert.equal(calls.length, 2, 'the default tick checks the move again');
+  assert.deepEqual(calls.map(call => body(call).link_statement), [false, true]);
+  assert.equal(view.state.form.link, true);
+  assert.ok(label('Связать с выпиской нового банка'));
+  assert.ok(label('Привести начальный остаток «New synthetic bank» к выписке: 15 UZS → 0 UZS'), text(view.container));
+  assert.ok(label('Удалить черновики-копии выписки на старом банке: 2'));
+  assert.equal(view.state.form.align, false, 'not ticked by default');
+  assert.equal(view.state.form.drop, false, 'not ticked by default');
+  // A tick only drops the old check (the dry run with the opening alignment posts lines and is slow): the button checks.
+  view.state.setOption('drop', true);
+  await settle();
+  assert.equal(calls.length, 2, 'no dry run on a tick');
+  assert.equal(view.state.review, null);
+  assert.match(text(view.container), /Отметка изменена: проверьте перенос заново\./);
+  view.state.setOption('align', true);
+  await settle();
+  assert.equal(calls.length, 2);
+  await view.state.check();
+  await settle();
+  assert.equal(calls.length, 3);
+  assert.deepEqual(body(calls[2]), {...body(calls[1]), align_target_opening: true, delete_source_drafts: true});
+  assert.doesNotMatch(text(view.container), /Отметка изменена/);
+  // An untick is kept: the next check does not tick it again.
+  view.state.setOption('link', false);
+  await view.state.check();
+  await settle();
+  assert.equal(calls.length, 4);
+  assert.equal(body(calls[3]).link_statement, false);
+  assert.equal(view.state.form.link, false);
+  // Other dates are another statement and other drafts: the ticks are chosen again.
+  view.state.form.check_date = '2026-10-19';
+  await settle();
+  assert.deepEqual([view.state.form.link, view.state.form.align, view.state.form.drop], [null, false, false]);
+  assert.ok(!label('Связать с выпиской нового банка'));
+});
+
+test('the check shows the links with their dates, what is not linked, the opening change and the deleted copies', async t => {
+  const previous = lang.value;
+  setLang('ru');
+  t.after(() => setLang(previous));
+  const checked = {...review, options, links: linked, opening_change: opening, deleted_drafts: drafts, posted: []};
+  const calls = [];
+  let finish;
+  const api = (url, request) => {
+    calls.push({url, options: request});
+    if (url.endsWith('/preview')) return Promise.resolve(checked);
+    return new Promise(resolve => {finish = resolve;});
+  };
+  const view = await filled(api);
+  t.after(view.unmount);
+  await view.state.check();
+  await settle();
+  const page = text(view.container);
+  assert.match(page, /Связь с выпиской нового банка/);
+  assert.match(page, /Связано со строками выписки: 3, даты исправлены: 2\./);
+  assert.match(page, /Списание CF-00031 · 600 UZS:\s+07\.10\.2026 → 08\.10\.2026\s+· строка 4 выписки № 7 · по сумме и дате/);
+  assert.match(page, /Поступление операция № 32 · 300 UZS:\s+09\.10\.2026\s+· строка 5 выписки № 7 · по номеру документа/);
+  assert.match(page, /Перевод операция № 33 · 200 UZS:\s+10\.10\.2026 → 11\.10\.2026/);
+  assert.match(page, /Не связаны перенесённые операции: 1/);
+  assert.match(page, /Поступление операция № 34 · 100 UZS · 12\.10\.2026 — нужно сопоставить вручную/);
+  assert.match(page, /Строки выписки нового банка, которые нужно сопоставить вручную: 1/);
+  assert.match(page, /Строка 7 выписки № 7 · 12\.10\.2026 · 100 UZS · Second Buyer LLC/);
+  assert.match(page, /Начальный остаток «New synthetic bank»: 15 UZS → 0 UZS\./);
+  assert.match(page, /По выписке № 7: остаток банка на начало 05\.10\.2026 — 0 UZS\./);
+  assert.match(page, /Удаляются черновики-копии выписки на старом банке: 2/);
+  assert.match(page, /Черновик № 11 за 05\.10\.2026 — 20\.10\.2026, строк: 9/);
+  view.state.reason = reason;
+  view.state.confirmed = true;
+  await settle();
+  const sent = view.state.commit();
+  await settle();
+  assert.equal(body(calls.find(call => call.url.endsWith('/commit'))).link_statement, true);
+  finish({...result, links: {count: 3, dates_changed: 2}, opening_change: opening, deleted_drafts: drafts});
+  await sent;
+  await settle();
+  const notice = text(view.container);
+  assert.match(notice, /Связано со строками выписки: 3, даты исправлены: 2\./);
+  assert.match(notice, /Начальный остаток «New synthetic bank»: 15 UZS → 0 UZS\./);
+  assert.match(notice, /Удалено черновиков-копий: 2\./);
+});
+
+test('the check shows the new operations of the opening alignment, the released lines and why the opening stays', async t => {
+  const previous = lang.value;
+  setLang('ru');
+  t.after(() => setLang(previous));
+  const posted = [{batch_id: 7, period_from: '2026-10-05', period_to: '2026-10-20', posted: 3, linked: 1, debits: 1, credits: 2,
+    incomes: 2, expenses: 0, fees: 1, interest: 0, credit_amount: '5300.00', debit_amount: '10.00'}];
+  const released = {...linked, unlinked_lines: [], manual: 1, totals: {unlinked_rows: 1, unlinked_lines: 0, released_lines: 1},
+    released_lines: [{line_id: 505, batch_id: 7, line: 8, date: '2026-10-13', direction: 'in', amount: '300.00',
+      document_number: 'PP-778', counterparty: 'Other Buyer LLC'}]};
+  const checked = {...review, options, links: released, opening_change: opening, deleted_drafts: [], posted,
+    new_expenses: 1, new_incomes: 2};
+  let finish;
+  const api = url => url.endsWith('/preview') ? Promise.resolve(checked) : new Promise(resolve => {finish = resolve;});
+  const view = await filled(api);
+  t.after(view.unmount);
+  const subtitle = () => text(find(view.container, node => node.tag === 'p' && node.props?.class === 'sub'));
+  assert.equal(subtitle(), 'Операции, выписки и документы старого банка с выбранной даты перейдут на новый банк. Остаток старого '
+    + 'банка на конец предыдущего дня перейдёт одной внутренней операцией. Начальные остатки счетов не меняются.');
+  Object.assign(view.state.form, {keep: true, align: true});
+  await settle();
+  assert.equal(subtitle(), 'Операции, выписки и документы старого банка с выбранной даты перейдут на новый банк. Остаток старого '
+    + 'банка остаётся на нём. Начальный остаток нового банка станет равным остатку его выписки на дату переноса.');
+  await view.state.check();
+  await settle();
+  const page = text(view.container);
+  assert.match(page, /Новых расходов: 1/);
+  assert.match(page, /Новых поступлений: 2/);
+  assert.match(page, /Новые операции по выписке нового банка/);
+  assert.match(page, /Это новые операции учёта\./);
+  assert.match(page, /Выписка № 7 за 05\.10\.2026 — 20\.10\.2026:\s+поступлений 2 на 5\s300 UZS; расходов 0, комиссий 1, процентов 0 на 10 UZS · связано с операциями: 1/);
+  assert.match(page, /Строки, которые больше не повторяют ручные операции \(их операции связаны с другими строками\): 1\. Их проведёт «Повторная проверка выписки»\./);
+  assert.match(page, /Строка 8 выписки № 7 · 13\.10\.2026 · 300 UZS · Other Buyer LLC/);
+  assert.doesNotMatch(page, /которые нужно сопоставить вручную/);
+  setLang('uz');
+  await settle();
+  assert.doesNotMatch(text(view.container), /[А-Яа-яЁё]/);
+  setLang('ru');
+  await settle();
+  view.state.reason = reason;
+  view.state.confirmed = true;
+  await settle();
+  const sent = view.state.commit();
+  await settle();
+  finish({...result, posted, new_expenses: 1, new_incomes: 2});
+  await sent;
+  await settle();
+  assert.match(text(view.container), /Проведено строк выписки нового банка: поступлений 2, списаний 1\./);
+});
+
+test('the opening that cannot be aligned is explained without the tick', async t => {
+  const previous = lang.value;
+  setLang('ru');
+  t.after(() => setLang(previous));
+  const problem = {code: 'opening_rows', template: TEMPLATES.opening_rows, text: 'server text', items: [],
+    params: {account: 'New synthetic bank', cutoff: '05.10.2026', count: '1'}};
+  const refused = {...options, align_target_opening: {available: false, account: 'New synthetic bank', before: '15.00',
+    after: null, problem: 'opening_rows', problem_item: problem}};
+  const none = {...options, align_target_opening: {available: false, problem: 'opening_no_statement',
+    problem_item: {...problem, code: 'opening_no_statement', template: TEMPLATES.opening_no_statement}}};
+  let answer = refused;
+  const view = await filled(() => Promise.resolve({...review, options: answer, posted: []}));
+  t.after(view.unmount);
+  await view.state.check();
+  await settle();
+  assert.equal(view.state.shown.align, false);
+  assert.match(text(view.container), /Начальный остаток «New synthetic bank» не меняется: на новом банке есть операции до 05\.10\.2026: 1\./);
+  setLang('uz');
+  await settle();
+  assert.match(text(view.container), /«New synthetic bank» boshlang‘ich qoldig‘i o‘zgarmaydi/);
+  setLang('ru');
+  answer = none;
+  await view.state.check();
+  await settle();
+  assert.doesNotMatch(text(view.container), /не к чему привести/, 'no statement: nothing to explain');
+});
+
+test('the 2.41.3 texts translate, the guard reasons of statement lines included', () => {
+  const previous = lang.value;
+  try {
+    setLang('uz');
+    for (const code of ['opening_no_statement', 'opening_rows', 'opening_statements', 'opening_late', 'opening_ambiguous', 'link_month']) {
+      assert.doesNotMatch(tx(TEMPLATES[code]), /[А-Яа-яЁё]/, code);
+    }
+    assert.equal(tx('Это списание уже внесено вручную на «Old synthetic bank» 07.10.2026 по заявке CF-00031: строка оставлена на проверке, чтобы не учесть его дважды.'),
+      'Bu yechib olish «Old synthetic bank» hisobiga 07.10.2026 sanada CF-00031 ariza bo‘yicha qo‘lda kiritilgan: ikki marta hisobga olinmasligi uchun satr tekshiruvda qoldirildi.');
+    for (const reason of ['Это списание уже внесено вручную на «Old synthetic bank» 07.10.2026: строка оставлена на проверке, чтобы не учесть его дважды.',
+      'Это поступление уже внесено вручную на «Old synthetic bank» 07.10.2026: строка оставлена на проверке, чтобы не учесть его дважды.',
+      'Этот перевод уже внесён вручную на «Old synthetic bank» 07.10.2026: строка оставлена на проверке, чтобы не учесть его дважды.']) {
+      const translated = tx(reason);
+      assert.match(translated, /«Old synthetic bank» hisobiga 07\.10\.2026 sanada qo‘lda kiritilgan/, reason);
+      assert.doesNotMatch(translated, /[А-Яа-яЁё]/, reason);
+    }
+    // A long card name is shortened by the server (at most 40 characters, «…»): the stored reason is never cut.
+    const long = 'Старый банк синтетический с очень длинн…';
+    assert.match(tx(`Это поступление уже внесено вручную на «${long}» 07.10.2026: строка оставлена на проверке, чтобы не учесть его дважды.`),
+      /^Bu tushum «Старый банк синтетический с очень длинн…» hisobiga 07\.10\.2026 sanada qo‘lda kiritilgan/);
+    assert.doesNotMatch(tx('Ручная операция, которую повторяла строка, связана при переносе с другой строкой выписки: проведите строку повторной проверкой выписки.'),
+      /[А-Яа-яЁё]/);
+  } finally {setLang(previous);}
 });

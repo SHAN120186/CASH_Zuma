@@ -54,6 +54,9 @@ def _active_unclassified_expense(s):
             if not retired and item.type == 'outcome' and item.activity == 'unclassified'}
 
 
+DEBIT_STATUSES = ('review', 'reviewed', 'outgoing_candidate')
+
+
 def classify_unallocated_out(s, batch, lines, account, user, outgoing_category_id=None,
                              unallocated=False, *, rule_context=None):
     """Return non-mutating decisions for potentially independent bank debits.
@@ -70,8 +73,7 @@ def classify_unallocated_out(s, batch, lines, account, user, outgoing_category_i
         raise HTTPException(409, 'Счёт или валюта изменились. Проверьте выписку.')
     opening_ok = opening_matches(s, batch, account)
     rule_context = rule_context if rule_context is not None else load_rules(s, account.company_id)
-    rows = [line for line in lines if line.direction == 'out'
-            and line.status in ('review', 'reviewed', 'outgoing_candidate')]
+    rows = [line for line in lines if line.direction == 'out' and line.status in DEBIT_STATUSES]
     current_ids = {line.id for line in lines}
     candidate_ids = {line.id for line in rows}
     previous = list(s.scalars(select(BankStatementLine).join(BankStatementBatch,
@@ -117,6 +119,12 @@ def classify_unallocated_out(s, batch, lines, account, user, outgoing_category_i
     known_accounts = {item.account_number for item in s.scalars(select(BankStatementBatch).where(
         BankStatementBatch.status == 'committed', BankStatementBatch.company_id == batch.company_id))}
     known_accounts.add(batch.account_number)
+    # 2.41.3: G1 also covers every operation recorded by hand on another bank card (not only a request there): the
+    # payment, transfer or other debit of the same amount (and payee INN) within ±10 days, not linked to any statement.
+    # The pairing with manual rows (one to one) sees every open debit of the statement, also when only some are given.
+    from .bank_statement_other_card import batch_lines, manual_elsewhere
+    candidate_rows = rows + batch_lines(s, batch, 'out', DEBIT_STATUSES, candidate_ids) if rows else rows
+    elsewhere = manual_elsewhere(s, account, candidate_rows, user, owner_inn=batch.owner_inn, numbers=known_accounts)
     decisions = {}
     posted_statuses = {'auto_outgoing_posted','other_matched','auto_paid','paid_match','manual_paid',
                        'manual_match','auto_fee_posted','fee_matched','auto_interest_posted','interest_matched','historical_request_paid'}
@@ -146,6 +154,9 @@ def classify_unallocated_out(s, batch, lines, account, user, outgoing_category_i
             result['reason'] = 'Возможный повтор выписки требует проверки.'; continue
         if line.classification not in ('','unresolved','other'):
             result['reason'] = 'Выбранное назначение операции требует проверки.'; continue
+        if line.id in elsewhere:
+            result.update(reason=elsewhere[line.id]['reason'], other_card=True,
+                          other_card_reason=elsewhere[line.id]['stored']); continue
         if not allowed:
             result['reason'] = 'Для проведения списания нужно право записи операций.'; continue
         if not opening_ok:
