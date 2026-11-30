@@ -38,6 +38,7 @@ import RequestEditor from './requests/RequestEditor.vue';
 import RequestCard from './requests/RequestCard.vue';
 import RequestLoadMore from './requests/RequestLoadMore.vue';
 import PaymentAccountMove from './requests/PaymentAccountMove.vue';
+import StatementPaidRequests from './requests/StatementPaidRequests.vue';
 import {manualAccounts, accountKindLabel, hasCashFundingFee} from './requests/cashFunding.js';
 import PolicyPage from './requests/PolicyPage.vue';
 import Delegations from './requests/Delegations.vue';
@@ -177,6 +178,18 @@ async function openPaymentSource(row){
  await nextTick();
  await bankStatementsPanel.value?.openPaymentSource(row,account);
 }
+// 2.41.0: «Перенести операции на другой банк» — финансовый директор, директор и расчётный бухгалтер.
+const canMoveOperations=computed(()=>(has('approve')&&has('request_edit'))||has('pay_bank'));
+// Заявка ждёт переноса операций: открыть перенос со старого банка, а без права — просто «Операции».
+function openStuckMove(e){ return canMoveOperations.value&&e?.from_account_id ? openOperationsMove({id:e.from_account_id},e.to_account_id) : go('ledger'); }
+async function openOperationsMove(a,targetId=null){
+ const company=companyId.value, epoch=companyEpoch;
+ if(saving.value||!canMoveOperations.value||!canNavigate('ledger'))return;
+ await go('ledger');
+ if(epoch!==companyEpoch||company!==companyId.value||page.value!=='ledger')return;
+ await nextTick();
+ await bankStatementsPanel.value?.openOperationsMove(a.id,targetId);
+}
 const paymentBankAccount=computed(()=>modal.value?.paymentRequestId ? boot.value.accounts.find(a=>a.kind==='bank'&&a.id===Number(form.value.account_id)) : null);
 const canViewDailyReconciliation = computed(() => (has('view') || has('pay_bank')) && companyId.value && (user.value?.holding_role || ['finance','director','accountant'].includes(user.value?.company_role)));
 const canCompareBank=computed(() => companyId.value && canNavigate('ledger') && canNavigate('requests') && has('requests-view')
@@ -246,7 +259,13 @@ async function setCardVisibility(a){
  saving.value=true;
  try{
   await post(`/api/accounts/${a.id}/card-visibility`,{hidden:!a.hidden_from_list});
-  if(epoch===companyEpoch)await load();
+  if(epoch!==companyEpoch)return;
+  // Ярлык «Перенести операции на другой банк» и формы берут признак скрытой карточки из bootstrap.
+  let refreshFailed=false;
+  try{await bootstrap();}catch{if(epoch!==companyEpoch)return;refreshFailed=true;}
+  if(epoch!==companyEpoch)return;
+  await load();
+  if(epoch===companyEpoch&&refreshFailed)error.value=N_('Изменения сохранены. Не удалось обновить данные. Нажмите «Обновить данные», повторно сохранять не нужно.');
  }catch(e){if(epoch===companyEpoch)error.value=e.message}finally{saving.value=false}
 }
 const listPageSize=computed(()=>page.value==='requests'?15:10);
@@ -738,7 +757,7 @@ onMounted(async()=>{const epoch=companyEpoch;try{const r=await api('/api/me');if
         <button type="button" class="secondary tiny" @click="go('ledger')">{{tx('Перейти к операциям')}}</button>
       </div>
       <div class="ac-o"><span>{{tx('Начальный остаток на {date}',{date:a.opening_date})}}</span><b class="num">{{money(a.opening)}} {{a.currency}}</b></div>
-      <div class="ac-b"><button v-if="has('write')&&!a.archived&&!['transit','block'].includes(a.kind)" class="secondary tiny" @click="account(a)"><AppIcon name="edit"/> {{tx('Изменить')}}</button><button v-if="has('write')&&!a.archived&&a.kind==='bank'" class="secondary tiny" :disabled="saving" @click="setCardVisibility(a)">{{a.hidden_from_list?tx('Вернуть в активные'):tx('Скрыть карточку')}}</button><button v-if="has('users')&&has('write')&&!['transit','block'].includes(a.kind)" class="secondary tiny" @click="archiveAccount(a)"><AppIcon :name="a.archived?'restore':'archive'"/> {{a.archived?tx('Восстановить'):tx('В архив')}}</button></div>
+      <div class="ac-b"><button v-if="has('write')&&!a.archived&&!['transit','block'].includes(a.kind)" class="secondary tiny" @click="account(a)"><AppIcon name="edit"/> {{tx('Изменить')}}</button><button v-if="has('write')&&!a.archived&&a.kind==='bank'" class="secondary tiny" :disabled="saving" @click="setCardVisibility(a)">{{a.hidden_from_list?tx('Вернуть в активные'):tx('Скрыть карточку')}}</button><button v-if="a.hidden_from_list&&a.kind==='bank'&&!a.archived&&canMoveOperations&&canNavigate('ledger')" class="secondary tiny" :disabled="saving" @click="openOperationsMove(a)">{{tx('Перенести операции на другой банк')}}</button><button v-if="has('users')&&has('write')&&!['transit','block'].includes(a.kind)" class="secondary tiny" @click="archiveAccount(a)"><AppIcon :name="a.archived?'restore':'archive'"/> {{a.archived?tx('Восстановить'):tx('В архив')}}</button></div>
      </section></div>
      <section v-if="!visibleRows.length&&!busy&&accountList==='active'" class="empty-state card"><div class="empty-icon" aria-hidden="true"><AppIcon name="accounts"/></div><h2>{{tx('Добавьте первый счёт в {currency}',{currency})}}</h2><p>{{tx('Укажите банк или кассу и начальный остаток. Дальше баланс будет рассчитываться по операциям.')}}</p><div class="actions"><button v-if="has('write')" @click="account()"><AppIcon name="plus"/> {{tx('Добавить счёт')}}</button><button v-for="c in otherCurrencies" :key="c" class="secondary" @click="switchCurrency(c)">{{tx('Показать {currency}',{currency:c})}}</button></div></section>
      <section v-if="!visibleRows.length&&!busy&&accountList==='hidden'" class="empty card">{{tx('Скрытых карточек нет')}}</section>
@@ -747,7 +766,7 @@ onMounted(async()=>{const epoch=companyEpoch;try{const r=await api('/api/me');if
 
     <!-- Операции -->
     <template v-if="page==='ledger'">
-     <BankStatements :active-currency="currency" ref="bankStatementsPanel" v-if="has('ledger')&&companyId" :key="`bank-statements-${companyId}`" :api="api" :company-id="companyId" :accounts="boot.accounts" :categories="boot.categories" :can-import="has('pay_bank')||has('import')" :can-review="has('pay_bank')" :can-link-existing-bank-facts="user.holding_role==='admin'&&has('write')" :can-allocate="has('pay_bank')||has('write')" :can-post="has('write')||has('pay_bank')" :can-manage-fee="has('write')" :can-delete-statements="user.holding_role==='admin'" :can-resolve-exceptions="user.holding_role==='admin'&&has('pay_bank')&&has('write')" :can-view-cash-flow="canNavigate('report')" :can-view-history="!!user.permissions?.some(p => p === 'pay_bank' || p === 'import')" @cash-flow="openStatementCashFlow" @changed="bankStatementsChanged" @draft-change="bankDraft=$event">
+     <BankStatements :active-currency="currency" ref="bankStatementsPanel" v-if="has('ledger')&&companyId" :key="`bank-statements-${companyId}`" :api="api" :company-id="companyId" :accounts="boot.accounts" :categories="boot.categories" :can-import="has('pay_bank')||has('import')" :can-review="has('pay_bank')" :can-link-existing-bank-facts="user.holding_role==='admin'&&has('write')" :can-allocate="has('pay_bank')||has('write')" :can-post="has('write')||has('pay_bank')" :can-manage-fee="has('write')" :can-delete-statements="user.holding_role==='admin'" :can-resolve-exceptions="user.holding_role==='admin'&&has('pay_bank')&&has('write')" :can-view-cash-flow="canNavigate('report')" :can-view-history="!!user.permissions?.some(p => p === 'pay_bank' || p === 'import')" :can-move-operations="canMoveOperations" @cash-flow="openStatementCashFlow" @changed="bankStatementsChanged" @draft-change="bankDraft=$event">
       <template #comparison>
        <StatementPeriod v-if="canCompareBank && bankDraft" :key="`statement-period-${companyId}-${bankDraft?.id || 0}`" :draft="bankDraft" :api="api" :company-id="companyId" :accounts="boot.accounts" :currency="bankDraft.account.currency" :today="boot.today" :refresh="homeRefresh" @open-request="openRequest"/>
       </template>
@@ -772,6 +791,7 @@ onMounted(async()=>{const epoch=companyEpoch;try{const r=await api('/api/me');if
      <p class="sub">{{tx('Сначала ранние сроки оплаты: просроченные, затем сегодняшние и ближайшие.')}}</p>
      <PeriodFilter :key="page" :date-from="dateFrom" :date-to="dateTo" @apply="applyPeriod"><select :aria-label="tx('Статус заявки')" v-model="requestStatus" @change="applyRequestStatus"><option value="">{{tx('Статус: все')}}</option><option v-for="(label,key) in requestStatuses" :key="key" :value="key">{{tx(label)}}</option></select><label class="search"><AppIcon name="search"/><input v-model="search" @input="queueSearch" :placeholder="tx('Номер заявки, контрагент или назначение')" :aria-label="tx('Поиск заявки')"></label><div class="grow actions"><button v-if="has('request')" @click="requestForm()"><AppIcon name="plus"/> {{tx('Создать заявку')}}</button></div></PeriodFilter>
      <PaymentAccountMove :api="api" :accounts="boot.accounts" :rows="rows" :money="money" @changed="load"/>
+     <StatementPaidRequests v-if="companyId" :key="`statement-paid-${companyId}`" :api="api" :company-id="companyId" :can-view="canNavigate('ledger')&&(has('pay_bank')||has('write'))" :can-move="canMoveOperations" @changed="bankStatementsChanged" @open-operations-move="openStuckMove"/>
      <p class="sumline"><span>{{tx('Найдено')}} <b>{{listTotal}}</b></span><span>{{listTotal<=4?tx('До 4 заявок — карточки'):tx('Следующие заявки загружаются при прокрутке')}}</span></p>
      <div v-if="listTotal<=4&&visibleRows.length" class="rq-grid"><section v-for="r in visibleRows" :key="r.id" class="card rq-card" :class="{backdated: isBackdated(r)}" :title="isBackdated(r)?tx(BACKDATED_HINT):null">
       <div class="rq-top"><span>{{r.number}}</span><span class="pill" :class="statusClass(r)">{{stageLabel(r)}}</span></div>

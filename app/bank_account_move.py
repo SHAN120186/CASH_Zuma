@@ -1,0 +1,1035 @@
+"""«Перенести операции на другой банк» (2.41.0, решение владельца 30.11.2026).
+
+Выписки нового банка с даты переноса попали на старую (скрытую) карточку банка. Перенос переводит на новую
+карточку всё, что с этой даты относится к старой: операции (только сторону старого счёта), подтверждённые и
+удалённые выписки с их строками, документы, которые следуют за своими деньгами (оплаченные заявки,
+полученные поступления, получения наличных, конвертации), и утверждённые неоплаченные заявки по правилам
+2.40.0. Остаток старого банка на конец дня до даты переноса уходит одной внутренней операцией «Перенос остатка
+на другой банк»; начальные остатки обоих счетов не меняются. Остаток нового банка на конец дня сверки
+сравнивается с остатком банка, который вводит человек.
+
+Это явное исключение владельца из правила «смена счёта операции — сторно и новая операция»: идентификаторы,
+номера документов, статьи, суммы и даты операций сохраняются. Предпросмотр выполняет тот же перенос в точке
+сохранения и откатывает её; подтверждение подписано и повторяет все проверки под общей блокировкой записи.
+Деньги — в минимальных единицах; запись только через объекты ORM (версии и границы компании проверяются).
+"""
+import hmac
+import json
+from bisect import bisect_right
+from collections import defaultdict
+from datetime import date, timedelta
+from decimal import Decimal, InvalidOperation
+from hashlib import sha256
+
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import or_, select
+
+from .bank_statement_identity import bank_moves, confirmed_bank_binding, move_key
+from .bank_statement_models import BankStatementBatch, BankStatementLine
+from .bank_statement_request_number import request_numbers
+from .db import Account, CashFunding, Category, Ledger, PaymentRequest, Receipt, Setting, now, unit
+from .request_payment_account import (_account_json, _funds_json, _require_right, _review_statements, hidden_card_ids,
+                                      move_approved, request_problems)
+from .security import jwt_key, session_user
+from .services import (account_balance, deleted_ledger_ids, enforce_reservations_after_correction, funds_state, get,
+                       local_date, log, money, require_unused_conversion_document, today)
+
+router = APIRouter()
+POLICY = 'bank_move_v1'
+MOVE_ACTION = 'Операции перенесены на другой банк'
+CARRY_ACTION = 'Перенос остатка на другой банк'
+BATCH_ACTION = 'Выписка перенесена на другой банк'
+PAID_ACTION = 'Оплата перенесена на другой банк'
+RECEIPT_ACTION = 'Поступление перенесено на другой банк'
+CARRY_COUNTERPARTY = 'Перенос остатка на другой банк'
+RIGHT_MESSAGE = 'Перенести операции могут финансовый директор, директор или расчётный бухгалтер.'
+SECTION_MESSAGE = 'Для переноса операций нужен доступ к разделам «Заявки» и «Операции» с правом изменения.'
+CHANGED = 'Операции или счета изменились. Проверьте перенос заново.'
+# Блокеры, при которых пробный перенос не выполняется: данные нельзя честно переложить.
+STRUCTURAL = frozenset({'straddle', 'draft_after_cutoff', 'self_transfer', 'cross_link', 'reference_collision',
+                        'same_file', 'document_split', 'legacy_unfinished', 'target_opening_date', 'negative_carry',
+                        'hidden_requests'})
+CHUNK = 500
+
+
+class BankMoveIn(BaseModel):
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
+    from_account_id: int = Field(ge=1)
+    to_account_id: int = Field(ge=1)
+    cutoff: date
+    check_date: date
+    bank_balance: str = Field(min_length=1, max_length=40)
+    accept_old_statement_breaks: bool = False
+
+
+class BankMoveCommit(BankMoveIn):
+    token: str = Field(pattern=r'^[0-9a-f]{64}$')
+    reason: str = Field(min_length=10, max_length=1000)
+    confirm: bool
+
+
+# ---------------------------------------------------------------- мелкие помощники
+
+def _day(value):
+    return f'{value:%d.%m.%Y}'
+
+
+def _item(code, template, items=None, **params):
+    """Блокер или предупреждение: код, русский шаблон с параметрами (для перевода в интерфейсе) и готовый текст."""
+    params = {key: str(value) for key, value in params.items()}
+    return {'code': code, 'template': template, 'params': params,
+            'text': template.format(**params) if params else template, 'items': items or []}
+
+
+def _bank_figure(value):
+    raw = value.replace(' ', '').replace(' ', '').replace(' ', '').replace(',', '.')
+    try:
+        n = Decimal(raw)
+        if not n.is_finite() or n != n.quantize(Decimal('.01')) or abs(n) > Decimal('100000000000000'):
+            raise ValueError
+        return int(n * 100)
+    except (InvalidOperation, ValueError):
+        raise HTTPException(422, 'Остаток по банку — число с не более чем двумя знаками после запятой.') from None
+
+
+def _chunks(values):
+    values = sorted(set(values))
+    for start in range(0, len(values), CHUNK):
+        yield values[start:start + CHUNK]
+
+
+def _load(s, cls, column, values):
+    result = []
+    for part in _chunks(values):
+        result.extend(s.scalars(select(cls).where(column.in_(part))))
+    return result
+
+
+def _digest(value):
+    return sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'), default=str).encode()).hexdigest()
+
+
+def _effect(entry, account_id):
+    value = 0
+    if entry.account_id == account_id:
+        value += entry.amount if entry.kind == 'in' else -entry.amount
+    if entry.to_account_id == account_id:
+        value += entry.amount
+    return value
+
+
+def _flows_of(rows, ids):
+    flows = {account_id: defaultdict(int) for account_id in ids}
+    for account_id, to_account_id, kind, amount, day in rows:
+        if account_id in flows:
+            flows[account_id][day] += amount if kind == 'in' else -amount
+        if to_account_id in flows:
+            flows[to_account_id][day] += amount
+    return flows
+
+
+def _flows(s, ids):
+    """Signed daily flows of the two cards from one query (the same raw journal as account_balance)."""
+    return _flows_of(s.execute(select(Ledger.account_id, Ledger.to_account_id, Ledger.kind, Ledger.amount, Ledger.date)
+                               .where(or_(Ledger.account_id.in_(ids), Ledger.to_account_id.in_(ids)))), ids)
+
+
+def _end_of_day(account, flows, days):
+    """End-of-day balance on each day with account_balance semantics (0 before the opening date)."""
+    items, running, index, result = sorted(flows.items()), account.opening, 0, {}
+    for day in sorted(days):
+        while index < len(items) and items[index][0] <= day:
+            running += items[index][1]
+            index += 1
+        result[day] = 0 if day < account.opening_date else running
+    return result
+
+
+def _running(account, flows, days):
+    """validate_running_balance semantics: the opening plus every flow up to the day, overdraft banks exempt."""
+    if account.allow_overdraft and account.kind == 'bank':
+        return {}
+    items, running, index, result = sorted(flows.items()), account.opening, 0, {}
+    for day in sorted(days):
+        while index < len(items) and items[index][0] <= day:
+            running += items[index][1]
+            index += 1
+        if running < 0:
+            result[day] = running
+    return result
+
+
+def _day_start(account, flows, day):
+    """day_start_balance semantics."""
+    if day < account.opening_date:
+        return 0
+    if day == account.opening_date:
+        return account.opening
+    return _end_of_day(account, flows, [day - timedelta(days=1)])[day - timedelta(days=1)]
+
+
+class _Journal:
+    """End-of-day balances of the two cards from one flows query: account_balance and day_start_balance semantics.
+    Statement checks read it instead of scanning the whole journal twice per statement under the write lock."""
+
+    def __init__(self, accounts, flows):
+        self.accounts = {account.id: account for account in accounts}
+        self.days, self.sums = {}, {}
+        for account_id, by_day in flows.items():
+            running, days, sums = 0, [], []
+            for day, value in sorted(by_day.items()):
+                running += value
+                days.append(day)
+                sums.append(running)
+            self.days[account_id], self.sums[account_id] = days, sums
+
+    def balance(self, account, day):
+        if day < account.opening_date:
+            return 0
+        index = bisect_right(self.days[account.id], day)
+        return account.opening + (self.sums[account.id][index - 1] if index else 0)
+
+    def day_start(self, account, day):
+        if day < account.opening_date:
+            return 0
+        return account.opening if day == account.opening_date else self.balance(account, day - timedelta(days=1))
+
+    def __call__(self, batch, account):
+        """(opening_matches, ledger_closing) exactly as _posting_summary computes them."""
+        if account.id not in self.accounts:
+            raise ValueError('The journal covers only the two cards of the move.')
+        opening = bool(account.id == batch.account_id and batch.period_from >= account.opening_date
+                       and self.day_start(account, batch.period_from) == batch.opening)
+        return opening, self.balance(account, batch.period_to)
+
+
+def _recon_tuple(batch, account, flows, summary):
+    opening = bool(batch.period_from >= account.opening_date and _day_start(account, flows, batch.period_from) == batch.opening)
+    complete = bool(summary['partial_allowed'] and summary['pending']['count'] == 0
+                    and summary['ledger_closing'] == summary['bank_closing'])
+    return {'opening_matches': opening, 'closing_matches': bool(summary['closing_matches']),
+            'partial_allowed': bool(summary['partial_allowed']), 'complete': complete,
+            'ledger_closing': summary['ledger_closing'], 'bank_closing': summary['bank_closing'],
+            'pending': summary['pending']['count']}
+
+
+def _pending(s, sets, lines_by_batch, *, upto=None):
+    """Bank movements the ledger does not hold yet: one copy per (fingerprint, occurrence), accounted if any copy is.
+    `sets` lists (statements, their card, the card's opening date or None)."""
+    from .bank_statement_api import LINK_POSTING_STATUSES
+    from .bank_statement_guard import accounted_line_ids
+    groups = {}
+    for batches, account, floor in sets:
+        relevant_by_batch, owners = {}, defaultdict(set)
+        for batch in batches:
+            lines = lines_by_batch.get(batch.id, [])
+            relevant = [line for line in lines if line.include_in_daily and not line.uncertain
+                        and (upto is None or line.date <= upto) and (floor is None or line.date >= floor)]
+            if relevant:
+                relevant_by_batch[batch.id] = relevant
+                for line in lines:
+                    if line.ledger_id is not None:
+                        owners[line.ledger_id, line.direction].add(batch.id)
+        # accounted_line_ids counts ties within the lines it is given. Statements that share no ledger link are
+        # checked together (same result, far fewer queries); statements sharing a link are checked one by one.
+        shared = {batch_id for ids in owners.values() if len(ids) > 1 for batch_id in ids}
+        checked = [batch for batch in batches if batch.id in relevant_by_batch and any(
+            line.ledger_id is not None or line.status == 'cash_funding_matched' for line in relevant_by_batch[batch.id])]
+        accounted, chunk = set(), []
+
+        def flush():
+            if chunk:
+                accounted.update(accounted_line_ids(s, chunk, account))
+                chunk.clear()
+
+        for batch in checked:
+            if batch.id in shared:
+                accounted.update(accounted_line_ids(s, lines_by_batch[batch.id], account))
+                continue
+            chunk.extend(lines_by_batch[batch.id])
+            if len(chunk) >= CHUNK:
+                flush()
+        flush()
+        for batch in batches:
+            for line in relevant_by_batch.get(batch.id, []):
+                key = (line.fingerprint, line.occurrence)
+                done = line.id in accounted or line.status in LINK_POSTING_STATUSES
+                group = groups.setdefault(key, {'line': line, 'batch': batch, 'done': False})
+                group['done'] = group['done'] or done
+    return [(group['line'], group['batch']) for group in groups.values() if not group['done']]
+
+
+def _other_bank_requests(s, source, debits):
+    """{line id: approved requests on another bank of the company} that an unposted old-card debit seems to pay:
+    the request named by the CF number in the purpose, or (without a number) the same amount and payee INN, not
+    earlier than the approval. A move never transfers such a debit (it predates the cutoff), so the request is
+    returned to the old bank and matched there."""
+    if not debits:
+        return {}
+    named = {number for line in debits for number in request_numbers(line.purpose)}
+    found = {}
+    for column, values in ((PaymentRequest.amount, {line.amount for line in debits}), (PaymentRequest.id, named)):
+        for part in _chunks(values):
+            for req in s.scalars(select(PaymentRequest).join(Account, Account.id == PaymentRequest.account_id).where(
+                    PaymentRequest.status == 'approved', PaymentRequest.account_id != source.id, Account.kind == 'bank',
+                    Account.company_id == source.company_id, Account.currency == source.currency, column.in_(part))):
+                found[req.id] = req
+    result = {}
+    for line in debits:
+        numbers = request_numbers(line.purpose)
+        if numbers:
+            matches = [found[number] for number in sorted(numbers) if number in found]
+        else:
+            matches = [req for req in sorted(found.values(), key=lambda item: item.id)
+                       if req.amount == line.amount and req.counterparty_inn and req.counterparty_inn == line.correspondent_inn
+                       and req.approved_at is not None and line.date >= local_date(req.approved_at)]
+        if matches:
+            result[line.id] = matches
+    return result
+
+
+# ---------------------------------------------------------------- счета и права
+
+def _accounts(s, data):
+    source = get(s, Account, data.from_account_id)
+    target = get(s, Account, data.to_account_id)
+    hidden = hidden_card_ids(s, [source, target])
+    if source.kind != 'bank':
+        problem = 'Перенести операции можно только между банковскими счетами.'
+    elif source.id not in hidden:
+        problem = 'Сначала скройте карточку старого банка в «Банк и касса».'
+    elif source.archived:
+        problem = 'Старый банк в архиве.'
+    elif target.id == source.id:
+        problem = 'Выберите другой банковский счёт.'
+    elif target.kind != 'bank':
+        problem = 'Новый счёт должен быть банковским.'
+    elif target.company_id != source.company_id:
+        problem = 'Новый счёт принадлежит другой компании.'
+    elif target.currency != source.currency:
+        problem = 'Валюта нового счёта другая.'
+    elif target.archived:
+        problem = 'Новый счёт в архиве.'
+    elif target.id in hidden:
+        problem = 'Карточка нового счёта скрыта: выберите действующий банк.'
+    else:
+        problem = None
+    if problem:
+        raise HTTPException(409, problem)
+    if not source.opening_date < data.cutoff <= today():
+        raise HTTPException(422, 'Дата переноса — позже начала учёта старого банка и не позже сегодняшнего дня.')
+    if not data.cutoff <= data.check_date <= today():
+        raise HTTPException(422, 'День сверки остатка — не раньше даты переноса и не позже сегодняшнего дня.')
+    for move in bank_moves(s, source.company_id):
+        if move.source_id == target.id or move.target_id == source.id:
+            raise HTTPException(409, 'Цепочки переносов не поддерживаются: один из счетов уже участвовал в переносе операций.')
+        if move.source_id == source.id and (move.target_id != target.id or move.cutoff != data.cutoff):
+            moved_to = s.get(Account, move.target_id)
+            raise HTTPException(409, f'Операции этого банка уже перенесены на «{moved_to.name if moved_to else ""}» '
+                                     f'с {_day(move.cutoff)}. Повторный перенос — только на тот же счёт и с той же даты.')
+    return source, target
+
+
+# ---------------------------------------------------------------- план: только чтение
+
+def _plan(s, user, source, target, data):
+    from .bank_statement_api import _ledger_edit_token
+    from .bank_statement_cash_funding import binding as funding_binding
+    from .cash_funding import protected_ledger_ids
+    from .requests_api import can_view_request
+    from .treasury_models import CurrencyConversion, FxConversion, RequestFxPlan
+    cid, cutoff, check_date = source.company_id, data.cutoff, data.check_date
+    bank = _bank_figure(data.bank_balance)
+    ids = (source.id, target.id)
+    blockers, warnings = [], []
+    # Strong references for the whole request: the identity map is weak, and the company check of every moved row
+    # would otherwise reload its article and accounts with one query per row at flush.
+    references = [*s.scalars(select(Account)), *s.scalars(select(Category))]
+    record_row = s.get(Setting, move_key(cid, source.id))
+    record = json.loads(record_row.value) if record_row is not None else None
+    runs = list((record or {}).get('runs') or [])
+    carry_ids = {run.get('carry_ledger_id') for run in runs if run.get('carry_ledger_id')}
+
+    # ---- операции
+    rows = list(s.scalars(select(Ledger).where(or_(Ledger.account_id.in_(ids), Ledger.to_account_id.in_(ids)))
+                          .order_by(Ledger.date, Ledger.id)))
+    by_id = {row.id: row for row in rows}
+    reversed_by = {row.reversal_of: row for row in rows if row.reversal_of}
+    deleted = deleted_ledger_ids(s)
+
+    def between(row):
+        return {row.account_id, row.to_account_id} == {source.id, target.id}
+
+    moving, kept = [], []
+    for row in rows:
+        if row.date < cutoff or source.id not in (row.account_id, row.to_account_id) or row.id in carry_ids:
+            continue
+        if between(row):
+            partner = by_id.get(row.reversal_of) if row.reversal_of else reversed_by.get(row.id)
+            if partner is not None and between(partner):
+                kept.append(row)
+            else:
+                blockers.append(_item('self_transfer', 'Перевод между старым и новым банком (операция № {id} от {date}) '
+                                      'стал бы переводом на тот же счёт. Удалите его (администратор) до переноса.',
+                                      id=row.id, date=_day(row.date)))
+            continue
+        moving.append(row)
+    moving_ids = {row.id for row in moving}
+    remaining = [row for row in rows if row.id not in moving_ids and source.id in (row.account_id, row.to_account_id)]
+    carry = source.opening + sum(_effect(row, source.id) for row in remaining)
+    target_refs = {row.reference: row.id for row in rows if row.account_id == target.id and row.id not in moving_ids}
+    for row in moving:
+        if row.account_id == source.id and row.reference in target_refs:
+            blockers.append(_item('reference_collision', 'На новом банке уже есть операция с документом «{reference}» '
+                                  '(операция № {id}). Похоже на повторную загрузку: проверьте выписки нового банка.',
+                                  reference=row.reference, id=target_refs[row.reference]))
+
+    # ---- выписки
+    batches = list(s.scalars(select(BankStatementBatch).where(BankStatementBatch.account_id.in_(ids))
+                             .order_by(BankStatementBatch.period_from, BankStatementBatch.id)))
+    lines_by_batch = defaultdict(list)
+    for line in _load(s, BankStatementLine, BankStatementLine.batch_id, [b.id for b in batches]):
+        lines_by_batch[line.batch_id].append(line)
+    for lines in lines_by_batch.values():
+        lines.sort(key=lambda line: (line.line, line.id))
+    moved_batches, staying, source_other = [], [], []
+    for batch in batches:
+        if batch.account_id != source.id:
+            continue
+        period = dict(id=batch.id, start=_day(batch.period_from), end=_day(batch.period_to), cutoff=_day(cutoff))
+        if batch.status == 'preview':
+            source_other.append(batch)
+            if batch.period_to >= cutoff:
+                blockers.append(_item('draft_after_cutoff', 'Черновик выписки № {id} за {start} — {end} заходит на дату '
+                                      'переноса. Подтвердите или удалите черновик.', **period))
+        elif batch.period_from >= cutoff:
+            moved_batches.append(batch)
+        elif batch.period_to >= cutoff:
+            source_other.append(batch)
+            if batch.status == 'committed':
+                blockers.append(_item('straddle', 'Выписка № {id} за {start} — {end} пересекает дату переноса {cutoff}. '
+                                      'Её удаляет администратор; затем загрузите файлы до и после этой даты отдельно.',
+                                      **period))
+            else:
+                warnings.append(_item('deleted_straddle', 'Удалённая выписка № {id} пересекает дату переноса и остаётся '
+                                      'на старом банке.', id=batch.id))
+        else:
+            staying.append(batch)
+    target_batches = [b for b in batches if b.account_id == target.id]
+    target_files = {b.sha256: b.id for b in target_batches if b.status == 'committed'}
+    for batch in moved_batches:
+        if batch.status == 'committed' and batch.sha256 in target_files:
+            blockers.append(_item('same_file', 'Файл выписки № {id} уже загружен на новый банк (выписка № {other}).',
+                                  id=batch.id, other=target_files[batch.sha256]))
+
+    def link_problem(line, batch, ledger_id):
+        return _item('cross_link', 'Строка {line} выписки № {batch} связана с операцией № {ledger} по другую сторону даты '
+                     'переноса. Сначала исправьте эту связь.', line=line.line, batch=batch.id, ledger=ledger_id)
+
+    for batch in moved_batches:
+        for line in lines_by_batch[batch.id]:
+            if line.ledger_id is not None and line.ledger_id not in moving_ids:
+                blockers.append(link_problem(line, batch, line.ledger_id))
+            funding = funding_binding(line)
+            for ledger_id in (funding or {}).get('ledger_ids', []):
+                if ledger_id not in moving_ids:
+                    blockers.append(link_problem(line, batch, ledger_id))
+    for batch in staying + source_other:
+        for line in lines_by_batch[batch.id]:
+            linked = [line.ledger_id] if line.ledger_id is not None else []
+            linked += (funding_binding(line) or {}).get('ledger_ids', [])
+            for ledger_id in linked:
+                if ledger_id in moving_ids:
+                    blockers.append(link_problem(line, batch, ledger_id))
+
+    # ---- документы, которые следуют за своими деньгами
+    covered, follow_fundings, follow_docs = set(), [], []
+
+    def legs_on_source(values):
+        return {value for value in values if value and value in by_id
+                and source.id in (by_id[value].account_id, by_id[value].to_account_id)}
+
+    def split(document, number):
+        return _item('document_split', '{document} № {id} связан с операциями по обе стороны даты переноса. Сначала '
+                     'завершите или отмените его.', document=document, id=number)
+
+    unfunded = []
+    for funding in s.scalars(select(CashFunding).where(CashFunding.bank_account_id == source.id)):
+        legs = {value for value in (funding.transfer_ledger_id, funding.fee_ledger_id) if value}
+        if legs & moving_ids and legs - moving_ids:
+            blockers.append(split('Получение наличных', funding.id))
+        elif legs & moving_ids:
+            follow_fundings.append(funding)
+            covered |= legs
+        elif funding.state == 'unfunded':
+            unfunded.append(funding)
+    fx_rows = list(s.scalars(select(FxConversion).where(or_(FxConversion.from_account_id == source.id,
+                                                            FxConversion.to_account_id == source.id))))
+    legacy_rows = list(s.scalars(select(CurrencyConversion).where(or_(CurrencyConversion.source_account_id == source.id,
+                                                                      CurrencyConversion.target_account_id == source.id))))
+
+    def legacy_open(conversion):
+        """Сумы прежней конвертации ещё на блочном счёте, а их возврат придёт на старый банк: перевод на блочный счёт был
+        до даты переноса. План 2.37 без перевода денег не двигал (этапов блочного счёта больше нет) и перенос не держит;
+        перевод с даты переноса переходит на новый банк вместе с конвертацией."""
+        from .treasury import conversion_leftover
+        if (conversion.source_account_id != source.id or conversion.state not in ('blocked', 'credited')
+                or conversion.return_ledger_id is not None):
+            return False
+        block = by_id.get(conversion.block_ledger_id) if conversion.block_ledger_id else None
+        if block is not None and block.date >= cutoff:
+            return False
+        return conversion_leftover(conversion, block) > 0
+
+    for document, name, legs_of, fields in (
+            *((fx, 'Конвертация', (fx.sell_ledger_id, fx.fee_ledger_id, fx.buy_ledger_id), ('from_account_id', 'to_account_id'))
+              for fx in fx_rows),
+            *((c, 'Прежняя конвертация', (c.block_ledger_id, c.sell_ledger_id, c.buy_ledger_id, c.fee_ledger_id, c.return_ledger_id),
+               ('source_account_id', 'target_account_id')) for c in legacy_rows)):
+        legs = legs_on_source(legs_of)
+        if name == 'Прежняя конвертация' and legacy_open(document):
+            blockers.append(_item('legacy_unfinished', 'Прежняя конвертация № {id} не завершена. Завершите или отмените её до '
+                                  'переноса.', id=document.id))
+        elif legs & moving_ids and legs - moving_ids:
+            blockers.append(split(name, document.id))
+        elif legs & moving_ids:
+            follow_docs.append((document, [field for field in fields if getattr(document, field) == source.id]))
+            covered |= legs
+    protected = protected_ledger_ids(s)
+    for row in moving:
+        if row.id in protected and row.id not in covered:
+            blockers.append(split('Документ операции', row.id))
+    paid = [r for r in _load(s, PaymentRequest, PaymentRequest.id, [row.request_id for row in moving if row.request_id])
+            if r.account_id == source.id]
+    receipts = [r for r in _load(s, Receipt, Receipt.id, [row.receipt_id for row in moving if row.receipt_id])
+                if r.account_id == source.id]
+
+    # ---- непроведённые строки старых выписок
+    ready_staying = [b for b in staying if b.status == 'committed' and b.source_ready]
+    old_pending = _pending(s, [(ready_staying, source, source.opening_date)], lines_by_batch)
+    elsewhere = _other_bank_requests(s, source, [line for line, _ in old_pending if line.direction == 'out'])
+    for line, batch in old_pending:
+        if line.direction != 'out':
+            continue
+        pending = dict(batch=batch.id, start=_day(batch.period_from), end=_day(batch.period_to), amount=money(line.amount),
+                       currency=source.currency, date=_day(line.date))
+        # «Закрыть оплаченные» and the move cannot close a debit of a request that already sits on another bank.
+        shown = [r for r in elsewhere.get(line.id, []) if can_view_request(s, user, r)]
+        if shown:
+            blockers.append(_item('old_pending_request', 'В выписке старого банка № {batch} за {start} — {end} не учтено '
+                                  'списание {amount} {currency} от {date} по заявке {number}, которая уже на другом банке. '
+                                  'Перенос операций его не закроет: финансовый директор возвращает заявку на старый банк '
+                                  'и сопоставляет её там.', number=', '.join(f'CF-{r.id:05d}' for r in shown), **pending))
+        elif line.id in elsewhere:
+            blockers.append(_item('old_pending_other_bank', 'В выписке старого банка № {batch} за {start} — {end} не учтено '
+                                  'списание {amount} {currency} от {date}, похожее на оплату заявки другого банка компании. '
+                                  'Перенос операций его не закроет: финансовый директор возвращает заявку на старый банк '
+                                  'и сопоставляет её там.', **pending))
+        else:
+            blockers.append(_item('old_pending_debits', 'В выписке старого банка № {batch} за {start} — {end} не учтено '
+                                  'списание {amount} {currency} от {date}. Закройте его до переноса: «Закрыть оплаченные '
+                                  'по выпискам», сопоставление или распределение.', **pending))
+    credits = [line for line, _ in old_pending if line.direction == 'in']
+    if credits:
+        warnings.append(_item('pending_credits', 'В выписках старого банка до {cutoff} не учтены поступления: {count} на '
+                              '{amount} {currency}. После их проведения повторите перенос.', cutoff=_day(cutoff),
+                              count=len(credits), amount=money(sum(line.amount for line in credits)), currency=source.currency))
+
+    # ---- дата и сумма переноса остатка
+    if runs:
+        carry_date, rule = date.fromisoformat(runs[0]['carry_date']), 'repeat'
+    elif any(b.status == 'committed' and b.source_ready and b.period_from == cutoff for b in moved_batches):
+        carry_date, rule = cutoff - timedelta(days=1), 'batch_starts_on_cutoff'
+    else:
+        carry_date, rule = cutoff, 'keeps_october'
+    if carry < 0:
+        blockers.append(_item('negative_carry', 'Остаток старого банка на конец {date} отрицательный: {amount} {currency}. '
+                              'Перенос невозможен.', date=_day(cutoff - timedelta(days=1)), amount=money(carry),
+                              currency=source.currency))
+    if target.opening_date > carry_date:
+        blockers.append(_item('target_opening_date', 'Учёт нового банка начат {opening}, а остаток переносится на {date}. '
+                              'Перенесите дату начала учёта «{target}» в «Банк и касса» (директор или финансовый директор).',
+                              opening=_day(target.opening_date), date=_day(carry_date), target=target.name))
+
+    # ---- заявки и прочее, что остаётся на месте
+    approved = list(s.scalars(select(PaymentRequest).where(PaymentRequest.account_id == source.id,
+        PaymentRequest.status == 'approved').order_by(PaymentRequest.due_date, PaymentRequest.id)))
+    hidden = [r for r in approved if not can_view_request(s, user, r)]
+    if hidden:
+        blockers.append(_item('hidden_requests', 'На старом банке есть утверждённые заявки, которые вам не видны: {count}. '
+                              'Перенос проводит сотрудник, который видит все заявки.', count=len(hidden)))
+    others = list(s.scalars(select(PaymentRequest).where(PaymentRequest.account_id == source.id,
+        PaymentRequest.status.in_(('draft', 'pending', 'returned'))).order_by(PaymentRequest.id)))
+    if others:
+        warnings.append(_item('open_requests', 'На старом банке остались черновики, заявки на согласовании или на доработке: '
+                              '{count}. Их счёт не меняется.', [f'CF-{r.id:05d}' for r in others if can_view_request(s, user, r)],
+                              count=len(others)))
+    expected = list(s.scalars(select(Receipt.id).where(Receipt.account_id == source.id, Receipt.status == 'expected')))
+    if expected:
+        warnings.append(_item('expected_receipts', 'На старом банке ожидаются поступления: {count}. Их счёт не меняется.',
+                              count=len(expected)))
+    if unfunded:
+        warnings.append(_item('unfunded_fundings', 'Получение наличных через старый банк ещё не проведено: {count}. Его счёт '
+                              'не меняется.', count=len(unfunded)))
+    plans = list(s.scalars(select(RequestFxPlan.id).where(RequestFxPlan.from_account_id == source.id)))
+    if plans:
+        warnings.append(_item('fx_plans', 'Заявки, переведённые в валюту со счёта старого банка: {count}. Их сумовой счёт '
+                              'не меняется.', count=len(plans)))
+    own = [row for row in rows if row.date >= carry_date and target.id in (row.account_id, row.to_account_id)
+           and row.id not in carry_ids and not between(row)]
+    if own:
+        warnings.append(_item('target_rows', 'На новом банке уже есть операции с {date}: {count}. Проверьте, что они не '
+                              'повторяют операции старого банка.', date=_day(carry_date), count=len(own)))
+    own_batches = [b for b in target_batches if b.status == 'committed' and b.period_to >= carry_date]
+    if own_batches:
+        warnings.append(_item('target_batches', 'На новом банке уже есть подтверждённые выписки с {date}: {count}.',
+                              date=_day(carry_date), count=len(own_batches)))
+
+    # ---- остатки до переноса
+    flows_before = _flows_of(((row.account_id, row.to_account_id, row.kind, row.amount, row.date) for row in rows), ids)
+    for account in (source, target):
+        for day, value in sorted(_running(account, flows_before[account.id], flows_before[account.id].keys()).items())[:3]:
+            warnings.append(_item('negative_days', 'Остаток «{account}» уже отрицательный на {date}: {amount} {currency}.',
+                                  account=account.name, date=_day(day), amount=money(value), currency=account.currency))
+    as_of = max([today(), target.opening_date, *(r.due_date for r in approved)])
+    funds_before = funds_state(s, target, as_of)
+
+    # ---- номера банковских счетов, переходящие на новый банк
+    committed_source = [b for b in batches if b.account_id == source.id and b.status == 'committed']
+    numbers = sorted({b.account_number for b in committed_source} | set((record or {}).get('account_numbers') or []))
+    moved_numbers = sorted({b.account_number for b in moved_batches if b.status == 'committed'})
+    staying_numbers = {b.account_number for b in staying if b.status == 'committed'}
+
+    # ---- подпись предпросмотра
+    markers = sorted(s.scalars(select(Setting.key).where(or_(Setting.key.like(f'bsu:{cid}:{source.id}:%'),
+                                                             Setting.key.like(f'bsu:{cid}:{target.id}:%')))))
+    docs = sorted([[type(doc).__name__, doc.id, doc.version] for doc in
+                   [*approved, *paid, *receipts, *follow_fundings, *(doc for doc, _ in follow_docs)]])
+    snapshot = {
+        'user': user.id, 'company': cid, 'policy': POLICY,
+        'input': [source.id, target.id, str(cutoff), str(check_date), bank, bool(data.accept_old_statement_breaks)],
+        'carry': [str(carry_date), carry],
+        'accounts': [[a.id, a.opening, str(a.opening_date), a.archived, a.allow_overdraft] for a in (source, target)],
+        'ledger': [[row.id, _ledger_edit_token(row)] for row in rows if row.date >= carry_date - timedelta(days=1)],
+        'batches': [[b.id, b.account_id, b.status, str(b.period_from), str(b.period_to), b.sha256, len(lines_by_batch[b.id]),
+                     _digest([[line.id, line.account_id, line.status, line.ledger_id, line.request_id]
+                              for line in lines_by_batch[b.id]])] for b in batches],
+        'documents': docs, 'markers': markers, 'deleted': _digest(sorted(deleted)),
+        'record': record_row.value if record_row is not None else None,
+    }
+    token = hmac.new(jwt_key().encode(), _digest(snapshot).encode(), sha256).hexdigest()
+    nothing = not moving and not moved_batches and not approved and carry == 0
+    by_kind = defaultdict(int)
+    for row in moving:
+        by_kind[row.kind] += 1
+    unclassified = set(s.scalars(select(Category.id).where(Category.activity == 'unclassified')))
+    view = {
+        'from_account': {**_account_json(source), 'opening': money(source.opening), 'opening_date': str(source.opening_date)},
+        'to_account': {**_account_json(target), 'opening': money(target.opening), 'opening_date': str(target.opening_date)},
+        'cutoff': str(cutoff), 'check_date': str(check_date),
+        'carry': {'date': str(carry_date), 'amount': money(carry), 'rule': rule if carry else 'none'},
+        'repeat': {'runs': len(runs)} if runs else None,
+        'moves': {
+            'ledger': {'count': len(moving), 'by_kind': dict(by_kind),
+                       'unallocated_debits': sum(1 for row in moving if row.kind == 'out' and row.category_id in unclassified),
+                       'reversed_pairs': sum(1 for row in moving if row.reversal_of),
+                       'deleted_pairs': len([row for row in moving if row.id in deleted]) // 2,
+                       'first_date': str(moving[0].date) if moving else None,
+                       'last_date': str(moving[-1].date) if moving else None},
+            # Все выписки с даты переноса, как и в ответе подтверждения: и удалённые, и с несходящимися итогами файла.
+            'statements': len(moved_batches),
+            'paid_requests': [{'id': r.id, 'number': f'CF-{r.id:05d}', 'amount': money(r.amount), 'status': r.status}
+                              for r in paid if can_view_request(s, user, r)],
+            'receipts': [{'id': r.id, 'counterparty': r.counterparty, 'amount': money(r.amount)} for r in receipts],
+            'cash_fundings': [f.id for f in follow_fundings],
+            'conversions': [{'kind': type(doc).__name__, 'id': doc.id} for doc, _ in follow_docs],
+        },
+        'kept_in_place': [{'id': row.id, 'date': str(row.date), 'amount': money(row.amount), 'reference': row.reference}
+                          for row in kept],
+        'binding': {'numbers': numbers, 'moved_numbers': moved_numbers,
+                    'handover_numbers': sorted(set(moved_numbers) & staying_numbers)},
+        'funds_before': _funds_json(funds_before) if funds_before else None,
+    }
+    return {'source': source, 'target': target, 'data': data, 'bank': bank, 'cutoff': cutoff, 'check_date': check_date,
+            'record_row': record_row, 'record': record, 'runs': runs, 'carry_ids': carry_ids,
+            'rows': rows, 'moving': moving, 'kept': kept, 'carry': carry, 'carry_date': carry_date,
+            'batches': batches, 'lines': lines_by_batch, 'moved_batches': moved_batches, 'staying': staying,
+            'paid': paid, 'receipts': receipts, 'follow_fundings': follow_fundings, 'follow_docs': follow_docs,
+            'approved': approved, 'numbers': numbers, 'moved_numbers': moved_numbers, 'flows_before': flows_before,
+            'as_of': as_of, 'funds_before': funds_before, 'blockers': blockers, 'warnings': warnings,
+            'token': token, 'nothing': nothing, 'view': view, 'references': references, 'old_pending': old_pending,
+            'owner_inn': next((b.owner_inn for b in committed_source if b.owner_inn), '')}
+
+
+def _structural(plan):
+    return any(item['code'] in STRUCTURAL for item in plan['blockers'])
+
+
+def _compare_set(plan):
+    """Committed, source-ready statements whose balances the move changes: the refresh_batches scope after the move."""
+    source, target, since = plan['source'], plan['target'], plan['carry_date']
+    moved = {b.id for b in plan['moved_batches']}
+    result = []
+    for batch in plan['batches']:
+        if batch.status != 'committed' or not batch.source_ready or batch.period_to < since:
+            continue
+        if batch.account_id == target.id or batch.id in moved:
+            result.append((batch, target))
+        elif batch.account_id == source.id:
+            result.append((batch, source))
+    return result
+
+
+def _before_reconciliation(s, plan):
+    from .bank_statement_api import _line_data, _posting_summary
+    journal = _Journal((plan['source'], plan['target']), plan['flows_before'])
+    result = {}
+    for batch, _ in _compare_set(plan):
+        account = plan['source'] if batch.account_id == plan['source'].id else plan['target']
+        lines = plan['lines'][batch.id]
+        summary = _posting_summary(s, batch, lines, account, [_line_data(line) for line in lines], scope='result',
+                                   balances=journal)
+        result[batch.id] = _recon_tuple(batch, account, plan['flows_before'][account.id], summary)
+    return result
+
+
+def _carry_reference(s, source, target, day):
+    base = f'MOVE-{source.id}-{target.id}-{day:%Y%m%d}'
+    used = set(s.scalars(select(Ledger.reference).where(Ledger.account_id.in_((source.id, target.id)),
+                                                        Ledger.reference.like(base + '%'))))
+    reference, suffix = base, 0
+    while reference in used:
+        suffix += 1
+        reference = f'{base}-{suffix}'
+    return reference
+
+
+# ---------------------------------------------------------------- перенос: один код для пробы и подтверждения
+
+def _apply(s, user, plan, reason, *, strict):
+    from .bank_statement_guard import refresh_batches
+    source, target, cutoff, check_date = plan['source'], plan['target'], plan['cutoff'], plan['check_date']
+    carry_date, carry, bank = plan['carry_date'], plan['carry'], plan['bank']
+    ids = (source.id, target.id)
+    blockers = []
+
+    def fail(item):
+        if strict:
+            raise HTTPException(409, item['text'])
+        blockers.append(item)
+
+    before = _before_reconciliation(s, plan)
+    acknowledged = set()
+    if carry and carry_date == cutoff - timedelta(days=1):
+        conflicts = [b for b, _ in _compare_set(plan) if b.account_id == source.id and b.period_to == carry_date
+                     and before.get(b.id, {}).get('closing_matches')]
+        if conflicts and not plan['data'].accept_old_statement_breaks:
+            fail(_item('carry_conflict', 'Выписка старого банка № {id} заканчивается {date} — в день переноса остатка. '
+                       'Если продолжить, она перестанет сходиться с учётом (карточка скрыта, оплат с неё нет). Отметьте '
+                       'согласие или загрузите выписки так, чтобы первая выписка нового периода начиналась позже {cutoff}.',
+                       [b.id for b in conflicts], id=', '.join(str(b.id) for b in conflicts), date=_day(carry_date),
+                       cutoff=_day(cutoff)))
+        acknowledged = {b.id for b in conflicts}
+
+    # 1. Запись о переносе — до проверки привязки номеров банковских счетов.
+    run = {'at': now().isoformat(timespec='seconds'), 'by': user.id, 'carry_date': str(carry_date), 'carry_ledger_id': None,
+           'carry_amount': money(carry), 'ledger': len(plan['moving']), 'statements': len(plan['moved_batches'])}
+    record = {'version': 1, 'source_id': source.id, 'target_id': target.id, 'cutoff': str(cutoff),
+              'account_numbers': plan['numbers'], 'moved_numbers': plan['moved_numbers'],
+              'owner_inn': plan['owner_inn'], 'runs': [*plan['runs'], run]}
+    setting = plan['record_row']
+    if setting is None:
+        setting = Setting(key=move_key(source.company_id, source.id), value='')
+        s.add(setting)
+
+    def save_record():
+        setting.value = json.dumps(record, ensure_ascii=False, sort_keys=True)
+
+    save_record()
+    # 2. Отметки «требует сверки» переносимых выписок хранятся по ключу старого счёта.
+    for batch in plan['moved_batches']:
+        marker = s.get(Setting, f'bsu:{batch.company_id}:{batch.account_id}:{batch.id}')
+        if marker is not None:
+            s.delete(marker)
+    # 3. Переназначение через объекты ORM: версии документов и границы компании проверяются при записи.
+    for row in plan['moving']:
+        if row.account_id == source.id:
+            row.account_id = target.id
+        if row.to_account_id == source.id:
+            row.to_account_id = target.id
+    lines_moved = 0
+    for batch in plan['moved_batches']:
+        batch.account_id = target.id
+        for line in plan['lines'][batch.id]:
+            line.account_id = target.id
+            lines_moved += 1
+    for r in plan['paid']:
+        r.account_id = target.id
+    for receipt in plan['receipts']:
+        receipt.account_id = target.id
+    for funding in plan['follow_fundings']:
+        funding.bank_account_id = target.id
+    for document, fields in plan['follow_docs']:
+        for field in fields:
+            setattr(document, field, target.id)
+    s.flush()
+
+    # 4. Утверждённые неоплаченные заявки — по правилам 2.40.0, после переноса операций.
+    hints = {}
+    problems = request_problems(s, plan['approved'], source, target, hints)
+    for r in plan['approved']:
+        if problems[r.id]:
+            fail(_item('request', 'Заявка {number} не переносится: {reasons}', [r.id], number=f'CF-{r.id:05d}',
+                       reasons=' '.join(problems[r.id])) | {'reasons': problems[r.id]})
+    movable = [r for r in plan['approved'] if not problems[r.id]]
+    versions = move_approved(s, user, movable, source, target, reason,
+                             {'with_operations': True, 'cutoff': str(cutoff)}) if movable else {}
+
+    # 5. Остаток старого банка — одной внутренней операцией, без изменения начальных остатков.
+    entry = None
+    if carry > 0:
+        reference = _carry_reference(s, source, target, carry_date)
+        require_unused_conversion_document(s, [source.id, target.id], reference, carry_date)
+        entry = Ledger(account_id=source.id, to_account_id=target.id, kind='transfer', category_id=None, amount=carry,
+                       date=carry_date, counterparty=CARRY_COUNTERPARTY, reference=reference, note=reason, creator_id=user.id)
+        s.add(entry)
+        s.flush()
+        run['carry_ledger_id'] = entry.id
+        save_record()
+
+    # 6a. Остатки по дням: старый банк — ноль с даты переноса остатка, новый — сумма двух прежних.
+    flows_before, flows_after = plan['flows_before'], _flows(s, ids)
+    days = {carry_date - timedelta(days=1), carry_date, cutoff, check_date}
+    for flows in (flows_before, flows_after):
+        for account_id in ids:
+            days.update(flows[account_id].keys())
+    series = {}
+    for stage, flows in (('before', flows_before), ('after', flows_after)):
+        for account in (source, target):
+            series[stage, account.id] = _end_of_day(account, flows[account.id], days)
+    for day in sorted(days):
+        b_source, b_target = series['before', source.id][day], series['before', target.id][day]
+        a_source, a_target = series['after', source.id][day], series['after', target.id][day]
+        if day >= carry_date:
+            ok = a_source == 0 and a_target == b_target + b_source
+        else:
+            ok = (a_source, a_target) == (b_source, b_target)
+        if not ok or a_source + a_target != b_source + b_target:
+            fail(_item('series', 'Проверка остатков по дням не сошлась на {date}. Перенос не проведён.', date=_day(day)))
+            break
+    # 6b. Новых или более глубоких отрицательных дней нет.
+    for account in (source, target):
+        was = _running(account, flows_before[account.id], days)
+        now_negative = _running(account, flows_after[account.id], days)
+        for day, value in sorted(now_negative.items()):
+            if day not in was or value < was[day]:
+                fail(_item('running_balance', 'После переноса остаток «{account}» на {date} станет отрицательным: {amount} '
+                           '{currency}.', account=account.name, date=_day(day), amount=money(value), currency=account.currency))
+                break
+    # 6c. Резервы старого счёта (утверждённых заявок на нём не остаётся).
+    try:
+        enforce_reservations_after_correction(s, source)
+    except HTTPException as exc:
+        fail(_item('reservations', str(exc.detail)))
+    # 6d. Номера банковских счетов: новая карточка держит свой номер и номера старого банка с даты переноса.
+    # Проверяются перенесённые номера на новой карточке и номера оставшихся выписок старой.
+    checks = {}
+    moved = {b.id for b in plan['moved_batches']}
+    for batch in plan['batches']:
+        if batch.status != 'committed':
+            continue
+        account = target if batch.id in moved else source if batch.account_id == source.id else None
+        if account is None:
+            continue
+        key = (account.id, batch.account_number, batch.owner_inn)
+        low, high = checks.get(key, (batch.period_from, batch.period_to))
+        checks[key] = (min(low, batch.period_from), max(high, batch.period_to))
+    for (account_id, number, inn), period in sorted(checks.items()):
+        # The widest period is the strictest: the old card ends before the cutoff, the new one starts on it.
+        account = target if account_id == target.id else source
+        try:
+            confirmed_bank_binding(s, account, number, inn, period=period)
+        except HTTPException as exc:
+            fail(_item('binding', 'Выписки счёта {number} не могут быть на «{account}»: {detail}', number=number,
+                       account=account.name, detail=exc.detail))
+    # 6e. Сверка выписок: ни одна сходившаяся выписка не перестаёт сходиться.
+    summaries = refresh_batches(s, user, set(ids), carry_date, balances=_Journal((source, target), flows_after))
+    statements = []
+    by_batch = {b.id: b for b in plan['batches']}
+    for batch_id, summary in summaries.items():
+        batch = by_batch.get(batch_id) or s.get(BankStatementBatch, batch_id)
+        account = target if batch.account_id == target.id else source
+        after = _recon_tuple(batch, account, flows_after[account.id], summary)
+        was = before.get(batch_id)
+        regressed = was is not None and any(was[key] and not after[key]
+                                            for key in ('opening_matches', 'closing_matches', 'partial_allowed', 'complete'))
+        statements.append({'id': batch.id, 'filename': batch.filename, 'period_from': str(batch.period_from),
+                           'period_to': str(batch.period_to), 'status': batch.status, 'account_id': account.id,
+                           'account_number': batch.account_number, 'lines': len(plan['lines'].get(batch.id, [])),
+                           'moved': batch.id in {b.id for b in plan['moved_batches']}, 'before': was, 'after': after,
+                           'acknowledged': batch.id in acknowledged})
+        if regressed and batch.id not in acknowledged:
+            fail(_item('reconciliation', 'После переноса выписка № {id} за {start} — {end} перестанет сходиться с учётом.',
+                       id=batch.id, start=_day(batch.period_from), end=_day(batch.period_to)))
+    # 6f. Остаток нового банка на конец дня сверки против остатка банка.
+    ledger = account_balance(s, target, check_date)
+    # Непроведённые строки выписок нового банка и оставшихся выписок старого (их деньги придут повторным переносом).
+    # Строки старого банка до даты переноса связаны только с операциями до неё: перенос их не меняет, они проверены в плане.
+    target_batches = [b for b in plan['batches'] if b.account_id == target.id and b.status == 'committed' and b.source_ready]
+    pending = _pending(s, [(target_batches, target, target.opening_date)], plan['lines'], upto=check_date)
+    seen = {(line.fingerprint, line.occurrence) for line, _ in pending}
+    old_pending = [line for line, _ in plan['old_pending'] if (line.fingerprint, line.occurrence) not in seen]
+    pending += [(line, None) for line in old_pending]
+    net = sum(line.amount if line.direction == 'in' else -line.amount for line, _ in pending)
+    values = defaultdict(set)
+    statement_ids = []
+    for batch in target_batches:
+        if (batch.balance_matches and batch.declared_totals_match is True
+                and batch.period_from <= check_date <= batch.period_to):
+            value = batch.opening + sum(line.amount if line.direction == 'in' else -line.amount
+                                        for line in plan['lines'][batch.id] if line.date <= check_date)
+            values[batch.account_number].add(value)
+            statement_ids.append(batch.id)
+    ambiguous = any(len(found) > 1 for found in values.values())
+    statement = sum(next(iter(found)) for found in values.values()) if values and not ambiguous else None
+    if ambiguous:
+        plan['warnings'].append(_item('statement_ambiguous', 'Выписки нового банка показывают разные остатки на {date}: '
+                                      '{values}.', date=_day(check_date),
+                                      values='; '.join(f'{number}: ' + ', '.join(money(v) for v in sorted(found))
+                                                       for number, found in sorted(values.items()))))
+    if ledger + net != bank:
+        fail(_item('bank_check', 'Остаток по учёту нового банка на конец {date} с учётом непроведённых строк выписок — '
+                   '{expected} {currency}, а по банку — {bank} {currency}. Разница {difference} {currency}.',
+                   date=_day(check_date), expected=money(ledger + net), bank=money(bank),
+                   difference=money(bank - ledger - net), currency=target.currency))
+    if statement is not None and statement != bank:
+        fail(_item('statement_check', 'Остаток по выписке нового банка на конец {date} — {statement} {currency}, а введено '
+                   '{bank} {currency}.', date=_day(check_date), statement=money(statement), bank=money(bank),
+                   currency=target.currency))
+    bank_check = {'date': str(check_date), 'bank': money(bank), 'ledger': money(ledger),
+                  'pending': {'count': len(pending), 'net': money(net), 'old_card': {'count': len(old_pending),
+                              'net': money(sum(l.amount if l.direction == 'in' else -l.amount for l in old_pending))}},
+                  'statement': money(statement) if statement is not None else None, 'statement_batch_ids': statement_ids,
+                  'difference': money(bank - ledger - net), 'matches': ledger + net == bank and statement in (None, bank),
+                  'ledger_equals_bank': ledger == bank}
+    funds_after = funds_state(s, target, plan['as_of'])
+    balances = {
+        'source': {'end_before_cutoff': money(series['before', source.id][cutoff - timedelta(days=1)]),
+                   'after_from_carry_date': money(series['after', source.id][carry_date])},
+        'target': {'check_before': money(series['before', target.id][check_date]), 'check_after': money(ledger),
+                   'today_before': money(_end_of_day(target, flows_before[target.id], [today()])[today()]),
+                   'today_after': money(_end_of_day(target, flows_after[target.id], [today()])[today()])}}
+
+    # 7. Журнал: итог и по каждому документу; участником согласования перенос никого не делает.
+    moved_ledger = sorted(row.id for row in plan['moving'])
+    detail = {'from': _account_json(source), 'to': _account_json(target), 'cutoff': str(cutoff),
+              'carry': {'date': str(carry_date), 'amount': money(carry), 'ledger_id': entry.id if entry else None},
+              'ledger_ids': moved_ledger, 'statement_ids': [b.id for b in plan['moved_batches']], 'lines': lines_moved,
+              'paid_request_ids': [r.id for r in plan['paid']], 'approved_request_ids': sorted(versions),
+              'receipt_ids': [r.id for r in plan['receipts']], 'cash_funding_ids': [f.id for f in plan['follow_fundings']],
+              'conversions': [[type(doc).__name__, doc.id] for doc, _ in plan['follow_docs']],
+              'kept_in_place': [row.id for row in plan['kept']], 'balances': balances, 'bank_check': bank_check,
+              'account_numbers': plan['numbers'], 'acknowledged_statements': sorted(acknowledged), 'reason': reason}
+    log(s, user, MOVE_ACTION, 'account', source.id, json.dumps(detail, ensure_ascii=False))
+    if entry is not None:
+        log(s, user, CARRY_ACTION, 'ledger', entry.id, json.dumps({'from': source.id, 'to': target.id, 'amount': money(carry),
+            'currency': source.currency, 'date': str(carry_date), 'reference': entry.reference, 'reason': reason},
+            ensure_ascii=False))
+    for batch in plan['moved_batches']:
+        log(s, user, BATCH_ACTION, 'bank_statement', batch.id, json.dumps({'from': source.id, 'to': target.id,
+            'cutoff': str(cutoff), 'lines': len(plan['lines'][batch.id]), 'reason': reason}, ensure_ascii=False))
+    for r in plan['paid']:
+        log(s, user, PAID_ACTION, 'request', r.id, json.dumps({'from': _account_json(source), 'to': _account_json(target),
+            'ledger_ids': [row.id for row in plan['moving'] if row.request_id == r.id], 'reason': reason}, ensure_ascii=False))
+    for receipt in plan['receipts']:
+        log(s, user, RECEIPT_ACTION, 'receipt', receipt.id, json.dumps({'from': source.id, 'to': target.id,
+            'reason': reason}, ensure_ascii=False))
+    s.flush()
+    return {'blockers': blockers, 'statements': statements, 'balances': balances, 'bank_check': bank_check,
+            'funds_after': _funds_json(funds_after) if funds_after else None, 'carry_ledger_id': entry.id if entry else None,
+            'carry_reference': entry.reference if entry else None, 'lines': lines_moved,
+            'approved_requests': [{'id': r.id, 'number': f'CF-{r.id:05d}', 'amount': money(r.amount), 'due_date': str(r.due_date),
+                                   'link_ledger_ids': hints.get(r.id, [])} for r in movable],
+            'review_statements': _review_statements(s, target)}
+
+
+def _response(plan, result):
+    view = plan['view']
+    blockers = plan['blockers'] + (result['blockers'] if result else [])
+    can_commit = bool(not blockers and result is not None and not plan['nothing'])
+    payload = {**{key: value for key, value in view.items() if key != 'funds_before'},
+               'warnings': plan['warnings'], 'blockers': blockers, 'nothing': plan['nothing'],
+               'checked': result is not None, 'can_commit': can_commit, 'token': plan['token'] if can_commit else None,
+               'new_expenses': 0, 'funds': {'before': view['funds_before'], 'after': result['funds_after'] if result else None}}
+    if result:
+        payload['moves'] = {**view['moves'], 'approved_requests': result['approved_requests'], 'lines': result['lines']}
+        payload.update(statements=result['statements'], balances=result['balances'], bank_check=result['bank_check'],
+                       review_statements=result['review_statements'])
+    return payload
+
+
+@router.post('/api/ledger/bank-move/preview')
+def preview(data: BankMoveIn, request: Request):
+    """Пробный перенос: тот же код в точке сохранения, затем откат. Ничего не сохраняется."""
+    with unit(True) as s:
+        user, _ = session_user(s, request)
+        _require_right(user, RIGHT_MESSAGE, SECTION_MESSAGE)
+        source, target = _accounts(s, data)
+        plan = _plan(s, user, source, target, data)
+        result = None
+        if not _structural(plan):
+            savepoint = s.begin_nested()
+            try:
+                result = _apply(s, user, plan, 'Предпросмотр переноса операций', strict=False)
+            except HTTPException as exc:
+                plan['blockers'].append(_item('dry_run', str(exc.detail)))
+            finally:
+                savepoint.rollback()
+        return _response(plan, result)
+
+
+@router.post('/api/ledger/bank-move/commit')
+def commit(data: BankMoveCommit, request: Request):
+    if data.confirm is not True:
+        raise HTTPException(422, 'Подтвердите перенос операций.')
+    with unit(True) as s:
+        user, _ = session_user(s, request)
+        _require_right(user, RIGHT_MESSAGE, SECTION_MESSAGE)
+        source, target = _accounts(s, data)
+        plan = _plan(s, user, source, target, data)
+        if not hmac.compare_digest(data.token, plan['token']):
+            raise HTTPException(409, CHANGED)
+        if plan['blockers']:
+            raise HTTPException(409, plan['blockers'][0]['text'])
+        if plan['nothing']:
+            raise HTTPException(409, 'Переносить нечего: операций, выписок, заявок и остатка старого банка с этой даты нет.')
+        result = _apply(s, user, plan, data.reason, strict=True)
+        view = plan['view']
+        return {'moved': {'ledger': len(plan['moving']), 'statements': len(plan['moved_batches']), 'lines': result['lines'],
+                          'paid_requests': len(plan['paid']), 'approved_requests': len(result['approved_requests']),
+                          'receipts': len(plan['receipts'])},
+                'from_account': view['from_account'], 'to_account': view['to_account'], 'carry': view['carry'],
+                'carry_ledger_id': result['carry_ledger_id'], 'balances': result['balances'],
+                'bank_check': result['bank_check'], 'funds': {'before': view['funds_before'], 'after': result['funds_after']},
+                'approved_requests': result['approved_requests'], 'review_statements': result['review_statements'],
+                'next_step': 'close_paid'}
+
+
+@router.get('/api/ledger/bank-move/records')
+def records(request: Request):
+    """Проведённые переносы компании: показать «уже перенесено» и подставить повторный перенос."""
+    with unit() as s:
+        user, _ = session_user(s, request)
+        _require_right(user, RIGHT_MESSAGE, SECTION_MESSAGE)
+        items = []
+        for move in bank_moves(s, s.info.get('company_id')):
+            source, target = s.get(Account, move.source_id), s.get(Account, move.target_id)
+            if source is None or target is None:
+                continue
+            data = json.loads(s.get(Setting, move_key(source.company_id, source.id)).value)
+            items.append({'from_account': _account_json(source), 'to_account': _account_json(target),
+                          'cutoff': str(move.cutoff), 'account_numbers': sorted(move.numbers),
+                          'runs': [{key: run.get(key) for key in ('at', 'carry_date', 'carry_amount', 'carry_ledger_id')}
+                                   for run in data.get('runs') or []]})
+        return {'items': items}

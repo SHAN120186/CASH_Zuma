@@ -1,7 +1,11 @@
 {
-  "version": "2.40.0",
-  "date": "2026-11-29",
+  "version": "2.41.0",
+  "date": "2026-11-30",
   "changes": [
+    "«Перенести операции на другой банк»: операции старого (скрытого) банка с выбранной даты переходят на новый банк без пересоздания — номера, суммы, статьи и связи с заявками и выписками сохраняются, второго расхода нет. Остаток старого банка на эту дату уходит одной внутренней операцией, начальные остатки и октябрь не меняются.",
+    "Перед переносом сайт проводит пробный перенос без сохранения и показывает, что переходит, препятствия и остатки до и после, а также сверяет остаток нового банка на конец выбранного дня с введённой цифрой банка: если не сходится, перенос не проводится. Переносят финансовый директор, директор и расчётный бухгалтер.",
+    "После переноса старый банк не принимает операции и выписки с даты переноса; выписка без выбранного счёта сама попадает на нужную карточку по периоду.",
+    "«Закрыть оплаченные по выпискам»: проверяет все подтверждённые выписки компании сразу. Однозначные пары закрываются одним подтверждением (привязка уже учтённого списания без новой операции или оплата строки по номеру CF / сумме, ИНН и дате), спорные выбирает человек. Список «Ждут переноса операций» показывает заявки, которые закроются после переноса.",
     "«Сменить банк оплаты»: утверждённую заявку со старого (скрытого) банка можно перенести на действующий банк без нового согласования — в карточке или массово с предпросмотром. Делают финансовый директор, директор и расчётный бухгалтер; сумма, получатель и согласования не меняются.",
     "Выписка закрывает заявку и при другой дате платежа, если в назначении указан номер заявки CF-… и совпадают сумма и ИНН. В карточке заявки — «Найти оплату в выписках».",
     "«Заявки, уже оплаченные банком»: если выписка уже учла списание как расход без заявки, его можно привязать к заявке — заявка станет оплаченной без второго расхода.",
@@ -195,6 +199,10 @@
     "Длинные названия файлов и кнопки выбора шаблона переносятся на узком экране. В ТЭО дата архива отдельно обозначена и не подменяет начало финансового прогноза."
   ],
   "changes_uz": [
+    "«Operatsiyalarni boshqa bankka oʻtkazish»: eski (yashirilgan) bankning tanlangan sanadan boshlab operatsiyalari qayta yaratilmasdan yangi bankka oʻtadi — raqamlar, summalar, moddalar va arizalar hamda koʻchirmalar bilan bogʻlanishlar saqlanadi, ikkinchi xarajat boʻlmaydi. Eski bankning shu sanadagi qoldigʻi bitta ichki operatsiya bilan oʻtadi, boshlangʻich qoldiqlar va oktyabr oʻzgarmaydi.",
+    "Oʻtkazishdan oldin sayt saqlamasdan sinov oʻtkazishni bajaradi va nima oʻtishini, toʻsiqlarni, oldingi va keyingi qoldiqlarni koʻrsatadi, shuningdek yangi bankning tanlangan kun oxiridagi qoldigʻini kiritilgan bank raqami bilan solishtiradi: mos kelmasa, oʻtkazish bajarilmaydi. Oʻtkazishni moliya direktori, direktor va hisob-kitob buxgalteri bajaradi.",
+    "Oʻtkazishdan keyin eski bank oʻtkazish sanasidan boshlab operatsiya va koʻchirmalarni qabul qilmaydi; hisob tanlanmagan koʻchirma davr boʻyicha kerakli kartochkaga oʻzi tushadi.",
+    "«Koʻchirmalar boʻyicha toʻlanganlarni yopish»: kompaniyaning barcha tasdiqlangan koʻchirmalarini birdaniga tekshiradi. Bir maʼnoli juftliklar bitta tasdiq bilan yopiladi (hisobga olingan hisobdan chiqarishni yangi operatsiyasiz bogʻlash yoki qatorni CF raqami / summa, STIR va sana boʻyicha toʻlash), bahsli holatlarni inson tanlaydi. «Operatsiyalar oʻtkazilishini kutmoqda» roʻyxati oʻtkazishdan keyin yopiladigan arizalarni koʻrsatadi.",
     "«Toʻlov bankini oʻzgartirish»: eski (yashirilgan) bankdagi tasdiqlangan arizani yangi kelishuvsiz amaldagi bankka oʻtkazish mumkin — kartochkada yoki oldindan koʻrish bilan ommaviy. Buni moliya direktori, direktor va hisob-kitob buxgalteri bajaradi; summa, oluvchi va kelishuvlar oʻzgarmaydi.",
     "Koʻchirma toʻlov sanasi boshqacha boʻlsa ham arizani yopadi, agar toʻlov maqsadida CF-… ariza raqami koʻrsatilgan va summa hamda STIR mos kelsa. Ariza kartochkasida — «Koʻchirmalardan toʻlovni topish».",
     "«Bank allaqachon toʻlagan arizalar»: agar koʻchirma yechimni arizasiz xarajat sifatida hisobga olgan boʻlsa, uni arizaga bogʻlash mumkin — ariza ikkinchi xarajatsiz toʻlangan boʻladi.",

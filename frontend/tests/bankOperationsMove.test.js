@@ -1,0 +1,366 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {compileComponent, mount, settle, find, text} from './helpers/mountVue.js';
+import {TEMPLATES, moveBody, itemText, canSubmitMove} from '../src/bankOperationsMove.js';
+import {tx, setLang, lang} from '../src/i18n/index.js';
+
+// 2.41.0: «Перенести операции на другой банк». Счета, суммы и номера вымышлены.
+const component = await compileComponent(new URL('../src/BankOperationsMove.vue', import.meta.url));
+const accounts = [
+  {id: 1, company_id: 3, kind: 'bank', currency: 'UZS', name: 'Old synthetic bank', opening_date: '2026-01-01', hidden_from_list: true},
+  {id: 2, company_id: 3, kind: 'bank', currency: 'UZS', name: 'New synthetic bank', opening_date: '2026-09-01', hidden_from_list: false},
+  {id: 3, company_id: 3, kind: 'bank', currency: 'UZS', name: 'Second old bank', opening_date: '2026-01-01', hidden_from_list: true},
+  {id: 4, company_id: 3, kind: 'bank', currency: 'USD', name: 'Synthetic USD bank', opening_date: '2026-01-01', hidden_from_list: false},
+  {id: 6, company_id: 3, kind: 'cash', currency: 'UZS', name: 'Synthetic cash', opening_date: '2026-01-01', hidden_from_list: false},
+];
+const funds = (available, short = false) => ({as_of: '2026-10-30', actual: available, reserved: '0.00', bank_pending_debits: '0.00', available, short});
+const review = {
+  from_account: {id: 1, name: 'Old synthetic bank', currency: 'UZS', company_id: 3, opening: '1000.00', opening_date: '2026-01-01'},
+  to_account: {id: 2, name: 'New synthetic bank', currency: 'UZS', company_id: 3, opening: '0.00', opening_date: '2026-09-01'},
+  cutoff: '2026-10-05', check_date: '2026-10-20', carry: {date: '2026-10-05', amount: '1200000.00', rule: 'keeps_october'}, repeat: null,
+  moves: {ledger: {count: 5, by_kind: {in: 2, out: 3}, unallocated_debits: 1, reversed_pairs: 0, deleted_pairs: 0,
+    first_date: '2026-10-06', last_date: '2026-10-19'}, paid_requests: [{id: 9, number: 'CF-00009', amount: '600.00', status: 'paid'}],
+    receipts: [], cash_fundings: [], conversions: [], lines: 6, statements: 2,
+    approved_requests: [{id: 42, number: 'CF-00042', amount: '600.00', due_date: '2026-10-30', link_ledger_ids: [77]}]},
+  kept_in_place: [], binding: {numbers: ['20208000900000000001'], moved_numbers: ['20208000900000000001'], handover_numbers: []},
+  warnings: [{code: 'pending_credits', template: TEMPLATES.pending_credits, text: 'server text',
+    params: {cutoff: '05.10.2026', count: '1', amount: '20.00', currency: 'UZS'}, items: []}],
+  blockers: [], nothing: false, checked: true, can_commit: true, token: 'a'.repeat(64), new_expenses: 0,
+  funds: {before: funds('0.00'), after: funds('1149190.00')},
+  statements: [{id: 7, filename: 'synthetic.xlsx', period_from: '2026-10-06', period_to: '2026-10-19', status: 'committed', account_id: 2,
+    account_number: '20208000900000000001', lines: 6, moved: true, acknowledged: false,
+    before: {opening_matches: true, closing_matches: true, partial_allowed: true, complete: false},
+    after: {opening_matches: true, closing_matches: true, partial_allowed: true, complete: false}}],
+  balances: {source: {end_before_cutoff: '1200000.00', after_from_carry_date: '0.00'},
+    target: {check_before: '0.00', check_after: '1149790.00', today_before: '0.00', today_after: '1149790.00'}},
+  bank_check: {date: '2026-10-20', bank: '1149840.00', ledger: '1149790.00', pending: {count: 1, net: '50.00', old_card: {count: 0, net: '0.00'}},
+    statement: '1149840.00', statement_batch_ids: [7], difference: '0.00', matches: true, ledger_equals_bank: false},
+  review_statements: [],
+};
+const result = {moved: {ledger: 5, statements: 1, lines: 6, paid_requests: 1, approved_requests: 1, receipts: 0},
+  from_account: review.from_account, to_account: review.to_account, carry: review.carry, carry_ledger_id: 99,
+  balances: review.balances, bank_check: review.bank_check, funds: review.funds, approved_requests: [], review_statements: [],
+  next_step: 'close_paid'};
+const reason = 'Выписки нового банка загружены на старую карточку';
+const body = call => JSON.parse(call.options.body);
+const button = (root, label) => find(root, node => node.tag === 'button' && text(node).trim() === label);
+
+async function filled(api, props = {}) {
+  const view = mount(component, {api, accounts, companyId: 3, canMove: true, ...props});
+  await settle();
+  view.state.start(1);
+  await settle();
+  Object.assign(view.state.form, {cutoff: '2026-10-05', check_date: '2026-10-20', bank_balance: '1 149 840.00'});
+  await settle();
+  return view;
+}
+
+test('every blocker template is the server template of the same code', () => {
+  const source = readFileSync(new URL('../../app/bank_account_move.py', import.meta.url), 'utf8');
+  const server = {};
+  for (const match of source.matchAll(/_item\('([a-z_]+)', ((?:'[^'\n]*'\s*)+)/g)) {
+    server[match[1]] = [...match[2].matchAll(/'([^'\n]*)'/g)].map(part => part[1]).join('');
+  }
+  for (const [code, template] of Object.entries(TEMPLATES)) assert.equal(server[code], template, code);
+  for (const code of Object.keys(server)) assert.ok(code in TEMPLATES, `no interface template for ${code}`);
+});
+
+test('the request body carries the typed dates and the exact bank figure', () => {
+  assert.deepEqual(moveBody({from_account_id: 1, to_account_id: 2, cutoff: '2026-10-05', check_date: '2026-10-20',
+    bank_balance: '123 456 789.00', accept: true}), {from_account_id: 1, to_account_id: 2, cutoff: '2026-10-05',
+    check_date: '2026-10-20', bank_balance: '123456789.00', accept_old_statement_breaks: true});
+  assert.equal(moveBody({bank_balance: '1,50'}).accept_old_statement_breaks, false);
+  assert.equal(moveBody({bank_balance: '1,50'}).bank_balance, '1.50');
+  const ok = {busy: false, uncertain: false, review, reason, confirmed: true};
+  assert.equal(canSubmitMove(ok), true);
+  for (const change of [{busy: true}, {uncertain: true}, {confirmed: false}, {reason: 'коротко'},
+    {review: {...review, can_commit: false}}, {review: {...review, token: null}}, {review: null}]) {
+    assert.equal(canSubmitMove({...ok, ...change}), false, JSON.stringify(Object.keys(change)));
+  }
+});
+
+test('hidden without the right or without an old bank card', async t => {
+  const none = mount(component, {api: async () => assert.fail('no request'), accounts, companyId: 3, canMove: false});
+  t.after(none.unmount);
+  const visibleOnly = mount(component, {api: async () => assert.fail('no request'), accounts: accounts.filter(a => !a.hidden_from_list),
+    companyId: 3, canMove: true});
+  t.after(visibleOnly.unmount);
+  await settle();
+  assert.equal(text(none.container), '');
+  assert.equal(text(visibleOnly.container), '');
+  assert.equal(await none.state.openOperationsMove(1), false);
+});
+
+test('preview, reason and tick, then one signed commit; the success points to closing paid requests', async t => {
+  const previous = lang.value;
+  setLang('ru');
+  t.after(() => setLang(previous));
+  const calls = [], changed = [];
+  let finish;
+  const api = (url, options) => {
+    calls.push({url, options});
+    if (url.endsWith('/preview')) return Promise.resolve(review);
+    return new Promise(resolve => {finish = resolve;});
+  };
+  const view = await filled(api, {onChanged: value => changed.push(value)});
+  t.after(view.unmount);
+  assert.deepEqual(view.state.sources.map(a => a.id), [1, 3]);
+  assert.deepEqual(view.state.targets.map(a => a.id), [2]);
+  assert.equal(view.state.form.to_account_id, 2);
+  await view.state.check();
+  await settle();
+  assert.equal(calls[0].url, '/api/ledger/bank-move/preview');
+  assert.deepEqual(body(calls[0]), {from_account_id: 1, to_account_id: 2, cutoff: '2026-10-05', check_date: '2026-10-20',
+    bank_balance: '1149840.00', accept_old_statement_breaks: false});
+  const page = text(view.container);
+  assert.match(page, /Операций: 5/);
+  assert.match(page, /Выписок: 2, строк: 6/, 'every moved statement is counted, not only the reconciled ones');
+  assert.match(page, /Новых расходов: 0/);
+  assert.match(page, /Сверка с банком на конец 2026-10-20/);
+  assert.match(page, /Сходится с банком\./);
+  assert.match(page, /Учёт совпадёт с банком, когда непроведённые строки выписок будут проведены\./);
+  assert.match(page, /CF-00042: списание уже учтено выпиской \(операция № 77\)/);
+  assert.match(page, /В выписках старого банка до 05\.10\.2026 не учтены поступления: 1 на 20\.00 UZS/);
+  assert.match(page, /Дата — сам день переноса/);
+
+  await view.state.commit();
+  assert.equal(calls.length, 1, 'a reason and the tick are required');
+  view.state.reason = reason;
+  await view.state.commit();
+  assert.equal(calls.length, 1, 'the tick is required');
+  view.state.confirmed = true;
+  await settle();
+  const first = view.state.commit();
+  await view.state.commit();
+  assert.equal(calls.filter(call => call.url.endsWith('/commit')).length, 1, 'a double click sends one commit');
+  const sent = calls.find(call => call.url.endsWith('/commit'));
+  assert.equal(sent.url, '/api/ledger/bank-move/commit');
+  assert.deepEqual(body(sent), {from_account_id: 1, to_account_id: 2, cutoff: '2026-10-05', check_date: '2026-10-20',
+    bank_balance: '1149840.00', accept_old_statement_breaks: false, token: review.token, reason, confirm: true});
+  finish(result);
+  await first;
+  await settle();
+  assert.equal(changed.length, 1);
+  assert.match(text(view.container), /Операции перенесены на «New synthetic bank»: операций 5, выписок 1\./);
+  assert.match(text(view.container), /Закрыть оплаченные по выпискам/);
+  assert.equal(view.state.open, false);
+});
+
+test('blockers keep the commit closed; a conflict acknowledgement re-runs the check', async t => {
+  const calls = [];
+  const conflict = {code: 'carry_conflict', template: TEMPLATES.carry_conflict, text: 'server text', items: [5],
+    params: {id: '5', date: '04.10.2026', cutoff: '05.10.2026'}};
+  const api = async (url, options) => {
+    calls.push({url, options});
+    return body({options}).accept_old_statement_breaks ? review
+      : {...review, blockers: [conflict], can_commit: false, token: null};
+  };
+  const view = await filled(api);
+  t.after(view.unmount);
+  await view.state.check();
+  await settle();
+  assert.match(text(find(view.container, node => node.props?.role === 'alert')), /Выписка старого банка № 5 заканчивается 04\.10\.2026/);
+  assert.equal(button(view.container, 'Перенести операции'), undefined);
+  view.state.reason = reason;
+  view.state.confirmed = true;
+  await view.state.commit();
+  assert.equal(calls.filter(call => call.url.endsWith('/commit')).length, 0);
+  await view.state.acknowledge(true);
+  await settle();
+  assert.equal(calls.length, 2);
+  assert.equal(body(calls[1]).accept_old_statement_breaks, true);
+  assert.equal(view.state.review.can_commit, true);
+  assert.equal(view.state.reason, '', 'a fresh check needs a fresh reason');
+});
+
+test('a refused commit resets the check; a lost reply locks until a new check', async t => {
+  let mode = 'refuse', commits = 0;
+  const api = async url => {
+    if (url.endsWith('/preview')) return review;
+    commits++;
+    if (mode === 'refuse') throw Object.assign(Error('Операции или счета изменились. Проверьте перенос заново.'), {status: 409});
+    throw Error('network');
+  };
+  const view = await filled(api);
+  t.after(view.unmount);
+  await view.state.check();
+  view.state.reason = reason;
+  view.state.confirmed = true;
+  await view.state.commit();
+  await settle();
+  assert.equal(view.state.review, null);
+  assert.match(text(view.container), /Операции или счета изменились/);
+  mode = 'lost';
+  await view.state.check();
+  view.state.reason = reason;
+  view.state.confirmed = true;
+  await view.state.commit();
+  await settle();
+  assert.equal(view.state.uncertain, true);
+  assert.match(text(view.container), /Ответ о переносе не получен/);
+  view.state.reason = reason;
+  view.state.confirmed = true;
+  await view.state.commit();
+  assert.equal(commits, 2, 'no second commit before a new check');
+  await view.state.check();
+  assert.equal(view.state.uncertain, false);
+});
+
+test('a company switch drops a late preview reply', async t => {
+  let finish;
+  const api = () => new Promise(resolve => {finish = resolve;});
+  const view = await filled(api);
+  t.after(view.unmount);
+  const pending = view.state.check();
+  await settle();
+  view.app._instance.props.companyId = 4;
+  await settle();
+  finish(review);
+  await pending;
+  await settle();
+  assert.equal(view.state.review, null);
+  assert.equal(view.state.open, false);
+  assert.equal(view.state.busy, false);
+});
+
+test('the hidden card shortcut opens the form on its old bank', async t => {
+  const view = mount(component, {api: async () => review, accounts, companyId: 3, canMove: true});
+  t.after(view.unmount);
+  await settle();
+  assert.equal(await view.state.openOperationsMove(3), true);
+  await settle();
+  assert.equal(view.state.open, true);
+  assert.equal(view.state.form.from_account_id, 3);
+  assert.deepEqual(view.state.targets.map(a => a.id), [2]);
+});
+
+test('blocker texts follow the interface language', () => {
+  const previous = lang.value;
+  try {
+    setLang('uz');
+    const item = {code: 'bank_check', template: TEMPLATES.bank_check, text: 'x',
+      params: {date: '20.10.2026', expected: '10.00', bank: '12.00', difference: '2.00', currency: 'UZS'}};
+    assert.match(itemText(item, tx), /^Yangi bankning 20\.10\.2026 kun oxiridagi hisob qoldig‘i/);
+    const request = {code: 'request', template: TEMPLATES.request, params: {number: 'CF-00042', reasons: 'x'},
+      reasons: ['Заявка уже на другом счёте.']};
+    assert.equal(itemText(request, tx), 'CF-00042 ariza o‘tkazilmaydi: Ariza allaqachon boshqa hisobda.');
+    assert.equal(itemText({code: 'reservations', template: 'Synthetic server text', params: {}}, tx), 'Synthetic server text');
+    assert.match(tx('С 05.10.2026 выписки этого счёта ведутся на «New synthetic bank».'), /^05\.10\.2026 dan boshlab/);
+  } finally {setLang(previous);}
+});
+
+test('the form sits before the extra tools on «Операции», and the hidden card links to it', () => {
+  const statements = readFileSync(new URL('../src/BankStatements.vue', import.meta.url), 'utf8');
+  const app = readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8');
+  assert.ok(statements.indexOf('<BankOperationsMove') > 0);
+  assert.ok(statements.indexOf('<BankOperationsMove') < statements.indexOf('ref="moreTools"'));
+  assert.match(statements, /defineExpose\(\{openPaymentSource, openOperationsMove\}\)/);
+  assert.match(app, /:can-move-operations="canMoveOperations"/);
+  assert.match(app, /canMoveOperations=computed\(\(\)=>\(has\('approve'\)&&has\('request_edit'\)\)\|\|has\('pay_bank'\)\)/);
+  assert.match(app, /a\.hidden_from_list&&a\.kind==='bank'[^>]*@click="openOperationsMove\(a\)"/);
+});
+
+// Проверка 2.41.0: ярлык из «Ждут переноса операций» называет и старый, и новый банк.
+test('a stuck item opens the move on the new bank it names; reloading the accounts keeps the choice', async t => {
+  // /api/bootstrap orders accounts by name, so another visible bank of the same currency comes first.
+  const named = [{id: 5, company_id: 3, kind: 'bank', currency: 'UZS', name: 'Alpha synthetic bank', opening_date: '2026-01-01',
+    hidden_from_list: false}, ...accounts];
+  const view = mount(component, {api: async () => review, accounts: named, companyId: 3, canMove: true});
+  t.after(view.unmount);
+  await settle();
+  assert.equal(await view.state.openOperationsMove(1, 2), true);
+  await settle();
+  assert.deepEqual(view.state.targets.map(a => a.id), [5, 2]);
+  assert.equal(view.state.form.to_account_id, 2, 'the bank of the request, not the first visible bank');
+  assert.equal(await view.state.openOperationsMove(1, 4), true, 'a target in another currency is not a valid choice');
+  await settle();
+  assert.equal(view.state.form.to_account_id, 5);
+  assert.equal(await view.state.openOperationsMove(1, 2), true);
+  await settle();
+  Object.assign(view.state.form, {cutoff: '2026-10-05', check_date: '2026-10-20', bank_balance: '1 149 840.00'});
+  await settle();
+  await view.state.check();
+  await settle();
+  assert.ok(view.state.review);
+  // «Операции» reload boot.accounts after a statement change: the list is empty for a moment.
+  view.app._instance.props.accounts = [];
+  await settle();
+  view.app._instance.props.accounts = named.map(a => ({...a}));
+  await settle();
+  assert.equal(view.state.form.from_account_id, 1);
+  assert.equal(view.state.form.to_account_id, 2, 'the chosen new bank survives a temporarily empty list');
+  assert.ok(view.state.review, 'the check stays: nothing in the form changed');
+});
+
+test('a card not yet hidden in the loaded accounts does not open another old bank', async t => {
+  // Card 1 was just hidden on «Банк и касса», but boot.accounts still has the old flag; card 3 is another old bank.
+  const stale = accounts.map(a => a.id === 1 ? {...a, hidden_from_list: false} : a);
+  const view = mount(component, {api: async () => assert.fail('no request'), accounts: stale, companyId: 3, canMove: true});
+  t.after(view.unmount);
+  await settle();
+  assert.equal(await view.state.openOperationsMove(1), false);
+  await settle();
+  assert.equal(view.state.open, false);
+  assert.equal(view.state.form.from_account_id, null, 'the form does not fall back to another hidden bank');
+  assert.match(text(view.container), /Обновите страницу: карточка старого банка ещё не скрыта в списке счетов\./);
+  assert.equal(view.state.start(), true, 'the form button still opens the first old bank');
+  assert.equal(view.state.form.from_account_id, 3);
+  await settle();
+  assert.doesNotMatch(text(view.container), /Обновите страницу/);
+
+  const none = mount(component, {api: async () => assert.fail('no request'), accounts: stale.filter(a => a.id !== 3),
+    companyId: 3, canMove: true});
+  t.after(none.unmount);
+  await settle();
+  assert.equal(text(none.container), '');
+  assert.equal(await none.state.openOperationsMove(1), false);
+  await settle();
+  assert.match(text(none.container), /Обновите страницу: карточка старого банка ещё не скрыта/, 'the notice is shown with no old bank listed');
+});
+
+test('when only the statement differs from the entered figure, the check shows that difference, not «Разница: 0»', async t => {
+  const previous = lang.value;
+  setLang('ru');
+  t.after(() => setLang(previous));
+  const statementOnly = {...review, can_commit: false, token: null,
+    blockers: [{code: 'statement_check', template: TEMPLATES.statement_check, text: 'server text',
+      params: {date: '20.10.2026', statement: '1149900.50', bank: '1149840.00', currency: 'UZS'}}],
+    bank_check: {...review.bank_check, statement: '1149900.50', difference: '0.00', matches: false}};
+  let answer = statementOnly;
+  const view = await filled(async () => answer);
+  t.after(view.unmount);
+  await view.state.check();
+  await settle();
+  const check = () => text(find(view.container, node => node.tag === 'section' && node.props.class?.includes?.('ops-move-block')
+    && /Сверка с банком/.test(text(node))));
+  assert.match(check(), /По выписке 1\s149\s900,50 UZS, введено 1\s149\s840 UZS: разница 60,50 UZS/);
+  assert.doesNotMatch(check(), /Разница: 0/);
+  // A lower statement: the difference statement − entered is negative.
+  answer = {...statementOnly, bank_check: {...statementOnly.bank_check, statement: '1149800.00'}};
+  await view.state.check();
+  await settle();
+  assert.match(check(), /По выписке 1\s149\s800 UZS, введено 1\s149\s840 UZS: разница −40 UZS/);
+  // The ledger differs from the bank too: the bank difference stays.
+  answer = {...statementOnly, bank_check: {...statementOnly.bank_check, difference: '-10.00'}};
+  await view.state.check();
+  await settle();
+  assert.match(check(), /Разница: −10 UZS/);
+  assert.doesNotMatch(check(), /введено 1\s149\s840 UZS: разница/);
+});
+
+test('the stuck item passes both banks, StatementPaidRequests gets the move right, and hiding a card reloads the accounts', () => {
+  const statements = readFileSync(new URL('../src/BankStatements.vue', import.meta.url), 'utf8');
+  const app = readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8');
+  assert.match(statements, /async function openOperationsMove\(sourceId, targetId = null\) \{\n\s*return await operationsMove\.value\?\.openOperationsMove\(sourceId, targetId\)/);
+  const paid = statements.slice(statements.indexOf('<StatementPaidRequests'), statements.indexOf('/>', statements.indexOf('<StatementPaidRequests')));
+  assert.match(paid, /:can-move="canMoveOperations"/);
+  assert.match(paid, /@open-operations-move="openOperationsMove\(\$event\.from_account_id, \$event\.to_account_id\)"/);
+  assert.match(app, /function openStuckMove\(e\)\{[^\n]*openOperationsMove\(\{id:e\.from_account_id\},e\.to_account_id\)/);
+  assert.match(app, /async function openOperationsMove\(a,targetId=null\)\{[\s\S]*?bankStatementsPanel\.value\?\.openOperationsMove\(a\.id,targetId\);\n\}/);
+  const appPaid = app.slice(app.indexOf('<StatementPaidRequests'), app.indexOf('/>', app.indexOf('<StatementPaidRequests')));
+  assert.match(appPaid, /:can-move="canMoveOperations"/);
+  const visibility = app.slice(app.indexOf('async function setCardVisibility'), app.indexOf('const listPageSize'));
+  assert.ok(visibility.indexOf('await bootstrap()') > visibility.indexOf('card-visibility'), 'bootstrap after the visibility change');
+  assert.ok(visibility.indexOf('await bootstrap()') < visibility.indexOf('await load()'), 'then the page reload');
+});

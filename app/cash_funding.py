@@ -280,6 +280,10 @@ def _context(s,user,request_id,action,data):
     if data.date>today():raise HTTPException(422,'Подтверждайте только фактически выполненный этап, без будущей даты.')
     if data.date<max(bank.opening_date,cash.opening_date,minimum):
         raise HTTPException(422,'Дата не может быть раньше начала учёта счетов и утверждения заявки.')
+    if action=='withdraw':
+        # 2.41.0: an old card whose operations moved to another bank takes no withdrawal from the cutoff.
+        from .bank_statement_identity import refuse_moved_source
+        refuse_moved_source(s,bank,data.date)
     if action=='receive' and (not funding.withdraw_date or data.date<funding.withdraw_date):
         raise HTTPException(422,'Получение в кассу не может быть раньше списания из банка.')
     reference_field=CashFunding.withdraw_reference if action=='withdraw' else CashFunding.receive_reference

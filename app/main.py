@@ -1438,6 +1438,8 @@ from .requests_api import router as requests_router
 app.include_router(requests_router)
 from .request_payment_account import router as request_payment_account_router
 app.include_router(request_payment_account_router)
+from .bank_account_move import router as bank_account_move_router
+app.include_router(bank_account_move_router)
 from .cash_funding import router as cash_funding_router
 from .cash_funding_payments import router as cash_funding_payments_router
 app.include_router(cash_funding_payments_router)
@@ -1463,6 +1465,8 @@ from .bank_statement_rule_allocation import router as bank_statement_rule_alloca
 app.include_router(bank_statement_rule_allocation_router)
 from .bank_statement_request_links import router as bank_statement_request_links_router
 app.include_router(bank_statement_request_links_router)
+from .bank_statement_close_paid import router as bank_statement_close_paid_router
+app.include_router(bank_statement_close_paid_router)
 from .bank_statement_duplicates import router as bank_statement_duplicates_router
 app.include_router(bank_statement_duplicates_router)
 from .bank_statement_transfers import router as bank_statement_transfers_router

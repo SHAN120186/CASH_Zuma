@@ -20,8 +20,16 @@ from .security import perms_of
 from .services import effective_cashflows, get, money, post_ledger
 
 
-def classify_reprocess_payments(s, batch, lines, account, user):
-    """Find only uniquely matched still-approved requests; never mutate ORM rows."""
+def classify_reprocess_payments(s, batch, lines, account, user, context=None):
+    """Find only uniquely matched still-approved requests; never mutate ORM rows.
+
+    ``context`` (2.41.0, company-wide preview) holds the same reads prefetched
+    per account: ``requests`` {account_id: all its requests}, ``lines``
+    {account_id: lines of its committed statements} and ``debits``
+    {account_id: {(date, amount)} of active out/transfer rows on the days of
+    the statements being classified}. Its requests are looked up by amount and
+    INN, which every pair requires anyway. The rules are the same without it.
+    """
     if (batch.status != 'committed' or not batch.source_ready or batch.account_id != account.id
             or batch.company_id != account.company_id or account.archived or account.kind != 'bank'
             or account.currency != batch.currency or 'pay_bank' not in perms_of(user)
@@ -30,27 +38,40 @@ def classify_reprocess_payments(s, batch, lines, account, user):
     sections = getattr(user, '_sections', None)
     if sections is not None and sections.get('requests') == 'hidden':
         return {}
-    requests = list(s.scalars(select(PaymentRequest).where(PaymentRequest.account_id == account.id)))
-    days = {line.date for line in lines if line.direction == 'out'}
-    debits = [(entry.date, entry.amount) for entry in s.scalars(effective_cashflows(s).where(
-        Ledger.account_id == account.id, Ledger.kind.in_(('out', 'transfer')), Ledger.date.in_(days)))] if days else []
-    previous = list(s.scalars(select(BankStatementLine).join(BankStatementBatch,
-        BankStatementBatch.id == BankStatementLine.batch_id).where(
-        BankStatementBatch.status == 'committed', BankStatementLine.account_id == account.id,
-        BankStatementLine.batch_id != batch.id)))
+    if context is None:
+        requests = list(s.scalars(select(PaymentRequest).where(PaymentRequest.account_id == account.id)))
+        days = {line.date for line in lines if line.direction == 'out'}
+        debits = [(entry.date, entry.amount) for entry in s.scalars(effective_cashflows(s).where(
+            Ledger.account_id == account.id, Ledger.kind.in_(('out', 'transfer')), Ledger.date.in_(days)))] if days else []
+        previous = list(s.scalars(select(BankStatementLine).join(BankStatementBatch,
+            BankStatementBatch.id == BankStatementLine.batch_id).where(
+            BankStatementBatch.status == 'committed', BankStatementLine.account_id == account.id,
+            BankStatementLine.batch_id != batch.id)))
+    else:
+        requests = context['requests'].get(account.id, [])
+        debits = context['debits'].get(account.id, set())
+        previous = [other for other in context['lines'].get(account.id, []) if other.batch_id != batch.id]
+    # Every pair (and every debit named before approval) needs the request's amount and payee INN: look them up
+    # by that key instead of comparing every line with every request of the account.
+    index = {}
+    for req in requests:
+        index.setdefault((req.amount, req.counterparty_inn), []).append(req)
     old_request_ids = {other.request_id for other in previous if other.request_id is not None}
     old_request_ids.update(line.request_id for line in lines if line.request_id is not None)
     all_lines = list(lines) + previous
+
+    def pool(line):
+        return index.get((line.amount, line.correspondent_inn), ())
     # All statuses, including hidden and already associated records, count
     # towards ambiguity, just as on the first statement import. The CF key
     # (2.40.0) adds approved requests named alone in the purpose, paid by the
     # bank not earlier than approval; a debit naming one before its approval
     # is never a candidate but still makes another line for it ambiguous.
-    pairs = {line.id: [req for req in requests if line.direction == 'out' and line.correspondent_inn
+    pairs = {line.id: [req for req in pool(line) if line.direction == 'out' and line.correspondent_inn
              and req.counterparty_inn == line.correspondent_inn and req.amount == line.amount
              and (req.due_date == line.date or number_matches(line, req))] for line in all_lines}
     reverse = Counter(req.id for values in pairs.values() for req in values)
-    reverse.update(req.id for line in all_lines for req in requests if named_before_approval(line, req))
+    reverse.update(req.id for line in all_lines for req in pool(line) if named_before_approval(line, req))
     by_id = {req.id: req for req in requests}
     fingerprints = Counter(line.fingerprint for line in all_lines)
     result = {}

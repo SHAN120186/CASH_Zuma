@@ -100,12 +100,13 @@ def can_offer(s, user, r, account, funding, batch=None):
     return request_account_hidden(s, r, account, batch)
 
 
-def _require_right(user):
+def _require_right(user, message=None, section_message=None):
+    """Те же права у «Перенести операции на другой банк» (2.41.0) — со своими текстами отказа."""
     right = change_right(user)
     if right is None:
-        raise HTTPException(403, 'Сменить банк оплаты могут финансовый директор, директор или расчётный бухгалтер.')
+        raise HTTPException(403, message or 'Сменить банк оплаты могут финансовый директор, директор или расчётный бухгалтер.')
     if not can_edit_section(user, 'requests', 'ledger'):
-        raise HTTPException(403, 'Для смены банка нужен доступ к разделам «Заявки» и «Операции» с правом изменения.')
+        raise HTTPException(403, section_message or 'Для смены банка нужен доступ к разделам «Заявки» и «Операции» с правом изменения.')
     act_with_right(user, right)
     return right
 
@@ -347,6 +348,21 @@ def _review_statements(s, account):
     return [{'batch_id': batch_id, 'lines': lines} for batch_id, lines in sorted(counts.items())]
 
 
+def move_approved(s, user, rows, source, target, reason, extra=None):
+    """Перенос утверждённых заявок на новый счёт: меняется только счёт, каждая — в журнал «Сменён банк оплаты».
+    Используется массовым переносом заявок и «Перенести операции на другой банк» (2.41.0)."""
+    versions = {r.id: r.version for r in rows}
+    for r in rows:
+        r.account_id = target.id
+    s.flush()
+    for r in rows:
+        log(s, user, PAYMENT_ACCOUNT_ACTION, 'request', r.id, json.dumps({
+            'from': _account_json(source), 'to': _account_json(target), 'currency': target.currency,
+            'amount': money(r.amount), 'reason': reason, 'version': versions[r.id], 'new_version': r.version,
+            'bulk': True, **(extra or {})}, ensure_ascii=False))
+    return versions
+
+
 @router.post('/api/requests/payment-account/preview')
 def preview_move(data: MoveIn, request: Request):
     with unit() as s:
@@ -369,15 +385,7 @@ def commit_move(data: MoveCommit, request: Request):
         if not chosen:
             raise HTTPException(409, 'Нет заявок, которые можно перенести на этот банк.')
         as_of = _as_of(chosen, target)
-        versions = {r.id: r.version for r in chosen}
-        for r in chosen:
-            r.account_id = target.id
-        s.flush()
-        for r in chosen:
-            log(s, user, PAYMENT_ACCOUNT_ACTION, 'request', r.id, json.dumps({
-                'from': _account_json(source), 'to': _account_json(target), 'currency': target.currency,
-                'amount': money(r.amount), 'reason': data.reason, 'version': versions[r.id], 'new_version': r.version,
-                'bulk': True}, ensure_ascii=False))
+        versions = move_approved(s, user, chosen, source, target, data.reason)
         log(s, user, BULK_ACTION, 'account', source.id, json.dumps({
             'from': _account_json(source), 'to': _account_json(target), 'currency': target.currency,
             'requests': sorted(versions), 'total': review['total'], 'reason': data.reason}, ensure_ascii=False))
