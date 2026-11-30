@@ -94,6 +94,24 @@ export default {
     'Takroriy o‘tkazish: oldingi o‘tkazishdan keyin eski bankda paydo bo‘lgan qoldiq o‘sha sana bilan o‘tadi.',
   'Остатка на старом банке нет: операция переноса остатка не создаётся.':
     'Eski bankda qoldiq yo‘q: qoldiqni o‘tkazish operatsiyasi yaratilmaydi.',
+  // 2.41.2: «без переноса остатка» — остаток старого банка остаётся на нём.
+  'Не переносить остаток старого банка (по выписке нового банка остаток на дату переноса другой)':
+    'Eski bank qoldig‘ini o‘tkazmaslik (yangi bank ko‘chirmasi bo‘yicha o‘tkazish sanasidagi qoldiq boshqacha)',
+  'Остаток {amount} остаётся на «{old}».': '{amount} qoldiq «{old}» hisobida qoladi.',
+  'Остаток не переносится: старый банк сохраняет остаток на конец дня перед датой переноса, новый банк получает только операции с этой даты.':
+    'Qoldiq o‘tkazilmaydi: eski bank o‘tkazish sanasidan oldingi kun oxiridagi qoldig‘ini saqlaydi, yangi bankka faqat shu sanadan boshlab operatsiyalar o‘tadi.',
+  'Остаток старого банка на конец {date} — {amount} {currency} — остаётся на «{account}»: перенос остатка не проводится, с даты переноса старый банк показывает этот же остаток.':
+    'Eski bankning {date} kun oxiridagi qoldig‘i — {amount} {currency} — «{account}» hisobida qoladi: qoldiq o‘tkazilmaydi, o‘tkazish sanasidan boshlab eski bank xuddi shu qoldiqni ko‘rsatadi.',
+  'В выписках старого банка до {cutoff} не учтены поступления: {count} на {amount} {currency}. Без переноса остатка их деньги остаются на старом банке.':
+    'Eski bank ko‘chirmalarida {cutoff} gacha tushumlar hisobga olinmagan: {count} ta, {amount} {currency}. Qoldiq o‘tkazilmagani uchun ularning puli eski bankda qoladi.',
+  'Учёт нового банка начат {opening}, а операции переносятся с {date}. Перенесите дату начала учёта «{target}» в «Банк и касса» (директор или финансовый директор).':
+    'Yangi bank hisobi {opening} dan boshlangan, operatsiyalar esa {date} sanadan boshlab o‘tkaziladi. «{target}» hisobining boshlanish sanasini «Bank va kassa» bo‘limida o‘zgartiring (direktor yoki moliya direktori).',
+  'Первый перенос операций этого банка проведён без переноса остатка. Повторный перенос — в том же режиме: отметьте «Не переносить остаток старого банка».':
+    'Bu bank operatsiyalari birinchi marta qoldiqsiz o‘tkazilgan. Takroriy o‘tkazish — xuddi shu tartibda: «Eski bank qoldig‘ini o‘tkazmaslik» belgisini qo‘ying.',
+  'Первый перенос операций этого банка проведён с переносом остатка. Повторный перенос — в том же режиме: снимите отметку «Не переносить остаток старого банка».':
+    'Bu bank operatsiyalari birinchi marta qoldiq bilan birga o‘tkazilgan. Takroriy o‘tkazish — xuddi shu tartibda: «Eski bank qoldig‘ini o‘tkazmaslik» belgisini olib tashlang.',
+  'Переносить нечего: операций, выписок и заявок старого банка с этой даты нет. Его остаток остаётся на нём.':
+    'O‘tkazadigan narsa yo‘q: eski bankda bu sanadan boshlab operatsiyalar, ko‘chirmalar va arizalar yo‘q. Uning qoldig‘i o‘zida qoladi.',
 
   // Блокеры и предупреждения (шаблоны совпадают с сервером).
   'Перевод между старым и новым банком (операция № {id} от {date}) стал бы переводом на тот же счёт. Удалите его (администратор) до переноса.':
