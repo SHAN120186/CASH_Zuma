@@ -107,18 +107,30 @@ def refresh_reconciliation_after_reversal(s, user, entry):
     rows. Whole-statement deletion invokes this only after all inverses are
     flushed and its own batch is marked deleted, so only surviving batches refresh.
     """
+    refresh_batches(s, user, {entry.account_id, entry.to_account_id} - {None}, entry.date)
+
+
+def refresh_batches(s, user, account_ids, since):
+    """Recompute and store the marker of every committed, source-ready statement of these accounts ending on or
+    after `since`. Returns {batch_id: summary}. Callers hold the shared write guard and have flushed their changes."""
     from .bank_statement_api import _line_data, _posting_summary
     from .services import get
-    affected = {entry.account_id, entry.to_account_id} - {None}
+    result = {}
+    ids = set(account_ids) - {None}
+    if not ids:
+        return result
     for batch in s.scalars(select(BankStatementBatch).where(
             BankStatementBatch.status == 'committed', BankStatementBatch.source_ready.is_(True),
-            BankStatementBatch.account_id.in_(affected), BankStatementBatch.period_to >= entry.date)):
+            BankStatementBatch.account_id.in_(ids), BankStatementBatch.period_to >= since)
+            .order_by(BankStatementBatch.period_from, BankStatementBatch.id)):
         account = get(s, Account, batch.account_id)
         lines = list(s.scalars(select(BankStatementLine).where(BankStatementLine.batch_id == batch.id)))
         summary = _posting_summary(s, batch, lines, account, [_line_data(line) for line in lines], scope='result')
         complete = bool(summary['partial_allowed'] and summary['pending']['count'] == 0
             and summary['ledger_closing'] == summary['bank_closing'])
         set_statement_reconciliation(s, batch, complete, user)
+        result[batch.id] = summary
+    return result
 
 
 def matching_payment_date(line, entry):
