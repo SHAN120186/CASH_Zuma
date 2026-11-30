@@ -66,14 +66,29 @@ def log(s,user,action,entity,id='',detail=''):
     s.add(Audit(user_id=user.id if user else None,action=action,entity=entity,entity_id=str(id),detail=detail,
                 ip=getattr(user,'_ip',None) if user else None,forwarded_for=getattr(user,'_forwarded',None) if user else None,
                 role=role,acting_for_id=acted[1] if acted else None))
+def _account_flow(a):
+    """Signed change of account ``a`` by one ledger row, computed by the database.
+
+    The same rule the row loop used: a row of the account adds an income and subtracts
+    an expense or an outgoing transfer; a transfer to the account adds its amount (a row
+    with both sides on the account nets to zero). Integers in minor units; the caller
+    converts PostgreSQL's numeric sum with ``int``.
+    """
+    own=case((Ledger.account_id==a.id,case((Ledger.kind=='in',Ledger.amount),else_=-Ledger.amount)),else_=0)
+    incoming=case((Ledger.to_account_id==a.id,Ledger.amount),else_=0)
+    return own+incoming
+
+def _account_rows(a):
+    return or_(Ledger.account_id==a.id,Ledger.to_account_id==a.id)
+
 def account_balance(s,a,upto=None):
+    # 2.41.4: the database sums only this account's rows. Loading the whole company
+    # ledger on every call made each statement posting reread every operation.
+    # Pending changes are autoflushed before the query, as before.
     upto=upto or today()
     if upto<a.opening_date:return 0
-    balance=a.opening
-    for t in s.scalars(select(Ledger).where(Ledger.date<=upto)):
-        if t.account_id==a.id:balance += t.amount if t.kind=='in' else -t.amount
-        if t.to_account_id==a.id:balance += t.amount
-    return balance
+    change=s.scalar(select(func.coalesce(func.sum(_account_flow(a)),0)).where(Ledger.date<=upto,_account_rows(a)))
+    return a.opening+int(change or 0)
 
 def batch_account_balances(s,accounts,upto=None):
     """Read-only balances from one company-scoped pass over the raw ledger.
@@ -179,13 +194,12 @@ def enforce_reservations_after_correction(s, account):
 def validate_running_balance(s,a):
     """Проверка на конец каждого дня, включая ввод задним числом."""
     if a.allow_overdraft and a.kind=='bank':return
-    flows={}
-    for t in s.scalars(select(Ledger).order_by(Ledger.date,Ledger.id)):
-        if t.account_id==a.id:flows[t.date]=flows.get(t.date,0)+(t.amount if t.kind=='in' else -t.amount)
-        if t.to_account_id==a.id:flows[t.date]=flows.get(t.date,0)+t.amount
+    # 2.41.4: one grouped query over this account's rows instead of the whole company ledger.
+    flows=s.execute(select(Ledger.date,func.sum(_account_flow(a))).where(_account_rows(a))
+                    .group_by(Ledger.date).order_by(Ledger.date))
     bal=a.opening
-    for d,change in sorted(flows.items()):
-        bal+=change
+    for d,change in flows:
+        bal+=int(change or 0)
         if bal<0:raise HTTPException(409,f'Недостаточно средств на счёте «{a.name}» на {d}: {money(bal)} {a.currency}.')
 
 def budget_state(s,category,month,currency,extra=0,exclude_request=None):
