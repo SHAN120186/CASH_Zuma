@@ -17,7 +17,7 @@ from sqlalchemy import func, select
 import tests.test_request_payment_account as payment_account
 from app.bank_statement_identity import confirmed_bank_binding, move_key, number_owner
 from app.bank_statement_models import BankStatementBatch, BankStatementLine
-from app.db import Account, Audit, Ledger, PaymentRequest, Receipt, Setting, unit
+from app.db import Account, Audit, Ledger, PaymentRequest, Receipt, Setting, User, unit
 from app.services import account_balance, today
 
 N_OLD = '20208000900000000001'
@@ -1583,7 +1583,9 @@ class BankAccountMoveTests(payment_account.PaymentAccountTests):
         with unit() as s:
             lines = {l.line: l for l in s.scalars(select(BankStatementLine).where(BankStatementLine.batch_id == data['id']))}
             self.assertEqual(s.get(PaymentRequest, r5).status, 'approved')
-        self.assertEqual(lines[2].reason, rows[2]['reason'][:160], 'the stored reason names the old card')
+        # The stored reason names the old card, not the request: only the live reason names it, to who sees it.
+        self.assertEqual(lines[2].reason, rows[2]['reason'].replace(f' по заявке CF-{self.r1:05d}', ''))
+        self.assertNotIn('CF-', lines[2].reason)
         self.assertEqual((lines[2].status, lines[2].request_id, lines[2].ledger_id), ('review', None, None))
         # Neither the repeated check nor «Закрыть оплаченные» pays the request of the new card with that line.
         response = self.post(f"/api/bank-statements/{data['id']}/reprocess/preview", {}, *payer)
@@ -1892,8 +1894,12 @@ class BankAccountMoveTests(payment_account.PaymentAccountTests):
         self.assertIn('bank_check', self.codes(review), 'the new card still holds 15.00 the bank does not show')
         review = self.checked(align_target_opening=True, **move)
         self.assertEqual(review['blockers'], [], review['blockers'])
-        self.assertEqual(review['posted'], [{'batch_id': data['id'], 'posted': 1, 'linked': 0, 'debits': 0, 'credits': 1}])
-        self.assertEqual((review['links']['count'], review['bank_check']['pending']['count'], review['new_expenses']), (8, 0, 0))
+        self.assertEqual(review['posted'], [{'batch_id': data['id'], 'period_from': str(self.day(5)),
+                                             'period_to': str(self.day(1)), 'posted': 1, 'linked': 0, 'debits': 0,
+                                             'credits': 1, 'incomes': 1, 'expenses': 0, 'fees': 0, 'interest': 0,
+                                             'credit_amount': '5000.00', 'debit_amount': '0.00'}])
+        self.assertEqual((review['links']['count'], review['bank_check']['pending']['count'], review['new_expenses'],
+                          review['new_incomes']), (8, 0, 0, 1))
         response = self.commit(review['token'], align_target_opening=True, **move)
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(self.ledger_count() - count, 1, 'the buyer\'s payment, posted once; no repeat of a manual row')
@@ -1930,6 +1936,10 @@ class BankAccountMoveTests(payment_account.PaymentAccountTests):
         review = self.checked(**move)
         self.assertEqual(review['options']['align_target_opening']['problem'], 'opening_rows')
         item = next(b for b in review['blockers'] if b['code'] == 'opening_rows')
+        # The form shows the refusal itself, also without the tick.
+        self.assertEqual(review['options']['align_target_opening']['problem_item'], item)
+        plain = self.checked(**{**move, 'align_target_opening': False})
+        self.assertEqual(plain['options']['align_target_opening']['problem_item']['text'], item['text'])
         self.assertEqual(item['text'], f'Начальный остаток «Новый банк UZS» не меняется: на новом банке есть операции до '
                                        f'{self.cutoff:%d.%m.%Y}: 1.')
         self.assertFalse(review['can_commit'])
@@ -2012,6 +2022,291 @@ class BankAccountMoveTests(payment_account.PaymentAccountTests):
         self.assertEqual(self.preview(employee, **move).status_code, 403)
         director = self.checked(self.stage_user('director'), **move)
         self.assertTrue(director['can_commit'])
+
+    # ---------------------------------------------------------------- 14. проверка 2.41.3
+    MOVE_ALL = dict(keep_balance=True, link_statement=True, align_target_opening=True, delete_source_drafts=True)
+
+    def move_all(self):
+        return dict(self.MOVE_ALL, check_date=str(self.day(1)), bank_balance=f'{self.closing / 100:.2f}')
+
+    def named(self, name, kind='cash'):
+        with unit() as s:
+            return s.scalar(select(Account.id).where(Account.name == name, Account.kind == kind))
+
+    def test_a_transfer_taking_the_bank_date_may_not_take_its_cash_desk_below_zero(self):
+        """x1 (old card → cash desk, 200.00) was recorded on day(4); the bank debited it on day(3), and the cash desk
+        spent the 200.00 on day(4). With the bank date the cash desk would be −200.00 on day(4): the move is refused by a
+        blocker naming the cash desk, nothing changes and the cash desk still accepts postings."""
+        from app.services import validate_running_balance
+        source = self.real_case()
+        cash = self.named('Касса синтетическая')
+        self.entry(cash, 'out', 20_000, self.day(4), reference='CASH-SPEND-1')
+        self.import_month(source)
+        state = self.state()
+        review = self.checked(**self.move_all())
+        self.assertEqual(self.state(), state)
+        self.assertFalse(review['can_commit'])
+        item = next(b for b in review['blockers'] if b['code'] == 'running_balance')
+        self.assertEqual(item['text'], f'После переноса остаток «Касса синтетическая» на {self.day(4):%d.%m.%Y} станет '
+                                       'отрицательным: -200.00 UZS.')
+        self.assertEqual(item['items'], [self.x1])
+        self.assertEqual(self.commit('f' * 64, **self.move_all()).status_code, 409)
+        self.assertEqual(self.state(), state)
+        with unit() as s:
+            validate_running_balance(s, s.get(Account, cash))
+            self.assertEqual(s.get(Ledger, self.x1).date, self.day(4))
+
+    def test_a_transfer_another_bank_already_matched_keeps_its_day(self):
+        """x4 (old card → a third bank card, 70.00) is matched by a line of the third card's committed statement on day(3);
+        the new bank debited it on day(4). The single row cannot carry both bank dates: the move does not link it on another
+        day (the third card's statement keeps reconciling), lists it and the bank check refuses the move."""
+        from app.bank_statement_api import _line_data, _posting_summary
+        third = self.account('Карта компании', 'bank', 'UZS', '0.00')
+        own = {**self.move_bank_row(9, self.day(4), 'out', '70.00', 'PP-609', 'Synthetic owner', OWNER_INN,
+                                    'Перевод собственных средств на карту'), 'correspondent_account': N_THIRD}
+        source = self.real_case(extra_rows=[own])
+        x4 = self.entry(self.old, 'transfer', 7_000, self.day(3), to=third, reference='MANUAL-CARD-4')
+        c_batch, (c_line,) = self.batch(third, self.day(5), self.day(1), 0, [
+            self.line('in', 7_000, self.day(3), 'manual_transfer_match', ledger=x4)], number=N_THIRD)
+
+        def third_state():
+            with unit() as s:
+                s.info['company_id'] = self.company
+                batch = s.get(BankStatementBatch, c_batch)
+                lines = list(s.scalars(select(BankStatementLine).where(BankStatementLine.batch_id == c_batch)))
+                summary = _posting_summary(s, batch, lines, s.get(Account, third), [_line_data(l) for l in lines],
+                                           scope='result')
+                return summary['closing_matches'], summary['pending']['count'], s.get(Ledger, x4).date
+        self.assertEqual(third_state(), (True, 0, self.day(3)))
+        data, _ = self.import_month(source)
+        self.assertEqual(self.statement_lines(data['id'])[9].status, 'review', 'its old-card side is not matched yet')
+        review = self.checked(**self.move_all())
+        self.assertNotIn(x4, [item['ledger_id'] for item in review['links']['items']])
+        self.assertEqual(next(item['reason'] for item in review['links']['unlinked_rows'] if item['ledger_id'] == x4),
+                         'no_line')
+        self.assertIn('bank_check', self.codes(review))
+        self.assertFalse(review['can_commit'])
+        self.assertEqual(third_state(), (True, 0, self.day(3)))
+
+    def test_a_transfer_taking_the_bank_date_may_not_break_a_statement_of_its_other_bank(self):
+        """x4 (old card → bank B, 70.00) was recorded on day(3); the new bank debited it on day(4). Bank B's committed
+        statement for day(6) — day(4) shows no such credit and reconciles. Taking the bank date would put 70.00 into it:
+        the move lists B's statement with the others and refuses."""
+        bank_b = self.account('Bank B', 'bank', 'UZS', '0.00')
+        own = {**self.move_bank_row(9, self.day(4), 'out', '70.00', 'PP-609', 'Synthetic owner', OWNER_INN,
+                                    'Перевод собственных средств'), 'correspondent_account': N_THIRD}
+        source = self.real_case(extra_rows=[own])
+        x4 = self.entry(self.old, 'transfer', 7_000, self.day(3), to=bank_b, reference='MANUAL-B-4')
+        b_batch, _ = self.batch(bank_b, self.day(6), self.day(4), 0, [], number=N_THIRD)
+        self.import_month(source)
+        state = self.state()
+        review = self.checked(**self.move_all())
+        self.assertEqual(self.state(), state, 'the dry run refreshes bank B and rolls it back')
+        self.assertIn((x4, str(self.day(3)), str(self.day(4))),
+                      [(item['ledger_id'], item['old_date'], item['new_date']) for item in review['links']['items']])
+        item = next(b for b in review['blockers'] if b['code'] == 'reconciliation')
+        self.assertEqual(item['text'], f'После переноса выписка № {b_batch} за {self.day(6):%d.%m.%Y} — '
+                                       f'{self.day(4):%d.%m.%Y} перестанет сходиться с учётом.')
+        statement = next(item for item in review['statements'] if item['id'] == b_batch)
+        self.assertEqual((statement['counterpart'], statement['account_id'], statement['before']['complete'],
+                          statement['after']['closing_matches']), (True, bank_b, True, False))
+        self.assertFalse(review['can_commit'])
+
+    def test_one_manual_income_holds_one_line_and_its_genuine_twin_is_posted(self):
+        """One income recorded by hand on the old card (300.00, document PP-501) and two bank credits of 300.00: its repeat
+        (PP-501, the same day) and another buyer's payment a day later. The guard holds only the repeat (one to one, the
+        move's rule); the other buyer's payment is posted at import, and the move links the rest."""
+        self.keep_case()
+        with unit(True) as s:
+            for line in s.scalars(select(BankStatementLine).where(BankStatementLine.batch_id == self.nov_a)):
+                s.delete(line)
+            s.flush()
+            s.delete(s.get(BankStatementBatch, self.nov_a))
+            for entry in s.scalars(select(Ledger).where(Ledger.account_id == self.new)):
+                s.delete(entry)
+        count = self.ledger_count()
+        source = {**self.source(N_NEW, self.day(5), self.day(1)), 'opening_balance': '0.00', 'closing_balance': '4670.00',
+                  'debit_total': '1050.00', 'credit_total': '5720.00', 'rows': [
+                      self.move_bank_row(1, self.day(4), 'in', '5000.00', 'PP-400', 'Buyer LLC', '301234570', 'Оплата за товар'),
+                      self.move_bank_row(2, self.day(4), 'out', '600.00', 'PP-601', 'Supplier LLC', '301234567', 'Оплата поставки'),
+                      self.move_bank_row(3, self.day(2), 'out', '450.00', 'PP-602', 'Second Supplier LLC', '301234568',
+                                         'Оплата поставки'),
+                      self.move_bank_row(4, self.day(3), 'in', '300.00', 'PP-501', 'Synthetic LLC', '301234567', 'Оплата за товар'),
+                      self.move_bank_row(5, self.day(1), 'in', '120.00', 'PP-502', 'Synthetic LLC', '301234567', 'Оплата за товар'),
+                      self.move_bank_row(6, self.day(2), 'in', '300.00', 'PP-777', 'Other Buyer LLC', '301234599',
+                                         'Оплата за товар')]}
+        data, result = self.import_month(source)
+        rows = {r['line']: r for r in data['rows']}
+        self.assertEqual({n: rows[n]['status'] for n in rows},
+                         {1: 'income_candidate', 2: 'review', 3: 'review', 4: 'review', 5: 'review', 6: 'income_candidate'})
+        self.assertIn('уже внесено вручную на «Test bank»', rows[4]['reason'])
+        self.assertEqual(result['auto_income'], 2, 'the other buyer\'s payment is posted, the repeat is not')
+        self.assertEqual(self.ledger_count() - count, 2)
+        check = dict(keep_balance=True, link_statement=True, check_date=str(self.day(1)), bank_balance='4670.00')
+        review = self.checked(**check)
+        self.assertEqual(review['blockers'], [], review['blockers'])
+        self.assertEqual((review['links']['count'], review['links']['manual'], review['links']['released_lines']), (4, 0, []))
+        self.assertEqual(self.commit(review['token'], **check).status_code, 200)
+        lines = self.statement_lines(data['id'])
+        self.assertEqual({n: lines[n].status for n in lines},
+                         {1: 'auto_income_posted', 2: 'manual_match', 3: 'manual_match', 4: 'income_matched',
+                          5: 'income_matched', 6: 'auto_income_posted'})
+        self.assertEqual(self.ledger_count() - count, 2, 'the move creates nothing')
+
+    def test_a_line_held_only_by_a_row_linked_elsewhere_is_released_by_the_move(self):
+        """Two credits of 300.00 on the new card were both held (each statement or check holds the line it sees) by one
+        income recorded by hand on the old card. The move links the income to its repeat (the same document); the other
+        line repeats nothing any more: it is listed apart from «сопоставить вручную», its reason says so, and «Повторная
+        проверка выписки» posts it."""
+        from app.bank_statement_other_card import IN, RELEASED
+        self.income = self.income_category()
+        self.hide(self.old)
+        m1 = self.entry(self.old, 'in', 30_000, self.day(3), category=self.income, reference='PP-501')
+        batch_id, ids = self.batch(self.new, self.day(5), self.day(1), 100_000, [
+            self.line('in', 30_000, self.day(3)), self.line('in', 30_000, self.day(2))], number=N_NEW, marker=True)
+        held = IN.format(card='Test bank', date=f'{self.day(3):%d.%m.%Y}')
+        with unit(True) as s:
+            s.get(Account, self.new).opening = 100_000
+            first, second = s.get(BankStatementLine, ids[0]), s.get(BankStatementLine, ids[1])
+            first.document_number, first.reason = 'PP-501', held
+            second.correspondent_name, second.correspondent_inn, second.reason = 'Other Buyer LLC', '301234599', held
+        check = dict(keep_balance=True, link_statement=True, check_date=str(self.day(1)), bank_balance='1600.00')
+        review = self.checked(**check)
+        self.assertEqual(review['blockers'], [], review['blockers'])
+        links = review['links']
+        self.assertEqual([(item['ledger_id'], item['line_id']) for item in links['items']], [(m1, ids[0])])
+        self.assertEqual((links['unlinked_lines'], links['manual']), ([], 0))
+        self.assertEqual([(item['line_id'], item['amount']) for item in links['released_lines']], [(ids[1], '300.00')])
+        self.assertEqual(links['totals']['released_lines'], 1)
+        self.assertEqual(self.commit(review['token'], **check).status_code, 200)
+        with unit() as s:
+            line = s.get(BankStatementLine, ids[1])
+            self.assertEqual((line.status, line.reason, line.ledger_id), ('review', RELEASED, None))
+            summary = json.loads(s.scalar(select(Audit.detail).where(Audit.action == 'Операции перенесены на другой банк')))
+        self.assertEqual(summary['links']['released_line_ids'], [ids[1]])
+        payer = self.payer_client()
+        again = self.post(f'/api/bank-statements/{batch_id}/reprocess/preview', {}, *payer)
+        self.assertEqual(again.status_code, 200, again.text)
+        self.assertEqual(next(row for row in again.json()['rows'] if row['id'] == ids[1])['status'], 'income_candidate')
+
+    def test_a_purpose_naming_a_request_of_this_card_is_not_held_by_another_request_paid_by_hand(self):
+        """No move: two live banks of one company. Request X (old card) was paid by hand; request Y of the new card has the
+        same payee and amount. A new-card debit naming CF-Y pays Y; a debit naming CF-X stays on review naming the card."""
+        with unit(True) as s:
+            s.get(Account, self.new).opening = 1_000_000
+        x = self.approved_request('600')
+        y = self.approved_request('600', account=self.new)
+        with unit(True) as s:
+            for rid in (x, y):
+                s.get(PaymentRequest, rid).approved_at = datetime.combine(self.day(20), datetime.min.time())
+        self.entry(self.old, 'out', 60_000, self.day(3), request_id=x, reference='MANUAL-X')
+        with unit(True) as s:
+            s.get(PaymentRequest, x).status = 'paid'
+        source = {**self.source(N_NEW, self.day(5), self.day(1)), 'opening_balance': '10000.00', 'closing_balance': '8800.00',
+                  'debit_total': '1200.00', 'credit_total': '0.00', 'rows': [
+                      self.move_bank_row(1, self.day(2), 'out', '600.00', 'PP-1', 'Supplier LLC', '301234567',
+                                         f'Оплата по заявке CF-{y:05d}'),
+                      self.move_bank_row(2, self.day(4), 'out', '600.00', 'PP-2', 'Supplier LLC', '301234567',
+                                         f'Оплата по заявке CF-{x:05d}')]}
+        data, result = self.import_month(source)
+        rows = {r['line']: r for r in data['rows']}
+        self.assertEqual(rows[1]['status'], 'auto_pay_candidate', rows[1]['reason'])
+        self.assertEqual((rows[2]['status'], rows[2]['reason']), ('review', f'Это списание уже внесено вручную на «Test bank» '
+                         f'{self.day(3):%d.%m.%Y} по заявке CF-{x:05d}: строка оставлена на проверке, чтобы не учесть его дважды.'))
+        self.assertEqual(result['auto_paid'], 1)
+        with unit() as s:
+            self.assertEqual(s.get(PaymentRequest, y).status, 'paid')
+
+    def test_a_reviewed_line_with_a_note_is_no_longer_held(self):
+        """An income of the same amount recorded by hand on another card holds a credit of another payer. The accountant's
+        explicit review of the line as a receipt, with a note, lifts the hold: «Повторная проверка выписки» posts it."""
+        income = self.income_category()
+        self.entry(self.old, 'in', 120_000, self.day(3), category=income, reference='MANUAL-IN-B')
+        source = {**self.source(N_NEW, self.day(5), self.day(1)), 'opening_balance': '0.00', 'closing_balance': '1200.00',
+                  'debit_total': '0.00', 'credit_total': '1200.00', 'rows': [
+                      self.move_bank_row(1, self.day(2), 'in', '1200.00', 'PP-777', 'Other Buyer LLC', '301234599',
+                                         'Оплата за товар')]}
+        data, _ = self.import_month(source)
+        line_id = data['rows'][0]['id']
+        self.assertEqual(data['rows'][0]['status'], 'review')
+        payer = self.payer_client()
+
+        def reprocess():
+            response = self.post(f"/api/bank-statements/{data['id']}/reprocess/preview", {}, *payer)
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()
+        self.assertEqual(reprocess()['rows'][0]['status'], 'review')
+        reviewed = payer[0].post(f'/api/bank-statements/lines/{line_id}/review', headers=payer[1], json={
+            'classification': 'receipt', 'note': 'Оплата другого покупателя, вручную не вносилась'})
+        self.assertEqual(reviewed.status_code, 200, reviewed.text)
+        preview = reprocess()
+        self.assertEqual(preview['rows'][0]['status'], 'income_candidate')
+        done = payer[0].post(f"/api/bank-statements/{data['id']}/reprocess/commit", headers=payer[1], json={
+            'preview_token': preview['preview_token'], 'confirm': True})
+        self.assertEqual(done.status_code, 200, done.text)
+        self.assertEqual(self.statement_lines(data['id'])[1].status, 'auto_income_posted')
+
+    def test_the_stored_guard_reason_names_no_request_and_fits_the_line(self):
+        """The reason a held line keeps names the card, never the request (the history shows it to everyone who sees the
+        statement); a long card name is shortened so the reason is never cut."""
+        long_name = 'Старый банк синтетический с очень длинным названием карточки 01'
+        self.keep_case()
+        with unit(True) as s:
+            s.get(Account, self.old).name = long_name
+            for line in s.scalars(select(BankStatementLine).where(BankStatementLine.batch_id == self.nov_a)):
+                s.delete(line)
+            s.flush()
+            s.delete(s.get(BankStatementBatch, self.nov_a))
+            for entry in s.scalars(select(Ledger).where(Ledger.account_id == self.new)):
+                s.delete(entry)
+        source = {**self.source(N_NEW, self.day(5), self.day(1)), 'opening_balance': '0.00', 'closing_balance': '-600.00',
+                  'debit_total': '600.00', 'credit_total': '0.00', 'rows': [
+                      self.move_bank_row(1, self.day(4), 'out', '600.00', 'PP-601', 'Supplier LLC', '301234567',
+                                         'Оплата поставки')]}
+        data, _ = self.import_month(source)
+        self.assertIn(f'по заявке CF-{self.r1:05d}', data['rows'][0]['reason'], 'the payer sees the request')
+        label = long_name[:39] + '…'
+        stored = (f'Это списание уже внесено вручную на «{label}» {self.day(3):%d.%m.%Y}: строка оставлена на проверке, '
+                  'чтобы не учесть его дважды.')
+        self.assertLessEqual(len(stored), 160)
+        self.assertEqual(self.statement_lines(data['id'])[1].reason, stored)
+        payer = self.payer_client()
+        with unit(True) as s:
+            user = s.scalar(select(User).where(User.username == 'payer').execution_options(company_unscoped=True))
+            s.merge(Setting(key=f'sections:{self.company}:{user.id}',
+                            value=json.dumps({'version': 1, 'sections': {'requests': 'hidden'}})))
+        for path in (f"/api/bank-statements/{data['id']}", f"/api/bank-statements/history/{data['id']}"):
+            response = payer[0].get(path, headers=payer[1])
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()['rows'][0]['reason'], stored, path)
+
+    def test_the_signed_check_covers_what_the_alignment_posts(self):
+        """With «Привести начальный остаток» the move posts the bank's own lines by the import rules. A receipt planned on
+        the new card after the check would change that posting: the old check no longer confirms the move."""
+        source = self.real_case(extra_rows=[
+            self.move_bank_row(9, self.day(5), 'in', '5000.00', 'PP-400', 'Third Buyer LLC', '301234592', 'Оплата за товар')])
+        self.import_month(source)
+        review = self.checked(**self.move_all())
+        self.assertTrue(review['can_commit'], review['blockers'])
+        self.assertEqual((review['posted'][0]['incomes'], review['new_incomes']), (1, 1))
+        with unit(True) as s:
+            receipt = Receipt(account_id=self.new, category_id=self.income, counterparty='Third Buyer LLC', inn='301234592',
+                              amount=500_000, due_date=self.day(5), creator_id=self.admin_id(), status='expected')
+            s.add(receipt)
+            s.flush()
+            receipt_id = receipt.id
+        state = self.state()
+        refused = self.commit(review['token'], **self.move_all())
+        self.assertEqual((refused.status_code, refused.json()['detail']),
+                         (409, 'Операции или счета изменились. Проверьте перенос заново.'))
+        self.assertEqual(self.state(), state)
+        again = self.checked(**self.move_all())
+        self.assertNotEqual(again['token'], review['token'])
+        done = self.commit(again['token'], **self.move_all())
+        self.assertEqual(done.status_code, 200, done.text)
+        self.assertEqual((done.json()['new_incomes'], done.json()['posted'][0]['credit_amount']), (1, '5000.00'))
+        with unit() as s:
+            self.assertEqual(s.get(Receipt, receipt_id).status, 'received')
 
 def load_tests(loader, tests, pattern):
     return unittest.TestSuite(BankAccountMoveTests(name) for name in BankAccountMoveTests.__dict__ if name.startswith('test_'))

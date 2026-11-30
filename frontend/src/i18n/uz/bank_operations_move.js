@@ -177,6 +177,30 @@ export default {
     'Yangi bank ko‘chirmasi bo‘yicha {date} kun oxiridagi qoldiq — {statement} {currency}, kiritilgani esa {bank} {currency}.',
 
   // 2.41.3: связь с выпиской нового банка, начальный остаток нового банка и черновики-копии на старом банке.
+  // Проверка 2.41.3: подзаголовок по отметкам, новые операции приведения остатка, освобождённые строки.
+  'Операции, выписки и документы старого банка с выбранной даты перейдут на новый банк.':
+    'Eski bankning tanlangan sanadan boshlab operatsiyalari, ko‘chirmalari va hujjatlari yangi bankka o‘tadi.',
+  'Остаток старого банка остаётся на нём.': 'Eski bank qoldig‘i o‘zida qoladi.',
+  'Остаток старого банка на конец предыдущего дня перейдёт одной внутренней операцией.':
+    'Eski bankning oldingi kun oxiridagi qoldig‘i bitta ichki operatsiya bilan o‘tadi.',
+  'Начальный остаток нового банка станет равным остатку его выписки на дату переноса.':
+    'Yangi bankning boshlang‘ich qoldig‘i o‘tkazish sanasidagi ko‘chirma qoldig‘iga teng bo‘ladi.',
+  'Начальные остатки счетов не меняются.': 'Hisoblarning boshlang‘ich qoldiqlari o‘zgarmaydi.',
+  'Отметка изменена: проверьте перенос заново.': 'Belgi o‘zgartirildi: o‘tkazishni qaytadan tekshiring.',
+  'Проведено строк выписки нового банка: поступлений {incomes}, списаний {expenses}.':
+    'Yangi bank ko‘chirmasining satrlari o‘tkazildi: tushumlar {incomes}, yechib olishlar {expenses}.',
+  'Новых поступлений: {count}': 'Yangi tushumlar: {count}',
+  'Новые операции по выписке нового банка': 'Yangi bank ko‘chirmasi bo‘yicha yangi operatsiyalar',
+  'Загрузка не провела эти строки из-за другого начального остатка; после его приведения перенос проведёт их по правилам загрузки. Это новые операции учёта.':
+    'Yuklash bu satrlarni boshqa boshlang‘ich qoldiq sababli o‘tkazmagan; qoldiq moslashtirilgach, o‘tkazish ularni yuklash qoidalari bo‘yicha o‘tkazadi. Bular hisobning yangi operatsiyalari.',
+  'поступлений {incomes} на {credit}; расходов {expenses}, комиссий {fees}, процентов {interest} на {debit}':
+    'tushumlar {incomes}, jami {credit}; xarajatlar {expenses}, komissiyalar {fees}, foizlar {interest}, jami {debit}',
+  'связано с операциями: {count}': 'operatsiyalar bilan bog‘landi: {count}',
+  'Строки, которые больше не повторяют ручные операции (их операции связаны с другими строками): {count}. Их проведёт «Повторная проверка выписки».':
+    'Endi qo‘lda kiritilgan operatsiyalarni takrorlamaydigan satrlar (ularning operatsiyalari boshqa satrlar bilan bog‘langan): {count}. Ularni ko‘chirmani qayta tekshirish o‘tkazadi.',
+  'второй счёт перевода': 'o‘tkazmaning ikkinchi hisobi',
+  'Ручная операция, которую повторяла строка, связана при переносе с другой строкой выписки: проведите строку повторной проверкой выписки.':
+    'Satr takrorlagan qo‘lda kiritilgan operatsiya o‘tkazishda ko‘chirmaning boshqa satri bilan bog‘landi: satrni ko‘chirmani qayta tekshirish orqali o‘tkazing.',
   'Связать с выпиской нового банка': 'Yangi bank ko‘chirmasi bilan bog‘lash',
   'Привести начальный остаток «{new}» к выписке: {old} → {new_value}':
     '«{new}» boshlang‘ich qoldig‘ini ko‘chirmaga moslash: {old} → {new_value}',

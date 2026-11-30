@@ -9,6 +9,9 @@
 // 2.41.3: отметки «Связать с выпиской нового банка» (по умолчанию стоит, если подтверждённая выписка нового банка
 // покрывает дни с даты переноса по день сверки), «Привести начальный остаток … к выписке» и «Удалить черновики-копии
 // выписки на старом банке». Отметки и их итоги приходят с проверкой; каждая отметка проверяется заново.
+// Проверка 2.41.3: смена отметки только снимает прежнюю проверку — пробный перенос (с отметкой «Привести начальный
+// остаток» он проводит строки выписки и долог) запускает кнопка «Проверить перенос». Новые операции, которые проведёт
+// приведение остатка, показываются до переноса; отказ в приведении остатка объясняется и без отметки.
 import {ref, computed, watch, nextTick, onUnmounted} from 'vue';
 import {tx, N_} from './i18n/index.js';
 import {toCents, formatCents} from './overview/format.js';
@@ -32,6 +35,8 @@ const form = ref(blankForm());
 // Последние известные отметки 2.41.3: держатся, пока не изменились счета и даты (новая проверка их обновляет).
 const options = ref(null);
 const reason = ref(''), confirmed = ref(false), root = ref(null);
+// Отметка изменилась после проверки: перенос нужно проверить заново кнопкой.
+const stale = ref(false);
 let generation = 0;
 
 const sources = computed(() => hiddenBanks(props.accounts));
@@ -59,6 +64,18 @@ const shown = computed(() => moveOptions(options.value, form.value));
 const alignOption = computed(() => options.value?.align_target_opening || {});
 const draftOption = computed(() => options.value?.delete_source_drafts || {});
 const links = computed(() => review.value?.links || null);
+// Почему начальный остаток нельзя привести к выписке (без выписки нового банка отметка не нужна вовсе).
+const alignProblem = computed(() => {
+  const item = alignOption.value.problem_item;
+  return !shown.value.align && item && (item.code !== 'opening_no_statement' || form.value.keep) ? item : null;
+});
+// Новые операции, которые проводит «Привести начальный остаток» (строки, не проведённые загрузкой из-за другого остатка).
+const posted = computed(() => (review.value?.posted || []).filter(item => item.posted > 0));
+const subtitle = computed(() => [tx('Операции, выписки и документы старого банка с выбранной даты перейдут на новый банк.'),
+  form.value.keep ? tx('Остаток старого банка остаётся на нём.')
+    : tx('Остаток старого банка на конец предыдущего дня перейдёт одной внутренней операцией.'),
+  form.value.align ? tx('Начальный остаток нового банка станет равным остатку его выписки на дату переноса.')
+    : tx('Начальные остатки счетов не меняются.')].join(' '));
 const stateLabel = item => item ? (item.complete ? tx('сходится полностью') : item.opening_matches && item.closing_matches
   ? tx('сходится, есть непроведённые строки') : tx('не сходится')) : '—';
 
@@ -66,7 +83,7 @@ const stateLabel = item => item ? (item.complete ? tx('сходится полн
 watch(targets, list => {
   if (list.length && !list.some(a => a.id === form.value.to_account_id)) form.value.to_account_id = list[0].id;
 });
-function resetReview() {generation++; review.value = null; reason.value = ''; confirmed.value = false; busy.value = false;}
+function resetReview() {generation++; review.value = null; reason.value = ''; confirmed.value = false; busy.value = false; stale.value = false;}
 watch(() => [form.value.from_account_id, form.value.to_account_id, form.value.cutoff, form.value.check_date, form.value.bank_balance,
   form.value.keep], () => {resetReview(); form.value.accept = false; uncertain.value = false;});
 // Другие счета или даты — другие выписки и черновики: отметки 2.41.3 выбираются заново.
@@ -124,12 +141,13 @@ async function check() {
   } finally {if (current === generation) busy.value = false;}
   if (again) await check();
 }
-// Отметка 2.41.3 меняет перенос: он проверяется заново.
-async function setOption(name, value) {
+// Отметка 2.41.3 меняет перенос: прежняя проверка снимается, новую запускает кнопка «Проверить перенос».
+function setOption(name, value) {
   if (busy.value) return;
   form.value[name] = value === true;
+  const checked = review.value !== null;
   resetReview();
-  await check();
+  stale.value = checked;
 }
 // Согласие на то, что выписка старого банка перестанет сходиться: тот же перенос проверяется заново.
 async function acknowledge(value) {
@@ -158,6 +176,8 @@ async function commit() {
       result.opening_change ? tx('Начальный остаток «{account}»: {before} → {after}.', {account: result.opening_change.account,
         before: money(result.opening_change.before), after: money(result.opening_change.after)}) : '',
       result.deleted_drafts?.length ? tx('Удалено черновиков-копий: {count}.', {count: result.deleted_drafts.length}) : '',
+      result.new_incomes || result.new_expenses ? tx('Проведено строк выписки нового банка: поступлений {incomes}, списаний {expenses}.',
+        {incomes: result.new_incomes ?? 0, expenses: result.new_expenses ?? 0}) : '',
       tx('Теперь закройте оплаченные заявки: «Закрыть оплаченные по выпискам».')].filter(Boolean).join(' ');
     review.value = null; open.value = false; reason.value = ''; confirmed.value = false;
     emit('changed', result);
@@ -178,7 +198,7 @@ async function commit() {
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>
     <section v-if="open" class="card ops-move-card" :aria-label="tx('Перенести операции на другой банк')">
       <h3>{{ tx('Перенести операции на другой банк') }}</h3>
-      <p class="sub">{{ tx('Операции, выписки и документы старого банка с выбранной даты перейдут на новый банк. Остаток старого банка на конец предыдущего дня перейдёт одной внутренней операцией; начальные остатки счетов не меняются.') }}</p>
+      <p class="sub">{{ subtitle }}</p>
       <div class="form-grid">
         <label>{{ tx('Старый банк') }}<select v-model="form.from_account_id" :disabled="busy">
           <option v-for="a in sources" :key="a.id" :value="a.id">{{ a.name }} · {{ a.currency }}</option></select></label>
@@ -195,11 +215,13 @@ async function commit() {
       <label v-if="shown.align" class="check"><input type="checkbox" :checked="form.align === true" :disabled="busy" @change="setOption('align', $event.target.checked)">
         {{ tx('Привести начальный остаток «{new}» к выписке: {old} → {new_value}', {new: alignOption.account || target?.name || '',
           old: money(alignOption.before), new_value: money(alignOption.after)}) }}</label>
+      <p v-if="alignProblem" class="sub" role="note">{{ itemText(alignProblem, tx, currency) }}</p>
       <label v-if="shown.drop" class="check"><input type="checkbox" :checked="form.drop === true" :disabled="busy" @change="setOption('drop', $event.target.checked)">
         {{ tx('Удалить черновики-копии выписки на старом банке: {count}', {count: draftOption.count ?? 0}) }}</label>
       <p v-if="source && !targets.length" class="warning" role="status">{{ tx('Нет действующего банковского счёта в {currency} этой компании.', {currency: source.currency}) }}</p>
       <div class="form-actions"><button type="button" class="secondary" :disabled="busy" @click="open = false">{{ tx('Закрыть') }}</button>
         <button type="button" :disabled="busy || !ready" @click="check">{{ busy && !review ? tx('Проверяем…') : tx('Проверить перенос') }}</button></div>
+      <p v-if="stale && !review" class="notice" role="status">{{ tx('Отметка изменена: проверьте перенос заново.') }}</p>
 
       <template v-if="review">
         <div v-if="review.blockers.length" class="error" role="alert">
@@ -230,11 +252,20 @@ async function commit() {
             <li>{{ tx('Полученных поступлений: {count}', {count: moves.receipts?.length ?? 0}) }}</li>
             <li v-if="moves.cash_fundings?.length || moves.conversions?.length">{{ tx('Получений наличных: {fundings}, конвертаций: {conversions}', {fundings: moves.cash_fundings?.length ?? 0, conversions: moves.conversions?.length ?? 0}) }}</li>
             <li>{{ tx('Новых расходов: {count}', {count: review.new_expenses ?? 0}) }}</li>
+            <li>{{ tx('Новых поступлений: {count}', {count: review.new_incomes ?? 0}) }}</li>
           </ul>
           <ul v-if="moves.approved_requests?.some(r => r.link_ledger_ids?.length)" class="sub">
             <li v-for="r in moves.approved_requests.filter(r => r.link_ledger_ids?.length)" :key="r.id">{{ tx('{number}: списание уже учтено выпиской (операция № {ids}) — после переноса закройте заявку по выписке.', {number: r.number, ids: r.link_ledger_ids.join(', ')}) }}</li>
           </ul>
         </details>
+        <section v-if="posted.length" class="ops-move-block warning" role="status" :aria-label="tx('Новые операции по выписке нового банка')">
+          <h4>{{ tx('Новые операции по выписке нового банка') }}</h4>
+          <p>{{ tx('Загрузка не провела эти строки из-за другого начального остатка; после его приведения перенос проведёт их по правилам загрузки. Это новые операции учёта.') }}</p>
+          <ul><li v-for="item in posted" :key="item.batch_id">{{ tx('Выписка № {id} за {from} — {to}', {id: item.batch_id, from: dateRu(item.period_from), to: dateRu(item.period_to)}) }}:
+            {{ tx('поступлений {incomes} на {credit}; расходов {expenses}, комиссий {fees}, процентов {interest} на {debit}', {incomes: item.incomes ?? 0,
+              credit: money(item.credit_amount), expenses: item.expenses ?? 0, fees: item.fees ?? 0, interest: item.interest ?? 0,
+              debit: money(item.debit_amount)}) }}<template v-if="item.linked"> · {{ tx('связано с операциями: {count}', {count: item.linked}) }}</template></li></ul>
+        </section>
         <p v-if="moves.ledger?.unallocated_debits > 0" class="ops-move-next" role="note">{{ tx('После переноса откройте «Закрыть оплаченные по выпискам»: списаний «Не распределено» среди переносимых — {count}.', {count: moves.ledger.unallocated_debits}) }}</p>
         <section v-if="links" class="ops-move-block" :aria-label="tx('Связь с выпиской нового банка')">
           <h4>{{ tx('Связь с выпиской нового банка') }}</h4>
@@ -252,6 +283,10 @@ async function commit() {
           <div v-if="links.unlinked_lines?.length" class="warning" role="status">
             <p>{{ tx('Строки выписки нового банка, которые нужно сопоставить вручную: {count}', {count: links.totals?.unlinked_lines ?? links.unlinked_lines.length}) }}</p>
             <ul><li v-for="item in links.unlinked_lines" :key="item.line_id">{{ tx('Строка {line} выписки № {batch}', {line: item.line, batch: item.batch_id}) }} · {{ dateRu(item.date) }} · {{ money(item.amount) }} · {{ item.counterparty }}</li></ul>
+          </div>
+          <div v-if="links.released_lines?.length" class="notice" role="status">
+            <p>{{ tx('Строки, которые больше не повторяют ручные операции (их операции связаны с другими строками): {count}. Их проведёт «Повторная проверка выписки».', {count: links.totals?.released_lines ?? links.released_lines.length}) }}</p>
+            <ul><li v-for="item in links.released_lines" :key="item.line_id">{{ tx('Строка {line} выписки № {batch}', {line: item.line, batch: item.batch_id}) }} · {{ dateRu(item.date) }} · {{ money(item.amount) }} · {{ item.counterparty }}</li></ul>
           </div>
         </section>
         <section v-if="review.opening_change" class="ops-move-block">
@@ -308,7 +343,7 @@ async function commit() {
 
         <details v-if="review.statements?.length" class="ops-move-block">
           <summary>{{ tx('Выписки: {count}', {count: review.statements.length}) }}</summary>
-          <ul><li v-for="item in review.statements" :key="item.id">{{ tx('Выписка № {id} за {from} — {to}', {id: item.id, from: dateRu(item.period_from), to: dateRu(item.period_to)}) }}<template v-if="item.moved"> · {{ tx('переходит на новый банк') }}</template>
+          <ul><li v-for="item in review.statements" :key="item.id">{{ tx('Выписка № {id} за {from} — {to}', {id: item.id, from: dateRu(item.period_from), to: dateRu(item.period_to)}) }}<template v-if="item.moved"> · {{ tx('переходит на новый банк') }}</template><template v-if="item.counterpart"> · {{ tx('второй счёт перевода') }}</template>
             · {{ tx('было') }}: {{ stateLabel(item.before) }} · {{ tx('станет') }}: {{ stateLabel(item.after) }}</li></ul>
         </details>
 

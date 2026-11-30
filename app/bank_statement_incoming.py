@@ -40,6 +40,9 @@ def _key(line):
     return (line.account_id, line.date, line.amount, line.correspondent_inn)
 
 
+CREDIT_STATUSES = ('review', 'reviewed', 'income_candidate', 'income_matched_candidate')
+
+
 def classify_incoming(s, batch, lines, account, user, income_category_id=None, unallocated=False, *, rule_context=None):
     """Return a non-mutating decision for each eligible incoming line.
 
@@ -58,8 +61,7 @@ def classify_incoming(s, batch, lines, account, user, income_category_id=None, u
         raise HTTPException(409, 'Счёт или валюта изменились. Проверьте выписку.')
     opening_ok = opening_matches(s, batch, account)
     rule_context = rule_context if rule_context is not None else load_rules(s, account.company_id)
-    rows = [line for line in lines if line.direction == 'in'
-            and line.status in ('review', 'reviewed', 'income_candidate', 'income_matched_candidate')]
+    rows = [line for line in lines if line.direction == 'in' and line.status in CREDIT_STATUSES]
     current_ids = {line.id for line in lines}
     candidate_ids = {line.id for line in rows}
     bank_rows = list(s.scalars(select(BankStatementLine).join(BankStatementBatch,
@@ -189,12 +191,17 @@ def classify_incoming(s, batch, lines, account, user, income_category_id=None, u
                       receipt_id=receipt.id if receipt else None)
     # 2.41.3: an income or own transfer recorded by hand on another bank card of the company (same amount, ±10 days,
     # not linked to any statement) is not posted a second time; a link to this card's own row is kept.
+    # The pairing with manual rows is one to one among the open credits (review included); the stored reason is 'stored'.
     held = [line for line in rows if decisions[line.id]['status'] in ('income_candidate', 'review')]
     if held:
-        from .bank_statement_other_card import manual_elsewhere
-        for line_id, found in manual_elsewhere(s, account, held, user, owner_inn=batch.owner_inn).items():
-            decisions[line_id] = {'status': 'review', 'reason': found['reason'], 'category_id': None,
-                                  'receipt_id': None, 'ledger_id': None, 'other_card': True}
+        from .bank_statement_other_card import batch_lines, manual_elsewhere
+        others = batch_lines(s, batch, 'in', CREDIT_STATUSES, decisions)
+        found = manual_elsewhere(s, account, held + others, user, owner_inn=batch.owner_inn)
+        for line in held:
+            if line.id in found:
+                decisions[line.id] = {'status': 'review', 'reason': found[line.id]['reason'], 'category_id': None,
+                                      'receipt_id': None, 'ledger_id': None, 'other_card': True,
+                                      'other_card_reason': found[line.id]['stored']}
     # One pre-existing transaction cannot satisfy two different bank lines.
     ledger_counts = Counter(item['ledger_id'] for item in decisions.values()
                             if item['ledger_id'] is not None)

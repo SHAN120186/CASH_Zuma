@@ -613,7 +613,7 @@ test('the 2.41.3 helpers: the body flags, the ticks shown and the labels', () =>
   assert.equal(linkBasis('other', tx), '');
 });
 
-test('the ticks come with the check: linking is ticked by default and every tick checks the move again', async t => {
+test('the ticks come with the check: linking is ticked by default and a changed tick needs a new check', async t => {
   const previous = lang.value;
   setLang('ru');
   t.after(() => setLang(previous));
@@ -642,17 +642,26 @@ test('the ticks come with the check: linking is ticked by default and every tick
   assert.ok(label('Удалить черновики-копии выписки на старом банке: 2'));
   assert.equal(view.state.form.align, false, 'not ticked by default');
   assert.equal(view.state.form.drop, false, 'not ticked by default');
-  await view.state.setOption('drop', true);
+  // A tick only drops the old check (the dry run with the opening alignment posts lines and is slow): the button checks.
+  view.state.setOption('drop', true);
   await settle();
-  await view.state.setOption('align', true);
+  assert.equal(calls.length, 2, 'no dry run on a tick');
+  assert.equal(view.state.review, null);
+  assert.match(text(view.container), /Отметка изменена: проверьте перенос заново\./);
+  view.state.setOption('align', true);
+  await settle();
+  assert.equal(calls.length, 2);
+  await view.state.check();
+  await settle();
+  assert.equal(calls.length, 3);
+  assert.deepEqual(body(calls[2]), {...body(calls[1]), align_target_opening: true, delete_source_drafts: true});
+  assert.doesNotMatch(text(view.container), /Отметка изменена/);
+  // An untick is kept: the next check does not tick it again.
+  view.state.setOption('link', false);
+  await view.state.check();
   await settle();
   assert.equal(calls.length, 4);
-  assert.deepEqual(body(calls[3]), {...body(calls[1]), align_target_opening: true, delete_source_drafts: true});
-  // An untick is kept: the next check does not tick it again.
-  await view.state.setOption('link', false);
-  await settle();
-  assert.equal(calls.length, 5);
-  assert.equal(body(calls[4]).link_statement, false);
+  assert.equal(body(calls[3]).link_statement, false);
   assert.equal(view.state.form.link, false);
   // Other dates are another statement and other drafts: the ticks are chosen again.
   view.state.form.check_date = '2026-10-19';
@@ -706,6 +715,82 @@ test('the check shows the links with their dates, what is not linked, the openin
   assert.match(notice, /Удалено черновиков-копий: 2\./);
 });
 
+test('the check shows the new operations of the opening alignment, the released lines and why the opening stays', async t => {
+  const previous = lang.value;
+  setLang('ru');
+  t.after(() => setLang(previous));
+  const posted = [{batch_id: 7, period_from: '2026-10-05', period_to: '2026-10-20', posted: 3, linked: 1, debits: 1, credits: 2,
+    incomes: 2, expenses: 0, fees: 1, interest: 0, credit_amount: '5300.00', debit_amount: '10.00'}];
+  const released = {...linked, unlinked_lines: [], manual: 1, totals: {unlinked_rows: 1, unlinked_lines: 0, released_lines: 1},
+    released_lines: [{line_id: 505, batch_id: 7, line: 8, date: '2026-10-13', direction: 'in', amount: '300.00',
+      document_number: 'PP-778', counterparty: 'Other Buyer LLC'}]};
+  const checked = {...review, options, links: released, opening_change: opening, deleted_drafts: [], posted,
+    new_expenses: 1, new_incomes: 2};
+  let finish;
+  const api = url => url.endsWith('/preview') ? Promise.resolve(checked) : new Promise(resolve => {finish = resolve;});
+  const view = await filled(api);
+  t.after(view.unmount);
+  const subtitle = () => text(find(view.container, node => node.tag === 'p' && node.props?.class === 'sub'));
+  assert.equal(subtitle(), 'Операции, выписки и документы старого банка с выбранной даты перейдут на новый банк. Остаток старого '
+    + 'банка на конец предыдущего дня перейдёт одной внутренней операцией. Начальные остатки счетов не меняются.');
+  Object.assign(view.state.form, {keep: true, align: true});
+  await settle();
+  assert.equal(subtitle(), 'Операции, выписки и документы старого банка с выбранной даты перейдут на новый банк. Остаток старого '
+    + 'банка остаётся на нём. Начальный остаток нового банка станет равным остатку его выписки на дату переноса.');
+  await view.state.check();
+  await settle();
+  const page = text(view.container);
+  assert.match(page, /Новых расходов: 1/);
+  assert.match(page, /Новых поступлений: 2/);
+  assert.match(page, /Новые операции по выписке нового банка/);
+  assert.match(page, /Это новые операции учёта\./);
+  assert.match(page, /Выписка № 7 за 05\.10\.2026 — 20\.10\.2026:\s+поступлений 2 на 5\s300 UZS; расходов 0, комиссий 1, процентов 0 на 10 UZS · связано с операциями: 1/);
+  assert.match(page, /Строки, которые больше не повторяют ручные операции \(их операции связаны с другими строками\): 1\. Их проведёт «Повторная проверка выписки»\./);
+  assert.match(page, /Строка 8 выписки № 7 · 13\.10\.2026 · 300 UZS · Other Buyer LLC/);
+  assert.doesNotMatch(page, /которые нужно сопоставить вручную/);
+  setLang('uz');
+  await settle();
+  assert.doesNotMatch(text(view.container), /[А-Яа-яЁё]/);
+  setLang('ru');
+  await settle();
+  view.state.reason = reason;
+  view.state.confirmed = true;
+  await settle();
+  const sent = view.state.commit();
+  await settle();
+  finish({...result, posted, new_expenses: 1, new_incomes: 2});
+  await sent;
+  await settle();
+  assert.match(text(view.container), /Проведено строк выписки нового банка: поступлений 2, списаний 1\./);
+});
+
+test('the opening that cannot be aligned is explained without the tick', async t => {
+  const previous = lang.value;
+  setLang('ru');
+  t.after(() => setLang(previous));
+  const problem = {code: 'opening_rows', template: TEMPLATES.opening_rows, text: 'server text', items: [],
+    params: {account: 'New synthetic bank', cutoff: '05.10.2026', count: '1'}};
+  const refused = {...options, align_target_opening: {available: false, account: 'New synthetic bank', before: '15.00',
+    after: null, problem: 'opening_rows', problem_item: problem}};
+  const none = {...options, align_target_opening: {available: false, problem: 'opening_no_statement',
+    problem_item: {...problem, code: 'opening_no_statement', template: TEMPLATES.opening_no_statement}}};
+  let answer = refused;
+  const view = await filled(() => Promise.resolve({...review, options: answer, posted: []}));
+  t.after(view.unmount);
+  await view.state.check();
+  await settle();
+  assert.equal(view.state.shown.align, false);
+  assert.match(text(view.container), /Начальный остаток «New synthetic bank» не меняется: на новом банке есть операции до 05\.10\.2026: 1\./);
+  setLang('uz');
+  await settle();
+  assert.match(text(view.container), /«New synthetic bank» boshlang‘ich qoldig‘i o‘zgarmaydi/);
+  setLang('ru');
+  answer = none;
+  await view.state.check();
+  await settle();
+  assert.doesNotMatch(text(view.container), /не к чему привести/, 'no statement: nothing to explain');
+});
+
 test('the 2.41.3 texts translate, the guard reasons of statement lines included', () => {
   const previous = lang.value;
   try {
@@ -722,5 +807,11 @@ test('the 2.41.3 texts translate, the guard reasons of statement lines included'
       assert.match(translated, /«Old synthetic bank» hisobiga 07\.10\.2026 sanada qo‘lda kiritilgan/, reason);
       assert.doesNotMatch(translated, /[А-Яа-яЁё]/, reason);
     }
+    // A long card name is shortened by the server (at most 40 characters, «…»): the stored reason is never cut.
+    const long = 'Старый банк синтетический с очень длинн…';
+    assert.match(tx(`Это поступление уже внесено вручную на «${long}» 07.10.2026: строка оставлена на проверке, чтобы не учесть его дважды.`),
+      /^Bu tushum «Старый банк синтетический с очень длинн…» hisobiga 07\.10\.2026 sanada qo‘lda kiritilgan/);
+    assert.doesNotMatch(tx('Ручная операция, которую повторяла строка, связана при переносе с другой строкой выписки: проведите строку повторной проверкой выписки.'),
+      /[А-Яа-яЁё]/);
   } finally {setLang(previous);}
 });
