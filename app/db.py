@@ -222,6 +222,9 @@ class PaymentRequest(Base):
     route_at = Column(DateTime, nullable=True)
     # None marks old rows awaiting a safe, one-time author-role snapshot.
     finance_author = Column(Boolean, nullable=True, default=None)
+    # 2.43.0: дата оплаты, которую назначил согласующий (финансовый директор или директор) при утверждении или
+    # переносе без нового согласования. До неё ручной «Факт оплаты» закрыт; None — без ограничения, как раньше.
+    pay_from = Column(Date, nullable=True)
     __mapper_args__ = {'version_id_col': version}
 
 class Receipt(Base):
@@ -755,7 +758,7 @@ def initialize():
         for name,definition in [('version','INTEGER NOT NULL DEFAULT 1'),('last_editor_id','INTEGER REFERENCES users(id)'),('priority',"VARCHAR(12) NOT NULL DEFAULT 'normal'"),
                                 ('approved_at','TIMESTAMP'),('approved_overrun','BIGINT'),('checked_by','INTEGER REFERENCES users(id)'),
                                 ('checked_at','TIMESTAMP'),('route_policy','VARCHAR(10)'),('route_threshold','BIGINT'),('route_at','TIMESTAMP'),
-                                ('finance_author','BOOLEAN'),
+                                ('finance_author','BOOLEAN'),('pay_from','DATE'),
                                 ('department',"VARCHAR(30) NOT NULL DEFAULT ''"),('counterparty_inn',"VARCHAR(20) NOT NULL DEFAULT ''")]:
             if name not in columns:conn.execute(text(f'ALTER TABLE payment_requests ADD COLUMN {name} {definition}'))
         audit_columns={c['name'] for c in inspect(conn).get_columns('audit_log')}

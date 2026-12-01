@@ -54,8 +54,11 @@ const canUpload = kind => can('documents') && (!closingOnly.value || kind === 'o
 
 async function load(afterAction = false) {
   try {
+    const shownDate = r.value?.date;
     r.value = await props.api(`/api/requests/${props.id}`);
     if (!options.value.some(o => o[0] === decision.value.action)) decision.value = {action: options.value[0]?.[0] || '', note: '', date: r.value.date};
+    // 2.43.0: дата, которую сотрудник не менял, следует за заявкой (иначе повтор после обновления вернул бы прежнюю дату).
+    else if (decision.value.date === shownDate || !decision.value.date) decision.value.date = r.value.date;
   } catch (e) {
     // Действие закрыло заявку для этого сотрудника (например, плательщик вернул её финансовому директору):
     // карточка закрывается, список обновляется, прежние кнопки не остаются.
@@ -160,7 +163,7 @@ async function decide() {
     } finally { busy.value = false; }
     return;
   }
-  const ok = await run(() => props.api(`/api/requests/${r.value.id}/decision`, json({action, note, date: action === 'reschedule' ? date : null, version: r.value.version})),
+  const ok = await run(() => props.api(`/api/requests/${r.value.id}/decision`, json({action, note, date: action === 'reschedule' || (action === 'approve' && date && date !== r.value.date) ? date : null, version: r.value.version})),
     action === 'return' ? N_('Заявка возвращена на доработку.') : N_('Решение сохранено.'));
   if (ok) { decision.value = {action: options.value[0]?.[0] || '', note: '', date: r.value?.date || ''}; }
 }
@@ -193,6 +196,8 @@ function remove(doc) {
 
 const when = s => s ? formatDate(new Date(s.replace(' ', 'T') + (/[zZ]|[+-]\d\d:?\d\d$/.test(s) ? '' : 'Z')), {timeZone: 'Asia/Tashkent', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit'}) : '';
 const dateRu = d => d ? d.split('-').reverse().join('.') : '';
+// 2.43.0: сегодняшняя дата в часовом поясе браузера — только подсказка полю; дату проверяет сервер.
+const today = (() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; })();
 // Комментарии в истории — текст сотрудников; переводится только автоматическая причина формы.
 const noteText = detail => { const note = historyNote(detail); return note === RETRY_REASON ? tx(note) : note; };
 
@@ -290,19 +295,23 @@ onUnmounted(() => document.removeEventListener('keydown', onKey));
           <button v-if="can('edit')" type="button" class="secondary" :disabled="busy" @click="emit('edit', r)">{{ tx('Изменить') }}</button>
           <button v-if="can('submit')" type="button" :disabled="busy || missing.length > 0" @click="submit">{{ tx('Отправить на согласование') }}</button>
           <button v-if="can('pay')" type="button" :disabled="busy" @click="emit('record-payment', r)">{{ tx('Факт оплаты') }}</button>
+          <button v-else-if="can('pay_wait') && r.pay_wait" type="button" disabled :title="tx('Дату оплаты назначил согласующий. Перенести её может финансовый директор или директор.')">{{ tx('Можно оплатить с {date}', {date: dateRu(r.pay_wait)}) }}</button>
           <button v-if="can('change_bank') && !changingBank" type="button" class="secondary" :disabled="busy" @click="changingBank = true; notice = ''">{{ tx('Сменить банк оплаты') }}</button>
         </div>
         <PaymentAccountDialog v-if="changingBank && can('change_bank')" :api="api" :request="r" :accounts="accounts"
           @busy="busy = $event" @done="bankChanged" @cancel="changingBank = false" @stale="bankStale" />
-        <RequestBankMatches v-if="can('pay') && r.channel === 'bank'" :api="api" :request="r" :money="money" @busy="busy = $event" @changed="treasuryChanged" />
+        <RequestBankMatches v-if="(can('pay') || can('pay_wait')) && r.channel === 'bank'" :api="api" :request="r" :money="money" @busy="busy = $event" @changed="treasuryChanged" />
 
         <form v-if="options.length" class="rq-decision card" @submit.prevent="decide">
           <h3>{{ tx('Решение') }}</h3>
           <div class="form-grid">
             <label>{{ tx('Действие') }}<select v-model="decision.action" required><option v-for="o in options" :key="o[0]" :value="o[0]">{{ o[1] }}</option></select></label>
-            <label v-if="decision.action === 'reschedule'">{{ tx('Новая дата') }}<input v-model="decision.date" type="date" :min="minDue(rules, r.priority)" required></label>
+            <label v-if="decision.action === 'reschedule'">{{ tx('Новая дата') }}<input v-model="decision.date" type="date" :min="today" required></label>
+            <label v-if="decision.action === 'approve'">{{ tx('Дата оплаты (можно перенести)') }}<input v-model="decision.date" type="date" :min="decision.date === r.date ? null : today"></label>
             <label class="wide">{{ needsComment ? tx('Комментарий (обязательно, от 10 символов)') : tx('Комментарий') }}<textarea v-model="decision.note" :minlength="needsComment ? 10 : 0" :required="needsComment" maxlength="2000"></textarea></label>
           </div>
+          <p v-if="decision.action === 'approve' && decision.date && decision.date !== r.date" class="sub">{{ tx('Заявка будет утверждена с датой оплаты {date}. «Факт оплаты» у плательщика откроется в эту дату.', {date: dateRu(decision.date)}) }}</p>
+          <p v-if="decision.action === 'reschedule'" class="sub">{{ tx('Финансовый директор и директор переносят дату без нового согласования: заявка остаётся в своём статусе, «Факт оплаты» откроется в новую дату. Свою заявку и перенос администратором сайт возвращает на согласование.') }}</p>
           <p v-if="decision.action === 'close'" class="sub">{{ tx('Закрытие без оплаты безвозвратно удалит заявку, все её файлы и историю. Восстановление невозможно. Сначала укажите причину, затем подтвердите удаление.') }}</p>
           <div class="form-actions"><button type="submit" :disabled="busy">{{ busy ? tx('Сохраняем…') : tx('Подтвердить решение') }}</button></div>
         </form>

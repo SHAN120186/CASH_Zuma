@@ -369,7 +369,18 @@ def overrun(b):
 def clear_approval(r,keep_check=False):
     """Любой возврат или правка снимает утверждение целиком, включая проверку бухгалтера."""
     r.approved_by=None;r.finance_approved_by=None;r.approved_at=None;r.approved_overrun=None
+    # 2.43.0: дата оплаты от согласующего (pay_from) здесь не снимается: она равна плановой дате заявки и действует,
+    # пока дату не изменит автор или администратор; следующий круг согласования подтверждает или меняет её.
     if not keep_check:r.checked_by=None;r.checked_at=None
+
+
+def pay_wait(r,day=None):
+    """2.43.0: дата, с которой откроется ручной «Факт оплаты», пока она не наступила; иначе None."""
+    day=day or today()
+    return r.pay_from if r.pay_from is not None and day<r.pay_from else None
+
+
+PAY_WAIT_TEXT='Оплата по заявке откроется {date}: эту дату оплаты назначил согласующий. Перенести её может финансовый директор или директор.'
 
 def local_date(moment):
     return moment.replace(tzinfo=timezone.utc).astimezone(clock.LOCAL_TZ).date()
@@ -380,7 +391,7 @@ def participants(r,include_check=True):
 # Действия, после которых сотрудник считается участником заявки навсегда, даже если
 # возврат или замена файла сняли согласования текущего круга.
 PARTICIPANT_ACTIONS=('Создана заявка','Изменена заявка','Действие по заявке: submit','Действие по заявке: check',
-                     'Действие по заявке: approve','Действие по заявке: reschedule','Добавлен документ заявки',
+                     'Действие по заявке: approve','Действие по заявке: reschedule','Действие по заявке: pay_date','Добавлен документ заявки',
                      'Новая версия документа заявки','Убран документ заявки')
 
 # До 2.14.0 файлы заявки журналировались отдельно: entity='request_document', detail начинается с 'request=<id>;'.
@@ -764,6 +775,9 @@ def request_json(s,r,accounts=None,categories=None,users=None,batch=None):
             'department_name_uz':next((x['name_uz'] for x in department_items if x['code']==r.department),''),
             'project':r.project,'decision_note':r.decision_note,
             'overdue':r.due_date<today() and r.status in ('pending','approved') and not (funding and funding.mode=='batch' and funding.state=='received'),
+            # 2.43.0: дата оплаты от согласующего и признак «оплата ещё не открыта» (для кнопки плательщика).
+            'pay_from':str(r.pay_from) if r.pay_from else None,
+            'pay_wait':str(r.pay_from) if r.status=='approved' and pay_wait(r) is not None else None,
             'budget':budget_json(b),'budget_card':budget_card(s,c.id,str(r.due_date)[:7],a.currency,0 if r.status=='paid' else external_amount,r.id,base_state=card_base)}
 
 def require_unused_conversion_document(s, account_ids, reference, day):
@@ -838,6 +852,10 @@ def post_ledger(s,u,data,*,bank_statement_fact=False,bank_statement_import=False
     if req:
         check_request_version(req,data.request_version)
         if req.status!='approved':raise HTTPException(409,'Оплатить можно только утверждённую заявку.')
+        # 2.43.0: до назначенной согласующим даты ручной факт оплаты закрыт. Списание, которое банк уже провёл
+        # (строка выписки), закрывает заявку и раньше: это свершившийся факт, а не решение плательщика.
+        if not (bank_statement_fact or bank_statement_import or executed_draft) and pay_wait(req) is not None:
+            raise HTTPException(409,PAY_WAIT_TEXT.format(date=req.pay_from.strftime('%d.%m.%Y')))
         funding=funding_for(s,req.id)
         if funding is not None:
             if funding.mode=='batch':

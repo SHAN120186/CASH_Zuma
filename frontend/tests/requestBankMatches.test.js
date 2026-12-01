@@ -98,5 +98,7 @@ test('a stale card answer refreshes the card and does not keep the old version',
 
 test('the request card shows the search only next to the bank payment action', () => {
   const source = fs.readFileSync(new URL('../src/requests/RequestCard.vue', import.meta.url), 'utf8');
-  assert.match(source, /<RequestBankMatches v-if="can\('pay'\) && r\.channel === 'bank'"[^>]*@changed="treasuryChanged"/);
+  // 2.43.0: the search also stays while the payment is closed only by the approver's date ('pay_wait'):
+  // a debit the bank already made is a fact and may be linked before that date.
+  assert.match(source, /<RequestBankMatches v-if="\(can\('pay'\) \|\| can\('pay_wait'\)\) && r\.channel === 'bank'"[^>]*@changed="treasuryChanged"/);
 });

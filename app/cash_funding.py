@@ -212,6 +212,11 @@ def _authorized(s,user,request,funding,action,*,batch=None):
         raise HTTPException(403,'Снятие из банка подтверждает расчётный бухгалтер, получение в кассу — кассир.')
     if request.status!='approved' or not route_complete(request):
         raise HTTPException(409,'Сначала заявка должна пройти все этапы согласования.')
+    if action=='withdraw':
+        # 2.43.0: снятие наличных под заявку — тоже решение плательщика: оно ждёт назначенной даты оплаты.
+        from .services import pay_wait,PAY_WAIT_TEXT
+        if pay_wait(request) is not None:
+            raise HTTPException(409,PAY_WAIT_TEXT.format(date=request.pay_from.strftime('%d.%m.%Y')))
     # The checking accountant may record the bank fact. Cash receiving is not
     # issuing a payment; its payer separation is checked on the final cash issue.
     if action=='withdraw' and user.id in all_participants(s,request,include_check=False,batch=batch):
