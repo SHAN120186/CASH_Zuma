@@ -897,8 +897,8 @@ const anchored = source => new RegExp('^' + source + '$');
 
 export const patterns = [
   [/^Бизнес-план (.+) · исходная модель 36 месяцев$/, '$1 biznes-rejasi · 36 oylik manba model'],
-  [/^Бюджет статьи на (\S+) превышен: перенос на этот месяц без нового согласования невозможен\. Пересмотрите бюджет или верните заявку на согласование\.$/,
-    '$1 uchun modda byudjeti oshib ketgan: bu oyga qayta kelishuvsiz koʻchirib boʻlmaydi. Byudjetni qayta koʻring yoki arizani kelishuvga qaytaring.'],
+  [/^Бюджет статьи на (\S+) превышен: перенос на этот месяц без нового согласования невозможен\. Пересмотрите бюджет, либо плательщик возвращает заявку финансовому директору и она утверждается заново с новой датой\.$/,
+    '$1 uchun modda byudjeti oshib ketgan: bu oyga qayta kelishuvsiz koʻchirib boʻlmaydi. Byudjetni qayta koʻring yoki toʻlovchi arizani moliya direktoriga qaytaradi va u yangi sana bilan qayta tasdiqlanadi.'],
   [/^Оплата по заявке откроется (\S+): эту дату оплаты назначил согласующий\. Перенести её может финансовый директор или директор\.$/,
     'Ariza boʻyicha toʻlov $1 da ochiladi: bu toʻlov sanasini kelishuvchi belgilagan. Uni moliya direktori yoki direktor koʻchira oladi.'],
   [/^Недостаточно фактических средств по учёту на счёте «(.+)» на (\S+): (\S+) (\S+)\. Требуется (\S+) (\S+)\. Проверьте поступления и списания в сверке с банком; повторное согласование не требуется\.$/, '«$1» hisobining $2 sanadagi hisob qoldig‘i yetarli emas: $3 $4. Kerak: $5 $6. Bank solishtiruvida kirim va chiqimlarni tekshiring; qayta tasdiqlash talab qilinmaydi.'],

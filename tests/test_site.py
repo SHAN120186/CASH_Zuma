@@ -2702,7 +2702,8 @@ class SiteTests(unittest.TestCase):
                 self.assertEqual((row['user'],row['role'],row['acting_for']),(user[0],user[1],user[2]),action)
             rid=self.request('600').json()['id'];self.assertEqual(self.check(rid).status_code,200)
             self.assertEqual(self.post(f'/api/requests/{rid}/decision',{'action':'reschedule','date':'2026-09-18','note':'Перенос по графику платежей'},*sub).status_code,200)
-            expect('Действие по заявке: reschedule',('sub_user','Финансовый директор','fin_main'))
+            # 2.43.0: ВрИО финансового директора переносит дату без нового согласования — отдельная запись журнала.
+            expect('Действие по заявке: pay_date',('sub_user','Финансовый директор','fin_main'))
             self.assertEqual(self.upload(rid,'other',*sub).status_code,200)
             expect('Добавлен документ заявки',('sub_user','Финансовый директор','fin_main'))
             body={**self.request_body('700'),'status':'draft','version':self.version_of(rid),'reason':'Уточнена сумма платежа'}

@@ -793,7 +793,7 @@ def decide(id:int,data:DecisionIn,request:Request):
                     # согласования возможен только в месяц, где бюджета статьи хватает.
                     if expense_amount(s,r):
                         b=budget_state(s,r.category_id,str(r.due_date)[:7],a.currency,expense_amount(s,r),r.id)
-                        if b['over']:raise HTTPException(409,f'Бюджет статьи на {str(r.due_date)[:7]} превышен: перенос на этот месяц без нового согласования невозможен. Пересмотрите бюджет или верните заявку на согласование.')
+                        if b['over']:raise HTTPException(409,f'Бюджет статьи на {str(r.due_date)[:7]} превышен: перенос на этот месяц без нового согласования невозможен. Пересмотрите бюджет, либо плательщик возвращает заявку финансовому директору и она утверждается заново с новой датой.')
                     r.approved_overrun=0
                     from .cash_funding import fee_budget
                     fee_budget(s,r,note,final=True)
