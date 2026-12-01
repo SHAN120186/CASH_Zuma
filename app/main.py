@@ -795,7 +795,14 @@ def decide(id:int,data:DecisionIn,request:Request):
                         b=budget_state(s,r.category_id,str(r.due_date)[:7],a.currency,expense_amount(s,r),r.id)
                         if b['over']:raise HTTPException(409,f'Бюджет статьи на {str(r.due_date)[:7]} превышен: перенос на этот месяц без нового согласования невозможен. Пересмотрите бюджет, либо плательщик возвращает заявку финансовому директору и она утверждается заново с новой датой.')
                     r.approved_overrun=0
-                    from .cash_funding import fee_budget
+                    from .cash_funding import fee_budget,funding_for
+                    funding=funding_for(s,r.id)
+                    if funding is not None and funding.fee_amount:
+                        # Комиссия снятия наличных: превышение её статьи в новом месяце тоже никто не принимал.
+                        bank=get(s,Account,funding.bank_account_id)
+                        extra=funding.fee_amount+(expense_amount(s,r) if funding.fee_category_id==r.category_id else 0)
+                        if budget_state(s,funding.fee_category_id,str(r.due_date)[:7],bank.currency,extra,r.id)['over']:
+                            raise HTTPException(409,f'Бюджет статьи на {str(r.due_date)[:7]} превышен: перенос на этот месяц без нового согласования невозможен. Пересмотрите бюджет, либо плательщик возвращает заявку финансовому директору и она утверждается заново с новой датой.')
                     fee_budget(s,r,note,final=True)
                 action_name='pay_date'
             else:

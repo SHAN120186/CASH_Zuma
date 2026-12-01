@@ -105,7 +105,8 @@ def request_actions(s, u, r, batch=None, director_limit=None):
         # 2.43.0: до даты оплаты, назначенной согласующим, «Факт оплаты» закрыт (карточка показывает дату).
         from .services import pay_wait
         if pay_wait(r) is not None:
-            actions=[a for a in actions if a!='pay']
+            # Отметка 'pay_wait' — плательщику: оплата закрыта только датой; привязка списания из выписки остаётся.
+            actions=[a for a in actions if a!='pay']+['pay_wait']
     if account is not None and account.kind=='card' and 'pay' in actions:
         # Оплата картой проводится в карточке: сумма, комиссия и остаток карты одним действием.
         actions=[a for a in actions if a!='pay']+['card_pay']

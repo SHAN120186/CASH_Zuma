@@ -295,12 +295,12 @@ onUnmounted(() => document.removeEventListener('keydown', onKey));
           <button v-if="can('edit')" type="button" class="secondary" :disabled="busy" @click="emit('edit', r)">{{ tx('Изменить') }}</button>
           <button v-if="can('submit')" type="button" :disabled="busy || missing.length > 0" @click="submit">{{ tx('Отправить на согласование') }}</button>
           <button v-if="can('pay')" type="button" :disabled="busy" @click="emit('record-payment', r)">{{ tx('Факт оплаты') }}</button>
-          <button v-else-if="r.pay_wait" type="button" disabled :title="tx('Дату оплаты назначил согласующий. Перенести её может финансовый директор или директор.')">{{ tx('Можно оплатить с {date}', {date: dateRu(r.pay_wait)}) }}</button>
+          <button v-else-if="can('pay_wait') && r.pay_wait" type="button" disabled :title="tx('Дату оплаты назначил согласующий. Перенести её может финансовый директор или директор.')">{{ tx('Можно оплатить с {date}', {date: dateRu(r.pay_wait)}) }}</button>
           <button v-if="can('change_bank') && !changingBank" type="button" class="secondary" :disabled="busy" @click="changingBank = true; notice = ''">{{ tx('Сменить банк оплаты') }}</button>
         </div>
         <PaymentAccountDialog v-if="changingBank && can('change_bank')" :api="api" :request="r" :accounts="accounts"
           @busy="busy = $event" @done="bankChanged" @cancel="changingBank = false" @stale="bankStale" />
-        <RequestBankMatches v-if="can('pay') && r.channel === 'bank'" :api="api" :request="r" :money="money" @busy="busy = $event" @changed="treasuryChanged" />
+        <RequestBankMatches v-if="(can('pay') || can('pay_wait')) && r.channel === 'bank'" :api="api" :request="r" :money="money" @busy="busy = $event" @changed="treasuryChanged" />
 
         <form v-if="options.length" class="rq-decision card" @submit.prevent="decide">
           <h3>{{ tx('Решение') }}</h3>

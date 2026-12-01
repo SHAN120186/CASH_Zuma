@@ -11,6 +11,7 @@ from datetime import date, timedelta
 from sqlalchemy import select
 
 import tests.test_site as base
+import tests.test_cash_funding as cash_funding
 import tests.test_treasury as treasury
 from app.db import Audit, PaymentRequest, unit
 
@@ -74,6 +75,8 @@ class PaymentDateTests(treasury.TreasuryTests):
         self.assertEqual((row['status'], row['date'], row['pay_from'], row['pay_wait']),
                          ('approved', str(self.later), str(self.later), str(self.later)))
         self.assertNotIn('pay', row['actions'], 'the pay button is closed until the date')
+        self.assertIn('pay_wait', row['actions'], 'the payer is told that only the date closes the payment')
+        self.assertNotIn('pay_wait', self.view(rid, self.stage_user('finance'))['actions'], 'not a payer: no mark')
         refused = self.pay(rid)
         self.assertEqual(refused.status_code, 409, refused.text)
         self.assertEqual(refused.json()['detail'], f'Оплата по заявке откроется {self.later:%d.%m.%Y}: эту дату оплаты назначил '
@@ -82,7 +85,7 @@ class PaymentDateTests(treasury.TreasuryTests):
         # On the date the button opens and the payment goes through.
         self.move_clock(self.later)
         row = self.view(rid)
-        self.assertEqual((row['pay_wait'], 'pay' in row['actions']), (None, True))
+        self.assertEqual((row['pay_wait'], 'pay' in row['actions'], 'pay_wait' in row['actions']), (None, True, False))
         paid = self.pay(rid, day=self.later)
         self.assertEqual(paid.status_code, 200, paid.text)
         self.assertEqual(self.stored(rid)[0], 'paid')
@@ -241,8 +244,63 @@ class PaymentDateTests(treasury.TreasuryTests):
         self.assertEqual((row['pay_wait'], 'pay' in row['actions']), (str(self.later), False))
 
 
+class PaymentDateCashTests(PaymentDateTests, cash_funding.CashFundingTests):
+    """Наличные через банк: комиссия снятия и её бюджет при переносе даты."""
+
+    def cash_approved(self, same_article=False):
+        rid = self.cash_request(submit=False)
+        if same_article:
+            body = self.request_body('990000', account=self.cash)
+            body['cash_funding'] = {'bank_account_id': self.acc, 'gross_amount': '1000000', 'fee_percent': '1',
+                                    'fee_category_id': self.cat}
+            body.update(status='draft', reason='Комиссия на статье заявки', version=self.version_of(rid))
+            edited = self.client.put(f'/api/requests/{rid}', json=body, headers=self.h)
+            self.assertEqual(edited.status_code, 200, edited.text)
+        self.submitted(rid, ('internal', 'contract'))
+        self.assertEqual(self.check(rid).status_code, 200)
+        return rid
+
+    def next_month_day(self):
+        return (self.today.replace(day=28) + timedelta(days=4)).replace(day=1) + timedelta(days=5)
+
+    def limit(self, month, amount, category):
+        response = self.post('/api/budgets', {'category_id': category, 'month': month, 'currency': 'UZS', 'amount': amount,
+                                              'mode': 'soft', 'reason': 'Синтетический лимит следующего месяца'})
+        self.assertEqual(response.status_code, 200, response.text)
+
+    def funding(self, rid):
+        from app.db import CashFunding
+        with unit() as s:
+            f = s.scalar(select(CashFunding).where(CashFunding.request_id == rid))
+            r = s.get(PaymentRequest, rid)
+            return r.status, r.due_date, r.pay_from, r.approved_overrun, f.approved_fee_month, f.approved_fee_overrun
+
+    def test_a_move_into_a_month_over_the_fee_budget_needs_a_new_approval(self):
+        """The withdrawal fee has its own article: nobody accepted its overrun in the new month either."""
+        for same_article in (False, True):
+            rid = self.cash_approved(same_article)
+            day = self.next_month_day()
+            # The request fits the month exactly where it shares the article; only the fee does not.
+            self.limit(str(day)[:7], '990000' if same_article else '100', self.cat if same_article else self.fee_cat)
+            self.assertEqual(self.approve_all(rid).status_code, 200)
+            before = self.funding(rid)
+            refused = self.decide(rid, 'reschedule', note='Перенос на следующий месяц', date=str(day))
+            self.assertEqual(refused.status_code, 409, (same_article, refused.text))
+            self.assertIn('перенос на этот месяц без нового согласования невозможен', refused.json()['detail'])
+            self.assertEqual(self.funding(rid), before, 'nothing changes: no overrun is accepted by the move')
+
+    def test_the_cash_withdrawal_waits_for_the_date_too(self):
+        rid = self.cash_approved()
+        self.assertEqual(self.approve_all(rid, note='Позже', date=str(self.later)).status_code, 200)
+        row = self.view(rid)
+        self.assertNotIn('cash_withdraw', row['actions'])
+        self.assertEqual(row['pay_wait'], str(self.later))
+
+
 def load_tests(loader, tests, pattern):
-    return unittest.TestSuite(PaymentDateTests(name) for name in PaymentDateTests.__dict__ if name.startswith('test_'))
+    return unittest.TestSuite([*(PaymentDateTests(name) for name in PaymentDateTests.__dict__ if name.startswith('test_')),
+                               *(PaymentDateCashTests(name) for name in PaymentDateCashTests.__dict__
+                                 if name.startswith('test_'))])
 
 
 def tearDownModule():
