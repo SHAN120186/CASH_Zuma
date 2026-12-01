@@ -19,6 +19,7 @@ from sqlalchemy import String, cast, or_, select
 
 from .bank_statement_api import REQUEST_ID, _can_read_requests, _ledger_edit_token
 from .bank_statement_guard import accounted_line_ids
+from .bank_statement_line_group import payee_inns, pays_inn
 from .bank_statement_models import BankStatementBatch, BankStatementLine
 from .bank_statement_unallocated import category_id as unallocated_id
 from .db import Account, Audit, CashFunding, Category, Ledger, PaymentRequest, now, unit
@@ -164,7 +165,8 @@ def _strict_counts(lines, requests):
     per_line, per_request = Counter(), Counter()
     for line in lines:
         numbers = None
-        for req in index.get((line.amount, line.correspondent_inn), ()):
+        # 2.44.0: a payment through the treasury is addressed to the payee named in its purpose.
+        for req in [req for inn in sorted(payee_inns(line)) for req in index.get((line.amount, inn), ())]:
             numbers = _request_ids(line) if numbers is None else numbers
             if not numbers or numbers == {req.id}:
                 per_line[line.id] += 1
@@ -220,8 +222,8 @@ def _candidates(s, user, batch, account, ctx=None):
     for line, entry in offered:
         numbers = _request_ids(line)
         for req in requests:
-            if req.id in visible and ((req.amount == line.amount and req.counterparty_inn
-                                       and req.counterparty_inn == line.correspondent_inn) or req.id in numbers):
+            if req.id in visible and ((req.amount == line.amount and pays_inn(line, req.counterparty_inn))
+                                      or req.id in numbers):
                 pairs.append((line, entry, req))
     if not pairs:
         return []
@@ -260,7 +262,7 @@ def _candidates(s, user, batch, account, ctx=None):
             reason = 'Номер заявки в назначении не совпадает.'
         elif req.amount != line.amount:
             reason = 'Сумма заявки не совпадает со списанием.'
-        elif not req.counterparty_inn or req.counterparty_inn != line.correspondent_inn:
+        elif not pays_inn(line, req.counterparty_inn):
             reason = 'ИНН получателя заявки не совпадает с выпиской.'
         elif entry.category_id not in {unknown, req.category_id}:
             reason = 'Правило уже назначило списанию другую статью. Привязка недоступна.'

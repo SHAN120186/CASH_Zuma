@@ -11,6 +11,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from tests.test_bank_statement_unallocated_out import UnallocatedOutTests
+from app.bank_statement_suspense import REQUEST_OTHER_BANK
 from app.bank_statement_unallocated_out import classify_unallocated_out, process_unallocated_out
 from app.db import Account, Category, Ledger, PaymentRequest
 from app.db import unit
@@ -33,15 +34,16 @@ class PaymentGuardTests(UnallocatedOutTests):
         s.flush()
         return req
 
-    def test_open_request_on_another_bank_keeps_the_debit_in_review(self):
+    def test_open_request_on_another_bank_posts_the_debit_to_sort_and_a_paid_one_keeps_it_in_review(self):
         with unit(True) as s:
             batch, lines, account, user, cat = self.prepare_out(s)
             line = lines[0]
             old = self.other_bank(s, account)
             req = self.request_on(s, user, old, cat)
+            # 2.44.0: the money left this bank, so the debit is posted «На разбор»; the request is linked after its bank is changed.
             decision = classify_unallocated_out(s, batch, lines, account, user, cat.id)[line.id]
-            self.assertEqual(decision['status'], 'review')
-            self.assertIn(f'CF-{req.id:05d} на другом банковском счёте', decision['reason'])
+            self.assertEqual((decision['status'], decision['suspense_hint'], decision['category_id']),
+                             ('outgoing_candidate', REQUEST_OTHER_BANK, cat.id))
             # Оплаченная без подтверждения выпиской своего банка — по-прежнему держит строку на проверке.
             req.status = 'paid'
             s.flush()
@@ -73,10 +75,15 @@ class PaymentGuardTests(UnallocatedOutTests):
             self.assertEqual(refused.exception.status_code, 409)
             self.assertIn(f'операция № {entry.id}', refused.exception.detail)
             self.assertIn('Заявки, уже оплаченные банком', refused.exception.detail)
-            # Утверждена позже списания — это не та оплата.
+            # 2.44.0: утверждена позже списания — списание «На разбор» всё равно может быть этой оплатой
+            # (банк заплатил раньше): ручной факт отклоняется с подсказкой вернуть строку на проверку.
             req.approved_at = datetime.combine(lines[0].date + timedelta(days=1), datetime.min.time())
             s.flush()
-            self.assertIsNone(posted_statement_debit(s, req))
+            self.assertEqual(posted_statement_debit(s, req)[0].id, entry.id)
+            with self.assertRaises(HTTPException) as early:
+                refuse_posted_statement_debit(s, req)
+            self.assertIn('раньше утверждения заявки', early.exception.detail)
+            self.assertIn('Вернуть на проверку', early.exception.detail)
             req.approved_at = datetime.combine(lines[0].date - timedelta(days=1), datetime.min.time())
             # Списанию поставили статью — это другой расход, защита его больше не учитывает.
             ordinary = s.scalar(select(Category).where(Category.company_id == self.company, Category.type == 'outcome',

@@ -23,16 +23,20 @@ def posted_statement_debit(s, req):
     account = get(s, Account, req.account_id)
     if account.kind != 'bank':
         return None
-    rows = s.execute(select(Ledger, Account.name).join(BankStatementLine, BankStatementLine.ledger_id == Ledger.id)
+    # 2.44.0: a payment through the State Treasury names the payee in its purpose, not as the correspondent.
+    from .bank_statement_line_group import TREASURY_INN, pays_inn
+    rows = s.execute(select(Ledger, Account.name, BankStatementLine).join(BankStatementLine, BankStatementLine.ledger_id == Ledger.id)
                      .join(BankStatementBatch, BankStatementBatch.id == BankStatementLine.batch_id)
                      .join(Account, Account.id == Ledger.account_id)
                      .join(Category, Category.id == Ledger.category_id)
                      .where(BankStatementBatch.status == 'committed', BankStatementLine.status == 'auto_outgoing_posted',
-                            BankStatementLine.direction == 'out', BankStatementLine.correspondent_inn == req.counterparty_inn,
+                            BankStatementLine.direction == 'out',
+                            or_(BankStatementLine.correspondent_inn == req.counterparty_inn,
+                                BankStatementLine.correspondent_inn == TREASURY_INN,
+                                BankStatementLine.correspondent_account.like('23402%')),
                             Account.company_id == account.company_id, Account.kind == 'bank',
                             Account.currency == account.currency, Ledger.kind == 'out', Ledger.amount == req.amount,
                             Ledger.request_id.is_(None), Ledger.receipt_id.is_(None), Ledger.reversal_of.is_(None),
-                            Ledger.date >= local_date(req.approved_at),
                             or_(Category.activity == 'unclassified', Ledger.category_id == req.category_id))
                      .order_by(Ledger.date, Ledger.id)).all()
     if not rows:
@@ -46,10 +50,15 @@ def posted_statement_debit(s, req):
     allocated = set(s.scalars(select(Audit.entity_id).where(Audit.entity == 'ledger', Audit.entity_id.in_([str(i) for i in ids]),
                                                             Audit.action == 'Распределено банковское списание')))
     unclassified = {cid for cid in s.scalars(select(Category.id).where(Category.activity == 'unclassified'))}
-    for entry, name in rows:
-        if entry.id in gone or entry.id in reversed_ids:
+    for entry, name, line in rows:
+        if entry.id in gone or entry.id in reversed_ids or not pays_inn(line, req.counterparty_inn):
             continue
         if entry.category_id not in unclassified and str(entry.id) in allocated:
+            continue
+        # A debit before the approval with the request's own article (a rule put it there) is another payment.
+        # 2.44.0: one still waiting in «Не распределено» may be this very payment — the bank paid first, the request
+        # was approved later; recording the fact by hand would count the money twice.
+        if entry.date < local_date(req.approved_at) and entry.category_id not in unclassified:
             continue
         return entry, name
     return None
@@ -60,6 +69,12 @@ def refuse_posted_statement_debit(s, req):
     if found is None:
         return
     entry, name = found
+    if entry.date < local_date(req.approved_at):
+        raise HTTPException(409, f'Банк списал эту сумму раньше утверждения заявки: операция № {entry.id} от '
+                                 f'{entry.date.strftime("%d.%m.%Y")} на счёте «{name}» учтена выпиской «На разбор». '
+                                 'Чтобы не записать расход второй раз, верните строку на проверку («Списания без статьи» → '
+                                 '«Вернуть на проверку») и сопоставьте её с заявкой. Если это другой расход, сначала '
+                                 'укажите ему статью.')
     raise HTTPException(409, f'Это списание уже учтено выпиской: операция № {entry.id} от {entry.date.strftime("%d.%m.%Y")} '
                              f'на счёте «{name}». Чтобы не записать расход второй раз, привяжите его к заявке: «Операции» → '
                              'выписка → «Заявки, уже оплаченные банком». Если это другой расход, сначала укажите ему статью.')

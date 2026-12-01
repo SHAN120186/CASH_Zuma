@@ -6,6 +6,7 @@ from sqlalchemy import select
 
 from tests.test_bank_statement_incoming import IncomingTests
 from app.bank_statement_unallocated_out import classify_unallocated_out, process_unallocated_out
+from app.bank_statement_suspense import FEE, NO_INN, OWN_OUT, REQUEST
 from app.cash_report import report
 from app.db import Budget, Category, Ledger, PaymentRequest, User, engine, unit
 from app.services import account_balance
@@ -60,43 +61,56 @@ class UnallocatedOutTests(IncomingTests):
             self.assertEqual(process_unallocated_out(s,batch,lines,account,user,cat.id)['review'],1)
             self.assertIsNone(s.scalar(select(Ledger.id)))
 
-    def test_own_inn_missing_inn_known_own_account_or_transfer_stay_review(self):
+    def decided(self,s,batch,lines,account,user,cat):
+        result=classify_unallocated_out(s,batch,lines,account,user,cat.id)[lines[0].id]
+        return result['status'],result.get('suspense_hint'),result.get('category_id')
+
+    def test_own_inn_missing_inn_known_own_account_or_transfer_are_posted_to_sort(self):
+        # 2.44.0: the money left the bank, so the debit is posted «На разбор» with a hint instead of waiting.
         with unit(True) as s:
             batch,lines,account,user,cat=self.prepare_out(s)
             line=lines[0]
-            for value in ('',batch.owner_inn):
-                line.correspondent_inn=value
-                self.assertEqual(classify_unallocated_out(s,batch,lines,account,user,cat.id)[line.id]['status'],'review')
+            line.correspondent_inn=''
+            self.assertEqual(self.decided(s,batch,lines,account,user,cat),('outgoing_candidate',NO_INN,cat.id))
+            line.correspondent_inn=batch.owner_inn
+            self.assertEqual(self.decided(s,batch,lines,account,user,cat),('outgoing_candidate',OWN_OUT,cat.id))
             line.correspondent_inn='300000002';line.correspondent_account=batch.account_number
-            self.assertEqual(classify_unallocated_out(s,batch,lines,account,user,cat.id)[line.id]['status'],'review')
-            line.correspondent_account='20200000000000000002';line.purpose='Пополнение корпоративной карты'
-            self.assertEqual(classify_unallocated_out(s,batch,lines,account,user,cat.id)[line.id]['status'],'review')
-            line.purpose='Пополнение корп.пл.карты'
-            self.assertEqual(classify_unallocated_out(s,batch,lines,account,user,cat.id)[line.id]['status'],'review')
+            self.assertEqual(self.decided(s,batch,lines,account,user,cat),('outgoing_candidate',OWN_OUT,cat.id))
+            for purpose in ('Пополнение корпоративной карты','Пополнение корп.пл.карты'):
+                line.correspondent_account='20200000000000000002';line.purpose=purpose
+                self.assertEqual(self.decided(s,batch,lines,account,user,cat),('outgoing_candidate',OWN_OUT,cat.id))
             self.assertIsNone(s.scalar(select(Ledger.id)))
+            before=account_balance(s,account)
+            self.assertEqual(process_unallocated_out(s,batch,lines,account,user,cat.id)['auto_outgoing_posted'],1)
+            entry=s.scalar(select(Ledger))
+            self.assertEqual((entry.kind,entry.category_id,entry.amount,entry.to_account_id),('out',cat.id,60000,None))
+            self.assertEqual((line.status,line.reason,account_balance(s,account)),('auto_outgoing_posted',OWN_OUT,before-60000))
 
-    def test_possible_commissions_percent_or_request_reference_stay_review(self):
+    def test_possible_commissions_percent_or_request_reference_are_posted_to_sort(self):
         with unit(True) as s:
             batch,lines,account,user,cat=self.prepare_out(s)
             line=lines[0]
             for purpose in ('Погаш. ком. SWIFT', 'Комиссия банка', 'Начисленные %%',
-                            'Оплата процентов', 'Test CF-00005', 'Оплата по тарифу bank fee',
+                            'Оплата процентов', 'Оплата по тарифу bank fee',
                             'Расчетно-кассовое обслуживание'):
                 line.purpose=purpose
-                self.assertEqual(classify_unallocated_out(s,batch,lines,account,user,cat.id)[line.id]['status'],
-                                 'review',purpose)
+                self.assertEqual(self.decided(s,batch,lines,account,user,cat),('outgoing_candidate',FEE,cat.id),purpose)
+            line.purpose='Test CF-00005'
+            self.assertEqual(self.decided(s,batch,lines,account,user,cat),('outgoing_candidate',REQUEST,cat.id))
             self.assertIsNone(s.scalar(select(Ledger.id)))
 
-    def test_possible_request_even_different_date_or_missing_inn_stays_review(self):
+    def test_possible_open_request_is_posted_to_sort_and_a_paid_one_stays_review(self):
         with unit(True) as s:
             batch,lines,account,user,cat=self.prepare_out(s)
             req=PaymentRequest(creator_id=user.id,category_id=cat.id,account_id=account.id,
                 counterparty=lines[0].correspondent_name,counterparty_inn='',amount=lines[0].amount,
                 due_date=lines[0].date+timedelta(days=1),purpose='Synthetic request',status='draft')
             s.add(req);s.flush()
-            self.assertEqual(classify_unallocated_out(s,batch,lines,account,user,cat.id)[lines[0].id]['status'],'review')
+            # An open request of the same amount: the debit is posted «На разбор» and may be linked to it later.
+            self.assertEqual(self.decided(s,batch,lines,account,user,cat),('outgoing_candidate',REQUEST,cat.id))
             req.due_date-=timedelta(days=90);req.status='approved';s.flush()
-            self.assertEqual(classify_unallocated_out(s,batch,lines,account,user,cat.id)[lines[0].id]['status'],'review')
+            self.assertEqual(self.decided(s,batch,lines,account,user,cat),('outgoing_candidate',REQUEST,cat.id))
+            # A paid request whose payment no bank line proves may be this debit recorded by hand: never twice.
             req.status='paid';s.flush()
             self.assertEqual(classify_unallocated_out(s,batch,lines,account,user,cat.id)[lines[0].id]['status'],'review')
             self.assertEqual(process_unallocated_out(s,batch,lines,account,user,cat.id)['review'],1)

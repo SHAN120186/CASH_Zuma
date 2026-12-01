@@ -1,0 +1,143 @@
+"""2.44.0: «На разбор» — a confirmed bank statement posts every movement, also the ones nobody can name yet.
+
+Owner's task of 01.12.2026: after a statement is confirmed the book must show all income and all expense of the bank
+and the book balance must equal the bank balance; an unclear line must not wait on review and block the next statement
+(its opening balance would differ from the book).
+
+A line the program cannot classify is posted like any other independent bank movement: one Ledger row in the company's
+technical article «Не распределено» (``activity == 'unclassified'``), reference ``BANK-<fingerprint>``, status
+``auto_income_posted`` / ``auto_outgoing_posted``. Nothing new is stored: the line keeps a short hint in ``reason``
+(why a person should look at it), and every existing tool for an unallocated bank movement keeps working — an article
+(«Поступления без статьи», «Списания без статьи», rules), an approved request («Заявки, уже оплаченные банком»,
+«Закрыть оплаченные по выпискам») and the refusal of a second manual «Факт оплаты».
+
+Only a doubt of double counting still keeps a line on review: a possible repeat of another statement, an operation
+already recorded by hand (this card or another one), a document already in the journal with other details.
+
+«Вернуть на проверку» is the way back for a movement that was recorded by hand after the statement (a transfer, a
+conversion, a cash withdrawal, a payment): the automatic row is reversed, the line is on review again and the existing
+tools link it to the real operation («Найти оформленный перевод», «Найти заявку для сопоставления», «Повторная
+проверка»). A line returned to review and linked to nothing is posted «На разбор» again by the next recheck.
+"""
+import json
+import re
+
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
+
+from .bank_statement_models import BankStatementBatch, BankStatementLine
+from .bank_statement_unallocated import category_id as unallocated_category_id
+from .db import Account, Ledger, unit
+from .section_access import can_edit_section
+from .security import session_user
+from .services import deleted_ledger_ids, effective_cashflows, get, log
+
+router = APIRouter()
+
+# Hints are stored in BankStatementLine.reason of a posted line and shown as is (Uzbek: frontend/src/i18n/uz/server.js).
+OWN_OUT = 'На разбор: списание на свой счёт или свой ИНН. Укажите, что это: перевод, конвертация, зарплата.'
+OWN_IN = 'На разбор: поступление со своего счёта или своего ИНН. Укажите, что это.'
+FEE = 'На разбор: похоже на комиссию или проценты банка. Укажите статью.'
+REQUEST = 'На разбор: похоже на оплату заявки. Привяжите списание к заявке или укажите статью.'
+REQUEST_OTHER_BANK = 'На разбор: похоже на оплату заявки другого банка компании. Смените банк заявки и привяжите списание.'
+REQUEST_EARLY = 'На разбор: банк списал раньше утверждения заявки. Верните строку на проверку и сопоставьте с заявкой.'
+NO_INN = 'На разбор: в строке нет ИНН. Укажите статью.'
+DOCUMENT = 'На разбор: номер документа повторяется или не заполнен. Укажите статью.'
+PLAN = 'На разбор: похоже на ожидаемое поступление. Проверьте план и укажите статью.'
+REVIEWED = 'На разбор: назначение отмечено сотрудником. Укажите статью или свяжите с операцией.'
+HINTS = frozenset({OWN_OUT, OWN_IN, FEE, REQUEST, REQUEST_OTHER_BANK, REQUEST_EARLY, NO_INN, DOCUMENT, PLAN, REVIEWED})
+# The hints after which a category rule must not choose the article: the movement belongs to a request or a plan.
+NO_RULE_HINTS = frozenset({REQUEST, REQUEST_OTHER_BANK, REQUEST_EARLY, PLAN})
+RETURNED = 'Возвращена на проверку: свяжите строку с записанной операцией или проведите выписку повторно.'
+RELEASE_ACTION = 'Строка выписки возвращена на проверку'
+SUSPENSE_STATUSES = {'in': 'auto_income_posted', 'out': 'auto_outgoing_posted'}
+_RELEASED = re.compile(r'^BANK-[0-9a-f]{64}~R[0-9]+$')
+
+
+def released_ids(ledger):
+    """Ledger ids of automatic rows cancelled by «Вернуть на проверку», with their reversals: they are no evidence
+    that the bank movement is recorded, so the line may be linked or posted again."""
+    released = {entry.id for entry in ledger if _RELEASED.match(entry.reference or '')}
+    return released | {entry.id for entry in ledger if entry.reversal_of in released}
+
+
+def suspense_entry(s, line):
+    """The untouched automatic «Не распределено» row of a posted line, or None when the line is sorted already
+    (an article, a request, a receipt, a correction) or was never posted «На разбор»."""
+    if line.ledger_id is None or line.uncertain or SUSPENSE_STATUSES.get(line.direction) != line.status:
+        return None
+    category = unallocated_category_id(s, line.direction)
+    entry = s.scalar(effective_cashflows(s).where(Ledger.id == line.ledger_id))
+    if (category is None or entry is None or entry.id in deleted_ledger_ids(s) or entry.kind != line.direction
+            or entry.account_id != line.account_id or entry.to_account_id is not None
+            or entry.amount != line.amount or entry.date != line.date
+            or entry.reference != 'BANK-' + line.fingerprint or entry.request_id is not None
+            or entry.receipt_id is not None or entry.category_id != category):
+        return None
+    return entry
+
+
+def suspense_totals(s, lines):
+    """Count and totals of the lines among `lines` whose posted row is still in «Не распределено»."""
+    result = {'count': 0, 'credit_total': 0, 'debit_total': 0}
+    candidates = [line for line in lines if line.ledger_id is not None
+                  and SUSPENSE_STATUSES.get(line.direction) == line.status]
+    if not candidates:
+        return result
+    categories = {direction: unallocated_category_id(s, direction) for direction in ('in', 'out')}
+    deleted = deleted_ledger_ids(s)
+    entries = {entry.id: entry for entry in s.scalars(effective_cashflows(s).where(
+        Ledger.id.in_([line.ledger_id for line in candidates])))}
+    for line in candidates:
+        entry = entries.get(line.ledger_id)
+        if (entry is not None and entry.id not in deleted and categories[line.direction] is not None
+                and entry.category_id == categories[line.direction] and entry.request_id is None
+                and entry.receipt_id is None):
+            result['count'] += 1
+            result['credit_total' if line.direction == 'in' else 'debit_total'] += line.amount
+    return result
+
+
+class ReleaseInput(BaseModel):
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
+    edit_token: str = Field(pattern=r'^[0-9a-f]{64}$')
+    reason: str = Field(min_length=10, max_length=1000)
+    confirm: bool
+
+
+@router.post('/api/bank-statements/lines/{id}/suspense/release')
+def release(id: int, data: ReleaseInput, request: Request):
+    """Cancel the automatic «Не распределено» row of one line and put the line back on review. No bank payment."""
+    if not data.confirm:
+        raise HTTPException(422, 'Подтвердите возврат строки на проверку.')
+    with unit(True) as s:
+        user, _ = session_user(s, request, ('pay_bank', 'write'))
+        if not can_edit_section(user, 'ledger'):
+            raise HTTPException(403, 'Для возврата строки на проверку нужен доступ к изменению операций.')
+        from .bank_statement_api import _ledger_edit_token
+        from .bank_statement_guard import refresh_batches
+        from .main import reverse_ledger_entry
+        line = get(s, BankStatementLine, id)
+        batch = get(s, BankStatementBatch, line.batch_id)
+        account = get(s, Account, line.account_id)
+        entry = suspense_entry(s, line) if batch.status == 'committed' else None
+        if entry is None or _ledger_edit_token(entry) != data.edit_token:
+            raise HTTPException(409, 'Строка уже разобрана или изменилась. Обновите список.')
+        if account.archived:
+            raise HTTPException(409, 'Счёт в архиве. Сначала восстановите его.')
+        before = {'ledger_id': entry.id, 'reference': entry.reference, 'category_id': entry.category_id,
+                  'amount': entry.amount, 'date': str(entry.date), 'status': line.status, 'hint': line.reason}
+        inverse = reverse_ledger_entry(s, user, entry, data.reason)
+        # The document number of the cancelled automatic row is free again: the real operation may carry it.
+        entry.reference = f'{entry.reference}~R{entry.id}'
+        line.status = 'review'
+        line.ledger_id = None
+        line.request_id = None
+        line.classification = ''
+        line.reason = RETURNED
+        s.flush()
+        refresh_batches(s, user, {account.id}, line.date)
+        log(s, user, RELEASE_ACTION, 'bank_statement_line', line.id,
+            json.dumps({**before, 'reversal_id': inverse.id, 'reason': data.reason}, ensure_ascii=False))
+        return {'id': line.id, 'status': line.status, 'reversal_id': inverse.id}

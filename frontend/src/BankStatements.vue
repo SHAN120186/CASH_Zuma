@@ -327,6 +327,29 @@ async function assignOutgoing(row) {
   finally {if (operation === outgoingOperation) outgoingBusy.value = null;}
 }
 
+// 2.44.0: the automatic «Не распределено» row is cancelled and the line waits on review again, so that the existing
+// tools can link it to the operation a person recorded by hand (a transfer, a conversion, a payment).
+async function releaseLine(row, kind) {
+  const incoming = kind === 'in';
+  const actions = incoming ? allocationActions : outgoingActions, busyRef = incoming ? allocationBusy : outgoingBusy;
+  const errorRef = incoming ? allocationError : outgoingError;
+  const reason = (actions.value[row.id]?.reason || '').trim();
+  if (!props.canAllocate || busyRef.value !== null || !row.edit_token || !row.can_release || reason.length < 10) return;
+  const company = props.companyId;
+  busyRef.value = row.id; errorRef.value = '';
+  try {
+    await props.api(`/api/bank-statements/lines/${encodeURIComponent(row.id)}/suspense/release`, {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({edit_token: row.edit_token, reason, confirm: true}),
+    });
+    delete actions.value[row.id];
+    busyRef.value = null;
+    await (incoming ? loadUnallocated() : loadUnallocatedOutgoing());
+    if (props.companyId === company) emit('changed');
+  } catch (e) {errorRef.value = e.message || 'error';}
+  finally {if (busyRef.value === row.id) busyRef.value = null;}
+}
+
 async function loadOldBatches() {
   if (!props.canPost) return;
   const current = ++batchGeneration;
@@ -376,6 +399,7 @@ async function commitOldBatch() {
     reprocessPreview.value = null;
     reprocessResult.value = {...result, currency:oldCurrency.value}; savedRefresh.value += 1;
     reprocessNotice.value = tx('Повторная проверка завершена. Проведено: {posted}; связано: {linked}; на проверке: {review}.', {posted: result.posted ?? 0, linked: result.linked ?? 0, review: result.review ?? 0});
+    if (result.suspense?.count > 0) reprocessNotice.value += ' ' + tx('В выписке «На разбор»: {count}. Укажите, что это, в списках «Поступления без статьи» и «Списания без статьи».', {count: result.suspense.count});
     if (result.full_reconciliation === false) reprocessNotice.value += ' ' + tx('Проверенные строки обработаны. Спорные строки остаются на проверке; полная сверка счёта не завершена.');
     else if (result.full_reconciliation !== true) reprocessNotice.value += ' ' + tx('Результат полной сверки не подтверждён. Обновите данные перед повторной обработкой.');
     await Promise.all([loadReviews(), loadUnallocated(), loadUnallocatedOutgoing(), loadOldBatches()]); if (props.companyId === company) emit('changed');
@@ -700,6 +724,7 @@ async function confirmAndPost(event) {
     notice.value += ' ' + tx('Поступлений проведено: {income}, связано: {incomeLinked}; комиссий проведено: {fee}, связано: {feeLinked}.',
       {income: result.auto_income ?? 0, incomeLinked: result.income_linked ?? 0, fee: result.auto_fee ?? 0, feeLinked: result.fee_linked ?? 0});
     notice.value += ' ' + tx('Внешних списаний проведено: {outgoing}.', {outgoing: result.auto_outgoing ?? 0});
+    if (result.suspense?.count > 0) notice.value += ' ' + tx('Из них «На разбор»: {count}. Укажите, что это, в списках «Поступления без статьи» и «Списания без статьи».', {count: result.suspense.count});
     notice.value += ' ' + tx('Других существующих операций связано: {other}.', {other: result.other_linked ?? 0});
     notice.value += ' ' + tx('Процентов по кредитам проведено: {interest}; связано: {linked}.',{interest:result.auto_interest ?? result.posted_interest ?? 0,linked:result.interest_linked ?? 0});
     if (result.full_reconciliation === false) notice.value += ' ' + tx('Проверенные строки обработаны. Спорные строки остаются на проверке; полная сверка счёта не завершена.');
@@ -770,7 +795,7 @@ async function confirmAndPost(event) {
         <details ref="draftRowsPanel" class="statement-source"><summary>{{pendingOnly ? tx('Строки на проверке') : tx('Все строки выписки')}}</summary>
         <button v-if="pendingOnly" type="button" class="secondary tiny" @click="pendingOnly = false">{{tx('Показать все строки')}}</button>
         <div class="table-scroll"><table><thead><tr><th>{{tx('Дата')}}</th><th>{{tx('Контрагент / документ')}}</th><th>{{tx('Назначение')}}</th><th>{{tx('Движение')}}</th><th>{{tx('Результат сверки')}}</th></tr></thead><tbody>
-          <tr v-for="row in (pendingOnly ? pendingRows : rows)" :key="row.id" :data-bank-line="row.id" tabindex="-1"><td>{{formatShortDate(row.date)}}</td><td>{{row.correspondent_name}}<small>{{row.correspondent_inn || '—'}} · {{row.document_number}}</small></td><td>{{row.purpose}}</td><td>{{directionLabel(row.direction)}}<small>{{money(row.amount)}} {{currency}}</small></td><td>{{rowLabel(row,preview.full_reconciliation)}}<CashFundingBankCaption :row="row" :currency="currency"/><small v-if="categoryName(row)">{{tx('Статья')}}: {{categoryName(row)}}</small><small v-if="categoryRuleLabel(row)">{{categoryRuleLabel(row)}}</small><small v-if="row.reason">{{tx(row.reason)}}</small><small v-if="row.request_id">{{tx('Заявка №{id}',{id:row.request_id})}}</small><small v-if="row.status === 'manual_match' && row.classification?.startsWith('paid:')">{{tx('Дата оплаты')}}: {{row.classification.slice(5)}}</small>
+          <tr v-for="row in (pendingOnly ? pendingRows : rows)" :key="row.id" :data-bank-line="row.id" tabindex="-1"><td>{{formatShortDate(row.date)}}</td><td>{{row.correspondent_name}}<small>{{row.correspondent_inn || '—'}} · {{row.document_number}}</small></td><td>{{row.purpose}}</td><td>{{directionLabel(row.direction)}}<small>{{money(row.amount)}} {{currency}}</small></td><td>{{rowLabel(row,preview.full_reconciliation)}}<CashFundingBankCaption :row="row" :currency="currency"/><small v-if="categoryName(row)">{{tx('Статья')}}: {{categoryName(row)}}</small><small v-if="categoryRuleLabel(row)">{{categoryRuleLabel(row)}}</small><small v-if="row.suspense_hint && row.suspense_hint !== row.reason">{{tx(row.suspense_hint)}}</small><small v-if="row.reason">{{tx(row.reason)}}</small><small v-if="row.request_id">{{tx('Заявка №{id}',{id:row.request_id})}}</small><small v-if="row.status === 'manual_match' && row.classification?.startsWith('paid:')">{{tx('Дата оплаты')}}: {{row.classification.slice(5)}}</small>
             <div v-if="canPost && row.status === 'review' && row.direction === 'out' && !row.uncertain" class="review-actions">
               <button type="button" class="secondary" :disabled="reviewBusy !== null" @click="findCandidates(row,true)">{{tx('Найти учтённую оплату')}}</button>
               <template v-if="matchActions[row.id]">
@@ -923,28 +948,32 @@ async function confirmAndPost(event) {
 
       <div v-if="canAllocate" class="review-list">
         <h3>{{tx('Поступления без статьи')}}</h3>
+        <p class="sub">{{tx('Здесь поступления, проведённые «На разбор»: деньги уже учтены, осталось указать статью.')}}</p>
         <button type="button" class="secondary tiny" :disabled="allocationBusy !== null" @click="loadUnallocated">{{tx('Обновить список')}}</button>
         <p v-if="allocationError" class="error" role="alert">{{tx(allocationError)}}</p>
         <p v-else-if="allocationLoaded && !unallocated.length" class="sub">{{tx('Нераспределённых поступлений нет.')}}</p>
         <div v-else-if="unallocated.length" class="table-scroll"><table><thead><tr><th>{{tx('Дата')}}</th><th>{{tx('Контрагент / документ')}}</th><th>{{tx('Счёт')}}</th><th>{{tx('Сумма')}}</th><th>{{tx('Статья и основание')}}</th></tr></thead><tbody>
-          <tr v-for="row in unallocated" :key="row.id"><td>{{formatShortDate(row.date)}}</td><td>{{row.correspondent_name}}<small>{{row.correspondent_inn || '—'}} · {{row.document_number}}</small></td><td>{{row.account_name}}</td><td>{{money(row.amount,row.currency)}} {{row.currency}}</td><td><div class="review-actions">
+          <tr v-for="row in unallocated" :key="row.id"><td>{{formatShortDate(row.date)}}</td><td>{{row.correspondent_name}}<small>{{row.correspondent_inn || '—'}} · {{row.document_number}}</small><small v-if="row.purpose">{{row.purpose}}</small><small v-if="row.hint" class="suspense-hint">{{tx(row.hint)}}</small></td><td>{{row.account_name}}</td><td>{{money(row.amount,row.currency)}} {{row.currency}}</td><td><div class="review-actions">
             <label>{{tx('Статья поступления')}}<select :value="allocationActions[row.id]?.categoryId || ''" :disabled="allocationBusy !== null" @change="allocationActions[row.id] = {...allocationActions[row.id], categoryId: $event.target.value}"><option value="">{{tx('Выберите статью')}}</option><option v-for="c in incomeCategories" :key="c.id" :value="String(c.id)" :disabled="String(c.id) === String(row.category_id)">{{c.name}}</option></select></label>
             <label>{{tx('Основание (не менее 10 символов)')}}<input :value="allocationActions[row.id]?.reason || ''" :disabled="allocationBusy !== null" @input="allocationActions[row.id] = {...allocationActions[row.id], reason: $event.target.value}"></label>
             <button type="button" :disabled="allocationBusy !== null || !row.edit_token || !allocationActions[row.id]?.categoryId || String(allocationActions[row.id]?.categoryId) === String(row.category_id) || (allocationActions[row.id]?.reason || '').trim().length < 10" @click="assignIncome(row)">{{tx('Назначить статью')}}</button>
+            <button v-if="row.can_release" type="button" class="secondary" :title="tx('Отменяет автоматическую запись и возвращает строку на проверку, чтобы связать её с операцией, записанной вручную.')" :disabled="allocationBusy !== null || !row.edit_token || (allocationActions[row.id]?.reason || '').trim().length < 10" @click="releaseLine(row,'in')">{{tx('Вернуть на проверку')}}</button>
           </div></td></tr>
         </tbody></table></div>
       </div>
 
       <div v-if="canAllocate" class="review-list">
         <h3>{{tx('Списания без статьи')}}</h3>
+        <p class="sub">{{tx('Здесь списания, проведённые «На разбор»: деньги уже учтены, осталось указать, что это. Заявку привязывают в блоке «Заявки, уже оплаченные банком».')}}</p>
         <button type="button" class="secondary tiny" :disabled="outgoingBusy !== null" @click="loadUnallocatedOutgoing">{{tx('Обновить список')}}</button>
         <p v-if="outgoingError" class="error" role="alert">{{tx(outgoingError)}}</p>
         <p v-else-if="outgoingLoaded && !outgoingUnallocated.length" class="sub">{{tx('Нераспределённых списаний нет.')}}</p>
         <div v-else-if="outgoingUnallocated.length" class="table-scroll"><table><thead><tr><th>{{tx('Дата')}}</th><th>{{tx('Контрагент / документ')}}</th><th>{{tx('Счёт')}}</th><th>{{tx('Сумма')}}</th><th>{{tx('Статья и основание')}}</th></tr></thead><tbody>
-          <tr v-for="row in outgoingUnallocated" :key="row.id"><td>{{formatShortDate(row.date)}}</td><td>{{row.correspondent_name}}<small>{{row.correspondent_inn || '—'}} · {{row.document_number}}</small></td><td>{{row.account_name}}</td><td>{{money(row.amount,row.currency)}} {{row.currency}}</td><td><div class="review-actions">
+          <tr v-for="row in outgoingUnallocated" :key="row.id"><td>{{formatShortDate(row.date)}}</td><td>{{row.correspondent_name}}<small>{{row.correspondent_inn || '—'}} · {{row.document_number}}</small><small v-if="row.purpose">{{row.purpose}}</small><small v-if="row.hint" class="suspense-hint">{{tx(row.hint)}}</small></td><td>{{row.account_name}}</td><td>{{money(row.amount,row.currency)}} {{row.currency}}</td><td><div class="review-actions">
             <label>{{tx('Статья списания')}}<select :value="outgoingActions[row.id]?.categoryId || ''" :disabled="outgoingBusy !== null" @change="outgoingActions[row.id] = {...outgoingActions[row.id], categoryId: $event.target.value}"><option value="">{{tx('Выберите статью')}}</option><option v-for="c in feeCategories" :key="c.id" :value="String(c.id)" :disabled="String(c.id) === String(row.category_id)">{{c.name}}</option></select></label>
             <label>{{tx('Основание (не менее 10 символов)')}}<input :value="outgoingActions[row.id]?.reason || ''" :disabled="outgoingBusy !== null" @input="outgoingActions[row.id] = {...outgoingActions[row.id], reason: $event.target.value}"></label>
             <button type="button" :disabled="outgoingBusy !== null || !row.edit_token || !outgoingActions[row.id]?.categoryId || String(outgoingActions[row.id]?.categoryId) === String(row.category_id) || (outgoingActions[row.id]?.reason || '').trim().length < 10" @click="assignOutgoing(row)">{{tx('Назначить статью')}}</button>
+            <button v-if="row.can_release" type="button" class="secondary" :title="tx('Отменяет автоматическую запись и возвращает строку на проверку, чтобы связать её с операцией, записанной вручную.')" :disabled="outgoingBusy !== null || !row.edit_token || (outgoingActions[row.id]?.reason || '').trim().length < 10" @click="releaseLine(row,'out')">{{tx('Вернуть на проверку')}}</button>
           </div></td></tr>
         </tbody></table></div>
       </div>
@@ -965,7 +994,7 @@ async function confirmAndPost(event) {
           <p v-else class="error" role="alert">{{tx('После подтверждения сервер проведёт доступные проверенные строки. Спорные строки останутся на проверке; счёт останется несверенным.')}}</p>
           <BankStatementPostingSummary :summary="reprocessPreview.posting_summary" :currency="oldCurrency" :full-reconciliation="reprocessPreview.full_reconciliation"/>
           <button v-if="reprocessReadyCount!==null" type="button" :disabled="busy || reprocessBusy || !reprocessPreview.preview_token || !reprocessHasWork" @click="commitOldBatch">{{reprocessActionLabel}}</button>
-          <div class="table-scroll"><table><thead><tr><th>{{tx('Дата')}}</th><th>{{tx('Контрагент / документ')}}</th><th>{{tx('Движение')}}</th><th>{{tx('Результат сверки')}}</th></tr></thead><tbody><tr v-for="row in reprocessPreview.rows || []" :key="row.id"><td>{{formatShortDate(row.date)}}</td><td>{{row.correspondent_name}}<small>{{row.correspondent_inn || '—'}} · {{row.document_number}}</small></td><td>{{directionLabel(row.direction)}}<small>{{money(row.amount,row.currency || oldCurrency)}} {{row.currency || oldCurrency}}</small></td><td>{{rowLabel(row,reprocessPreview.full_reconciliation)}}<CashFundingBankCaption :row="row" :currency="row.currency || oldCurrency"/><small v-if="categoryName(row)">{{tx('Статья')}}: {{categoryName(row)}}</small><small v-if="categoryRuleLabel(row)">{{categoryRuleLabel(row)}}</small><small v-if="row.reason">{{tx(row.reason)}}</small></td></tr></tbody></table></div>
+          <div class="table-scroll"><table><thead><tr><th>{{tx('Дата')}}</th><th>{{tx('Контрагент / документ')}}</th><th>{{tx('Движение')}}</th><th>{{tx('Результат сверки')}}</th></tr></thead><tbody><tr v-for="row in reprocessPreview.rows || []" :key="row.id"><td>{{formatShortDate(row.date)}}</td><td>{{row.correspondent_name}}<small>{{row.correspondent_inn || '—'}} · {{row.document_number}}</small></td><td>{{directionLabel(row.direction)}}<small>{{money(row.amount,row.currency || oldCurrency)}} {{row.currency || oldCurrency}}</small></td><td>{{rowLabel(row,reprocessPreview.full_reconciliation)}}<CashFundingBankCaption :row="row" :currency="row.currency || oldCurrency"/><small v-if="categoryName(row)">{{tx('Статья')}}: {{categoryName(row)}}</small><small v-if="categoryRuleLabel(row)">{{categoryRuleLabel(row)}}</small><small v-if="row.suspense_hint && row.suspense_hint !== row.reason">{{tx(row.suspense_hint)}}</small><small v-if="row.reason">{{tx(row.reason)}}</small></td></tr></tbody></table></div>
           <p class="sub">{{tx('Каждая проверенная строка проводится с учётом прав, остатков и отсутствия повторов. Спорные строки не становятся фактом.')}}</p>
           <button type="button" :disabled="busy || reprocessBusy || !reprocessPreview.preview_token || !reprocessHasWork" @click="commitOldBatch">{{tx('Подтвердить повторную обработку')}}</button>
         </div>

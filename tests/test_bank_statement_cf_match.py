@@ -13,6 +13,7 @@ from decimal import Decimal
 from sqlalchemy import func, select
 
 from tests.test_bank_statement_api import BankStatementTests
+from app.bank_statement_suspense import REQUEST, REQUEST_EARLY
 from app.bank_statement_models import BankStatementLine
 from app.bank_statement_request_number import PREDATES_APPROVAL
 from app.db import Account, Budget, Ledger, PaymentRequest, Setting, User, engine, unit
@@ -248,7 +249,9 @@ class CfNumberMatchTests(BankStatementTests):
         self.move(rid, due=2)
         first = self.committed_review([self.cf_row(rid)])
         line_id = first['rows'][0]['id']
-        self.assertEqual(first['rows'][0]['status'], 'review')
+        # 2.44.0: the check offers to post the debit «На разбор»; this statement was confirmed the old way and kept it.
+        self.assertEqual((first['rows'][0]['status'], first['rows'][0]['suspense_hint']), ('outgoing_candidate', REQUEST))
+        self.assertEqual(self.reasons(first['id'])[0][:3], 'Нет')
         self.assertEqual(self.approve(rid).status_code, 200)
         cl, h = self.payer
         listed = cl.get('/api/bank-statements/reprocess/batches', headers=h).json()['items']
@@ -278,7 +281,9 @@ class CfNumberMatchTests(BankStatementTests):
         preview = cl.post(f"/api/bank-statements/{first['id']}/reprocess/preview", headers=h, json={})
         self.assertEqual(preview.status_code, 200, preview.text)
         row = preview.json()['rows'][0]
-        self.assertEqual((row['status'], row['reason']), ('review', PREDATES_APPROVAL))
+        # 2.44.0: the money left the bank, so the debit is posted «На разбор»; the request is never paid by it
+        # automatically — a person returns the line to review and matches it with the evidence.
+        self.assertEqual((row['status'], row['suspense_hint'], row.get('request_id')), ('outgoing_candidate', REQUEST_EARLY, None))
         self.assertEqual(self.payments(rid), [])
 
     # ---------- 2C: «Найти оплату в выписках» ----------

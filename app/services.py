@@ -912,7 +912,10 @@ def post_ledger(s,u,data,*,bank_statement_fact=False,bank_statement_import=False
     elif kind=='out':
         enforce_budget(s,data.category_id,data.date,a.currency,n,data.note)
         # Расход без заявки не забирает ни наступившие, ни будущие резервы.
-        enforce_reserved_funds(s,a,data.date,n,include_bank_hold=not (bank_statement_import or bank_statement_fact))
+        # 2.44.0: списание подтверждённой выписки уже ушло из банка. Резервы утверждённых заявок не могут запретить
+        # записать этот факт: иначе строка останется непроведённой и остаток по учёту разойдётся с банком.
+        if not bank_statement_import:
+            enforce_reserved_funds(s,a,data.date,n,include_bank_hold=not bank_statement_fact)
         if len(data.note.strip())<10:raise HTTPException(422,'Для расхода без заявки укажите основание не короче 10 символов.')
     elif kind=='transfer':
         # Перевод не уносит со счёта деньги, зарезервированные под утверждённые заявки.

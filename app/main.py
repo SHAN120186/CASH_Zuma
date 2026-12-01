@@ -1501,6 +1501,8 @@ app.include_router(bank_period_coverage_router)
 app.include_router(bank_statement_router)
 from .bank_statement_rule_allocation import router as bank_statement_rule_allocation_router
 app.include_router(bank_statement_rule_allocation_router)
+from .bank_statement_suspense import router as bank_statement_suspense_router
+app.include_router(bank_statement_suspense_router)
 from .bank_statement_request_links import router as bank_statement_request_links_router
 app.include_router(bank_statement_request_links_router)
 from .bank_statement_close_paid import router as bank_statement_close_paid_router

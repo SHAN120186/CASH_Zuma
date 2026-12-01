@@ -40,6 +40,7 @@ from sqlalchemy import func, or_, select
 from .bank_account_move import _Journal, _flows
 from .bank_statement_api import _line_data, _posting_summary, _statement, _validate_bank_binding
 from .bank_statement_approved_debit import debit_predates_approval, payee_candidate
+from .bank_statement_line_group import payee_inns, pays_inn
 from .bank_statement_guard import accounted_line_ids, refresh_batches
 from .bank_statement_identity import bank_moves
 from .bank_statement_models import BankStatementBatch, BankStatementLine
@@ -505,7 +506,8 @@ def _stuck(s, accounts, hidden, approved, visible, categories, exclude):
                 or theirs.kind != 'bank'):
             continue
         numbers = request_numbers(row.purpose)
-        for req in index.get((entry.amount, row.correspondent_inn), ()):
+        # 2.44.0: a payment through the treasury is addressed to the payee named in its purpose.
+        for req in [req for inn in sorted(payee_inns(row)) for req in index.get((entry.amount, inn), ())]:
             if (req.account_id == entry.account_id or accounts[req.account_id].currency != theirs.currency
                     or entry.date < local_date(req.approved_at) or (numbers and numbers != {req.id})):
                 continue
@@ -520,7 +522,7 @@ def _stuck(s, accounts, hidden, approved, visible, categories, exclude):
         theirs = accounts.get(row.account_id)
         if (req is None or theirs is None or theirs.kind != 'bank' or req.account_id == row.account_id
                 or accounts[req.account_id].currency != theirs.currency or req.amount != row.amount
-                or req.counterparty_inn != row.correspondent_inn or row.date < local_date(req.approved_at)):
+                or not pays_inn(row, req.counterparty_inn) or row.date < local_date(req.approved_at)):
             continue
         add(req, row, None, 'review')
     return sorted(found.values(), key=lambda item: (item['date'], item['request_id']))[:LIMIT]

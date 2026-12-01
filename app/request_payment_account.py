@@ -23,6 +23,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
+from .bank_statement_line_group import pays_inn
 from .bank_statement_models import BankStatementBatch, BankStatementLine
 from .company_scope import setting_key
 from .db import Account, CashFunding, Ledger, PaymentRequest, Setting, unit
@@ -142,7 +143,7 @@ def _name(value):
 def _same_payee(r, line):
     """Тот же получатель (сумму сверяет вызывающий код): ИНН, единственный номер этой заявки в назначении
     или, если у заявки нет ИНН, то же название."""
-    if r.counterparty_inn and line.correspondent_inn == r.counterparty_inn:
+    if pays_inn(line, r.counterparty_inn):
         return True
     if {int(n) for n in REQUEST_NUMBER.findall(line.purpose or '')} == {r.id}:
         return True

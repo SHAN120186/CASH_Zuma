@@ -44,7 +44,7 @@ from .bank_statement_reprocess_payments import classify_reprocess_payments, proc
 from .bank_statement_request_number import REQUEST_ID, PREDATES_APPROVAL, named_before_approval, number_matches, request_numbers
 from .bank_statement_expenses import annotate_expense_rows, sanitize_request_fields
 from .bank_statement_category_rules import annotate_budget_fallbacks, load_rules
-from .bank_statement_line_group import (NOTE as GROUP_NOTE, REPEAT_NOTE as GROUP_REPEAT_NOTE, accounted_group_line_ids,
+from .bank_statement_line_group import (NOTE as GROUP_NOTE, REPEAT_NOTE as GROUP_REPEAT_NOTE, accounted_group_line_ids, pays_inn,
                                        group_binding, grouped_operations, repeat_binding)
 from .bank_statement_cash_funding import (CANDIDATE as FUNDING_CANDIDATE, MATCHED as FUNDING_MATCHED,
     binding as funding_binding, accounted_funding_line_ids, classify_cash_funding, process_cash_funding)
@@ -265,8 +265,8 @@ def _classify(s, lines, account, previous, user):
             actual_dates.setdefault(req.id, set()).add(entry.date)
 
     def matches_request(line, req):
-        return (line.direction == 'out' and line.correspondent_inn
-                and req.counterparty_inn == line.correspondent_inn
+        # 2.44.0: a payment through the treasury pays the INN named in its purpose.
+        return (line.direction == 'out' and pays_inn(line, req.counterparty_inn)
                 and req.amount == line.amount
                 and (req.due_date == line.date
                      or (req.status == 'paid' and line.date in actual_dates.get(req.id, set()))
@@ -315,7 +315,7 @@ def _classify(s, lines, account, previous, user):
             req = requests.get(line.request_id)
             entry = s.scalar(effective_cashflows(s).where(Ledger.id == line.ledger_id))
             if (req and req.status == 'paid' and entry and entry.request_id == req.id
-                    and (req.counterparty_inn == line.correspondent_inn or documented_payee(s, line, req, entry)
+                    and (pays_inn(line, req.counterparty_inn) or documented_payee(s, line, req, entry)
                          or (entry.reference == 'BANK-' + line.fingerprint and entry.date == line.date
                              and treasury_account(line, req)))
                     and req.amount == line.amount
@@ -490,6 +490,14 @@ def _posting_summary(s, batch, lines, account, rows, *, posted_ids=(), scope='pr
             'blocking_reason': '' if closing_matches else 'Движения сайта не согласуются с учтённой частью банковской выписки.'}
 
 
+def _suspense_summary(s, lines):
+    """2.44.0: how much of the statement is posted «На разбор» (the article «Не распределено») and waits for a person."""
+    from .bank_statement_suspense import suspense_totals
+    totals = suspense_totals(s, lines)
+    return {'count': totals['count'], 'credit_total': money(totals['credit_total']),
+            'debit_total': money(totals['debit_total'])}
+
+
 def _hold_manual_elsewhere(s, batch, lines, account, user, rows):
     """2.41.3: a new posting (payment, income, fee, interest, unallocated debit) of a line that repeats an operation
     recorded by hand on another bank card of the company stays on review. Links to this card's rows are unchanged."""
@@ -563,7 +571,7 @@ def _evaluated(s, batch, lines, account, user, fee_category_id, *, reprocess=Fal
                         if key in ('status', 'reason', 'category_id', 'category_source', 'category_name', 'category_code', 'receipt_id', 'ledger_id', 'attach_receipt',
                                    'request_id', 'request_version', 'category_rule_ids', 'category_rule_status',
                                    'category_rule_revision', 'category_rule_budget_policy', 'category_rule_budget_over', 'intended_category_id', 'cash_funding',
-                                   'other_card', 'other_card_reason')})
+                                   'other_card', 'other_card_reason', 'suspense_hint')})
         if not reprocess and row['status'] == 'review' and line.reason == PREDATES_APPROVAL:
             # Just classified: the request number explains this debit best.
             row['reason'] = PREDATES_APPROVAL
@@ -1006,6 +1014,7 @@ def commit(id: int, data: Confirmation, request: Request):
                 'auto_outgoing': sum(line.status=='auto_outgoing_posted' for line in lines),
                 'other_linked': sum(line.status=='other_matched' for line in lines),
                 'full_reconciliation': fully_reconciled, 'posting_summary': summary,
+                'suspense': _suspense_summary(s, lines),
                 'partial_reconciliation': bool(not fully_reconciled and (created or any(line.status in
                     ('income_matched', 'fee_matched', 'interest_matched', 'other_matched') for line in lines))),
                 'review': sum(line.status in ('review','ambiguous_duplicate') or
@@ -1108,6 +1117,7 @@ def reprocess_commit(id: int, data: ReprocessConfirm, request: Request):
                 'auto_interest': sum(line.status == 'auto_interest_posted' for line in changed),
                 'interest_linked': sum(line.status == 'interest_matched' for line in changed),
                 'full_reconciliation': fully_reconciled, 'posting_summary': summary,
+                'suspense': _suspense_summary(s, lines),
                 'partial_reconciliation': bool(not fully_reconciled and (created or linked)),
                 'review': sum(line.status in ('review', 'ambiguous_duplicate') or
                               (line.status == 'reviewed' and line.classification in ('receipt', 'bank_fee')) for line in lines)}
@@ -1135,6 +1145,11 @@ def _list_unallocated(s, kind):
                        'currency': account.currency, 'account_name': account.name,
                        'correspondent_name': line.correspondent_name, 'correspondent_inn': line.correspondent_inn,
                        'document_number': line.document_number, 'category_id': entry.category_id,
+                       # 2.44.0: why the line is «На разбор», and its purpose: a person decides from the bank text.
+                       'hint': line.reason, 'purpose': line.purpose, 'ledger_id': entry.id,
+                       'can_release': entry.to_account_id is None and entry.request_id is None
+                           and entry.receipt_id is None and entry.reference == 'BANK-' + line.fingerprint
+                           and entry.amount == line.amount and entry.date == line.date and not line.uncertain,
                        'edit_token': _ledger_edit_token(entry)} for line, entry, account in rows]}
 
 
@@ -1174,6 +1189,7 @@ def allocate_income(id: int, data: AllocateIncome, request: Request):
         if len(choices) != 1:
             raise HTTPException(422, 'Выберите действующую статью поступлений этой компании.')
         entry.category_id = choices[0].id
+        line.reason = ''
         log(s, user, 'Распределено банковское поступление', 'ledger', entry.id,
             json.dumps({'before_category': unallocated_id, 'after_category': entry.category_id,
                         'reason': data.reason, 'statement_line_id': line.id}, ensure_ascii=False))
@@ -1208,6 +1224,7 @@ def allocate_outgoing(id: int, data: AllocateIncome, request: Request):
         budget = budget_state(s, choices[0].id, str(entry.date)[:7], account.currency, entry.amount)
         enforce_budget(s, choices[0].id, entry.date, account.currency, entry.amount, data.reason)
         entry.category_id = choices[0].id
+        line.reason = ''
         log(s, user, 'Распределено банковское списание', 'ledger', entry.id,
             json.dumps({'before_category': unallocated_id, 'after_category': entry.category_id,
                         'reason': data.reason, 'budget_over': budget['over'], 'statement_line_id': line.id}, ensure_ascii=False))

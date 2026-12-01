@@ -20,8 +20,11 @@ from .db import Account, Ledger, PaymentRequest
 from .bank_statement_permissions import can_post_statement
 from .bank_statement_category_rules import load_rules, resolve_rule
 from .security import perms_of
-from .services import budget_state, deleted_ledger_ids, log, money, post_ledger
+from .services import budget_state, deleted_ledger_ids, local_date, log, money, post_ledger
 from .bank_statement_unallocated import ensure_category
+from .bank_statement_line_group import pays_inn
+from .bank_statement_suspense import (DOCUMENT, FEE, NO_INN, NO_RULE_HINTS, OWN_OUT, REQUEST, REQUEST_EARLY,
+    REQUEST_OTHER_BANK, REVIEWED, released_ids)
 
 
 REQUEST_NUMBER = re.compile(r'(?<![A-Za-z0-9])CF-0*[1-9][0-9]*(?![A-Za-z0-9])', re.I)
@@ -85,6 +88,9 @@ def classify_unallocated_out(s, batch, lines, account, user, outgoing_category_i
     bank_rows = rows + prior_rows
     documents = Counter((line.account_id, line.date, line.document_number)
                         for line in bank_rows if line.document_number)
+    # The same document of the same day in ANOTHER statement may be this movement after a bank correction.
+    foreign_documents = {(line.account_id, line.date, line.document_number)
+                         for line in bank_rows if line.document_number and line.batch_id != batch.id}
     requests = list(s.scalars(select(PaymentRequest).where(PaymentRequest.account_id == account.id)))
     # 2.40.0: заявка могла остаться на старом банке компании, а платёж прошёл через этот счёт.
     other_bank_requests = list(s.scalars(select(PaymentRequest).join(Account, Account.id == PaymentRequest.account_id).where(
@@ -144,16 +150,20 @@ def classify_unallocated_out(s, batch, lines, account, user, outgoing_category_i
                 return True
         return False
 
+    released = released_ids(ledger)
     for line in rows:
         result = {'status':'review','reason':'','category_id':None,'ledger_id':None}
         decisions[line.id] = result
+        # 2.44.0: a doubt about WHAT the debit is no longer keeps it on review: the money left the bank, so the debit is
+        # posted «На разбор» (the article «Не распределено») with this hint. A doubt of double counting still does.
+        hint = ''
         if (not batch.source_ready or line.batch_id != batch.id or line.company_id != batch.company_id
                 or line.account_id != account.id):
             result['reason'] = 'Данные выписки или счёта требуют проверки.'; continue
         if line.uncertain:
             result['reason'] = 'Возможный повтор выписки требует проверки.'; continue
         if line.classification not in ('','unresolved','other'):
-            result['reason'] = 'Выбранное назначение операции требует проверки.'; continue
+            hint = REVIEWED
         if line.id in elsewhere:
             result.update(reason=elsewhere[line.id]['reason'], other_card=True,
                           other_card_reason=elsewhere[line.id]['stored']); continue
@@ -164,28 +174,43 @@ def classify_unallocated_out(s, batch, lines, account, user, outgoing_category_i
         if line.date < account.opening_date or line.date > today() or line.amount <= 0:
             result['reason'] = 'Дата или сумма списания требует проверки.'; continue
         if not batch.owner_inn or not line.correspondent_inn:
-            result['reason'] = 'Для распознавания нужен ИНН владельца и контрагента.'; continue
-        if (line.correspondent_inn == batch.owner_inn or
+            hint = hint or NO_INN
+        elif (line.correspondent_inn == batch.owner_inn or
                 line.correspondent_account in known_accounts or POSSIBLE_TRANSFER.search(line.purpose or '')):
-            result['reason'] = 'Возможный собственный перевод требует проверки.'; continue
-        if POSSIBLE_FEE.search((line.purpose or '')+' '+(line.correspondent_name or '')):
-            result['reason'] = 'Возможная банковская комиссия или проценты требуют проверки.'; continue
-        if REQUEST_NUMBER.search(line.purpose or '') or line.request_id:
-            result['reason'] = 'Возможно списание по заявке: требуется проверка.'; continue
-        if not line.document_number or not line.correspondent_name or documents[(line.account_id,line.date,line.document_number)] != 1:
+            hint = hint or OWN_OUT
+        elif POSSIBLE_FEE.search((line.purpose or '')+' '+(line.correspondent_name or '')):
+            hint = hint or FEE
+        if (line.account_id,line.date,line.document_number) in foreign_documents:
             result['reason'] = 'Номер документа повторяется или не заполнен.'; continue
+        if REQUEST_NUMBER.search(line.purpose or '') or line.request_id:
+            hint = REQUEST
+        elif not line.document_number or not line.correspondent_name or documents[(line.account_id,line.date,line.document_number)] != 1:
+            # Every line of one validated statement is a separate bank movement, whatever its document number.
+            hint = hint or DOCUMENT
         # A request can be overdue by months. Do not defeat the approval flow by
         # treating a same-account/INN/amount request as an unrelated debit just
         # because its planned date is outside an arbitrary time window.
-        if any(req.amount == line.amount
-               and (not req.counterparty_inn or req.counterparty_inn == line.correspondent_inn)
-               and not already_paid_by_another_bank_document(req,line)
-               for req in requests):
+        similar = [req for req in requests if req.amount == line.amount
+                   and (not req.counterparty_inn or pays_inn(line, req.counterparty_inn))
+                   and not already_paid_by_another_bank_document(req,line)]
+        # A paid request whose payment no bank document proves may be this very debit, recorded by hand on another
+        # day: posting the line would count the payment twice.
+        if any(req.status == 'paid' for req in similar):
             result['reason'] = 'Похожая заявка требует проверки перед списанием.'; continue
+        if similar:
+            hint = REQUEST
+        # The bank paid before the approval: linking needs the evidence of «Найти заявку для сопоставления».
+        named = {int(value[3:]) for value in REQUEST_NUMBER.findall(line.purpose or '')}
+        if any(req.status == 'approved' and req.approved_at and line.date < local_date(req.approved_at)
+               for req in requests if req in similar or req.id in named):
+            hint = REQUEST_EARLY
         other = next((req for req in other_bank_requests if req.amount == line.amount
-                      and req.counterparty_inn == line.correspondent_inn), None)
+                      and pays_inn(line, req.counterparty_inn)), None)
         if other is not None:
-            result['reason'] = other_bank_reason(other); continue
+            if other.status == 'paid':
+                result['reason'] = other_bank_reason(other); continue
+            if hint != REQUEST:
+                hint = REQUEST_OTHER_BANK
         similar = [other for other in prior_rows if _key(other) == _key(line)]
         def proven_prior(other):
             entry=ledger_by_id.get(other.ledger_id)
@@ -202,7 +227,7 @@ def classify_unallocated_out(s, batch, lines, account, user, outgoing_category_i
         linked_other = {other.ledger_id for other in prior_rows if proven_prior(other)
             and other.date == line.date
             and other.amount == line.amount and other.document_number != line.document_number}
-        existing = [entry for entry in ledger if entry.id not in linked_other
+        existing = [entry for entry in ledger if entry.id not in linked_other and entry.id not in released
                     and entry.account_id == account.id and entry.date == line.date
                     and entry.amount == line.amount and entry.kind in ('out','transfer')]
         if existing:
@@ -215,8 +240,12 @@ def classify_unallocated_out(s, batch, lines, account, user, outgoing_category_i
             result['reason'] = 'Похожая операция на другую дату требует проверки.'; continue
         if any(entry.account_id == account.id and entry.reference == 'BANK-' + line.fingerprint for entry in ledger):
             result['reason'] = 'Номер банковской операции уже занят и требует проверки.'; continue
-        rule = resolve_rule(rule_context, line, account)
-        result.update(rule)
+        if hint:
+            result['suspense_hint'] = hint
+        # A debit that looks like a request payment keeps «Не распределено»: only that article can be linked to it.
+        rule = (resolve_rule(rule_context, line, account) if hint not in NO_RULE_HINTS
+                else {'category_rule_status': 'none'})
+        result.update({key: value for key, value in rule.items() if hint not in NO_RULE_HINTS})
         if rule['category_rule_status'] == 'matched':
             key = (rule['category_id'], str(line.date)[:7], account.currency)
             budgets = rule_context.setdefault('budget_snapshot', {})
@@ -264,7 +293,9 @@ def process_unallocated_out(s, batch, lines, account, user, outgoing_category_id
                         note='Банковская выписка, документ '+line.document_number+'; контрагент: '+line.correspondent_name,
                         request_id=None,request_version=None,receipt_id=None)
                     entry=post_ledger(s,user,data,bank_statement_import=True)
-                    line.ledger_id=entry.id;line.status='auto_outgoing_posted';line.classification='other';line.reason=''
+                    line.ledger_id=entry.id;line.status='auto_outgoing_posted';line.classification='other'
+                    # Shown to the person who sorts «На разбор»; a line posted to an article by a rule needs no hint.
+                    line.reason=(result.get('suspense_hint') or '') if entry.category_id in _active_unclassified_expense(s) else ''
                     if result.get('category_source') == 'bank_rule':
                         log(s, user, 'Применено правило статьи банковской выписки', 'bank_statement_line', line.id,
                             json.dumps({'rule_ids': result['category_rule_ids'],

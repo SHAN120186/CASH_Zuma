@@ -10,6 +10,7 @@ from sqlalchemy import or_, select
 
 from .bank_statement_fees import SWIFT_COMMISSION, exact_iabs_fee
 from .bank_statement_identity import bank_moves, dated_owner
+from .bank_statement_line_group import pays_inn
 from .bank_statement_models import BankStatementBatch, BankStatementLine
 from .db import Account, Category, Ledger, PaymentRequest
 from .requests_api import can_view_request
@@ -69,7 +70,7 @@ def expense_annotations(s, batch, lines, user):
             actual[entry.request_id].append(entry)
 
     def strict(line, req):
-        if not line.correspondent_inn or req.counterparty_inn != line.correspondent_inn or req.amount != line.amount:
+        if not pays_inn(line, req.counterparty_inn) or req.amount != line.amount:
             return False
         if req.status == 'paid':
             return len([entry for entry in actual[req.id]

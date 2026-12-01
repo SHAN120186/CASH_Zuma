@@ -29,7 +29,9 @@ def treasury_account(line, req):
 
 
 def payee_candidate(line, req, draft):
-    return bool(line.correspondent_inn and (req.counterparty_inn == line.correspondent_inn
+    # 2.44.0: the payee of a treasury payment is the INN named in its purpose (owner decision 01.12.2026).
+    from .bank_statement_line_group import pays_inn
+    return bool(line.correspondent_inn and (pays_inn(line, req.counterparty_inn)
                 or (not draft and debit_predates_approval(line, req) and treasury_account(line, req))))
 
 
