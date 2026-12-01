@@ -62,6 +62,11 @@ def _matches(s, target, batch, account):
     used = {line.ledger_id for line in used_lines}
     used.update(key for line in used_lines for key in (funding_binding(line) or {}).get('ledger_ids', []))
     used.update(key for line in used_lines for key in (group_binding(line) or {}).get('ledger_ids', []))
+    # 2.42.0: repeats already resolved against grouped lines claim no operation of their own; each names its line.
+    repeated = {repeat_binding(line)['prior_line_id'] for line in used_lines if repeat_binding(line) is not None}
+    used_plain = {line.ledger_id for line in used_lines if repeat_binding(line) is None}
+    used_plain.update(key for line in used_lines for key in (funding_binding(line) or {}).get('ledger_ids', []))
+    used_plain.update(key for line in used_lines for key in (group_binding(line) or {}).get('ledger_ids', []))
     pairs = s.execute(select(BankStatementLine, BankStatementBatch).join(
         BankStatementBatch, BankStatementBatch.id == BankStatementLine.batch_id).where(
         BankStatementBatch.status == 'committed', BankStatementBatch.source_ready.is_(True),
@@ -74,7 +79,8 @@ def _matches(s, target, batch, account):
     for prior, prior_batch in pairs:
         if (prior.company_id != batch.company_id or prior_batch.company_id != batch.company_id
                 or prior_batch.account_id != account.id or prior_batch.account_number != batch.account_number
-                or prior_batch.currency != batch.currency or prior.ledger_id in used
+                or prior_batch.currency != batch.currency
+                or prior.ledger_id in (used_plain if group_binding(prior) is not None else used)
                 or not prior_batch.committed_at or not batch.committed_at):
             continue
         if ((prior_batch.committed_at, prior_batch.id) >= (batch.committed_at, batch.id)):
@@ -90,7 +96,8 @@ def _matches(s, target, batch, account):
         # its exact repeat in a later file is resolved against the line itself while the whole group holds.
         if group_binding(prior) is not None:
             group = group_binding(prior)
-            if (set(group['ledger_ids']) & used or prior.date != target.date or prior.amount != target.amount
+            if (set(group['ledger_ids']) & used_plain or prior.id in repeated
+                    or prior.date != target.date or prior.amount != target.amount
                     or prior.direction != target.direction
                     or prior.id not in accounted_group_line_ids(s, [prior], account, deleted=deleted)):
                 continue

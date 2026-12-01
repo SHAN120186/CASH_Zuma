@@ -202,10 +202,22 @@ def accounted_group_line_ids(s, lines, account, *, entries=None, deleted=None):
     return result
 
 
-def grouped_operations(s):
-    """Operations a line group of a committed statement accounts for, and the requests they pay: no other line may
-    be linked to them (the plain link points at the group's first operation only)."""
-    ledger_ids = {key for key, _ in grouped_ledger_ids(s)}
+def grouped_operations(s, account_id=None, direction=None):
+    """Operations a line group of a committed statement accounts for, and the requests they pay: no other line of the
+    same card and side may be linked to them (the plain link points at the group's first operation only). A transfer
+    grouped on one card stays free for the line of its other card."""
+    ledger_ids = set()
+    query = select(BankStatementLine).join(BankStatementBatch, BankStatementBatch.id == BankStatementLine.batch_id).where(
+        BankStatementBatch.status == 'committed', BankStatementLine.ledger_id.is_not(None),
+        BankStatementLine.review_note.like(f'%"{GROUP_KEY}"%'))
+    if account_id is not None:
+        query = query.where(BankStatementLine.account_id == account_id)
+    if direction is not None:
+        query = query.where(BankStatementLine.direction == direction)
+    for line in s.scalars(query):
+        value = group_binding(line)
+        if value is not None:
+            ledger_ids.update(value['ledger_ids'])
     requests = set(s.scalars(select(Ledger.request_id).where(Ledger.id.in_(sorted(ledger_ids)),
                                                              Ledger.request_id.is_not(None)))) if ledger_ids else set()
     return ledger_ids, requests

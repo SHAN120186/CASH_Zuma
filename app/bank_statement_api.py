@@ -287,6 +287,10 @@ def _classify(s, lines, account, previous, user):
         BankStatementBatch.id == BankStatementLine.batch_id).where(used_batch,
         BankStatementLine.account_id == account.id, BankStatementLine.ledger_id.is_not(None),
         BankStatementLine.status.in_(REQUEST_PAID_BANK_STATUSES))))
+    # 2.42.0: every payment of a confirmed line group is linked, not only the one its lines point at.
+    grouped_ledgers, grouped_requests = grouped_operations(s, account.id, 'out')
+    old_ledger_ids |= grouped_ledgers
+    old_request_ids |= grouped_requests
     # Count all plausible pairs before choosing any. Even an already-linked
     # request or a duplicate bank row makes an otherwise identical pair unsafe.
     pairs = {line.id: [r for r in requests.values() if matches_request(line, r)] for line in lines}
@@ -1257,7 +1261,7 @@ def candidates(id: int, request: Request, draft: bool = False):
         items = []
         numbers = request_numbers(line.purpose)
         # 2.42.0: a request paid by an operation of a confirmed line group is linked to the bank already.
-        _, grouped_requests = grouped_operations(s)
+        _, grouped_requests = grouped_operations(s, line.account_id, 'out')
         for req in _requests(s, line.account_id).values():
             # 2.40.0: назначение называет другую заявку — эту ему не предлагаем.
             if numbers and numbers != {req.id} or req.id in grouped_requests:
@@ -1352,7 +1356,7 @@ def match(id: int, data: MatchInput, request: Request, draft: bool = False):
             (BankStatementBatch.status == 'preview') & BankStatementLine.classification.like('paid:%')),
             BankStatementLine.id != line.id, BankStatementLine.request_id == req.id,
             BankStatementLine.status.in_(REQUEST_PAID_BANK_STATUSES)))
-        grouped_ledgers, grouped_requests = grouped_operations(s)
+        grouped_ledgers, grouped_requests = grouped_operations(s, line.account_id, 'out')
         if prior or req.id in grouped_requests:
             raise HTTPException(409, 'Заявка уже связана с другой строкой выписки.')
         early = debit_predates_approval(line, req)

@@ -603,7 +603,7 @@ def _confirmed(s, data, source, target, cutoff, rows, moving, batches, lines_by_
                    rows=money(sum(row.amount for row in group_rows)))
             continue
         fix = None
-        if link.fix_amount:
+        if link.fix_amount and group_rows[0].amount != amount:
             row = group_rows[0]
             if row.kind == 'transfer':
                 refuse(number, 'сумму перевода № {id} так не исправить: она меняет и второй счёт перевода.', id=row.id)
@@ -617,18 +617,18 @@ def _confirmed(s, data, source, target, cutoff, rows, moving, batches, lines_by_
                 refuse(number, 'комиссию снятия наличных можно исправить по банку только после получения наличных в '
                                'кассе.')
                 continue
-            if row.amount != amount:
-                fix = {'ledger_id': row.id, 'old': row.amount, 'new': amount,
-                       'funding_id': fees[row.id].id if row.id in fees else None}
+            fix = {'ledger_id': row.id, 'old': row.amount, 'new': amount,
+                   'funding_id': fees[row.id].id if row.id in fees else None}
         day = max(line.date for line, _ in group_lines)
         dates = {}
         for row in group_rows:
             # Withdrawal legs, card and conversion operations keep their day (their documents hold it); so does a
             # transfer (its other account would move with it). Such a link is stored as a group, which needs no
-            # equal day.
-            new = row.date if row.id in protected or row.kind == 'transfer' else (
-                group_lines[0][0].date if len(group_lines) == 1 else day)
-            if _other_month(row.date, new, cutoff):
+            # equal day; every bank day of the link must still be in the operation's month.
+            bank_day = group_lines[0][0].date if len(group_lines) == 1 else day
+            new = row.date if row.id in protected or row.kind == 'transfer' else bank_day
+            if any(_other_month(row.date, line.date, cutoff) for line, _ in group_lines):
+                new = next(line.date for line, _ in group_lines if _other_month(row.date, line.date, cutoff))
                 refuse(number, 'операция № {id} от {date} и строка банка от {bank_date} в разных месяцах.', id=row.id,
                        date=_day(row.date), bank_date=_day(new))
                 break

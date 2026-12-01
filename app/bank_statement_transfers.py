@@ -56,7 +56,7 @@ def _candidates(s, target, batch, account):
         BankStatementLine.ledger_id.is_not(None))))
     # 2.42.0: every operation of a confirmed line group is linked, not only the one its lines point at.
     from .bank_statement_line_group import grouped_operations
-    used |= grouped_operations(s)[0]
+    used |= grouped_operations(s, account.id, target.direction)[0]
     deleted = deleted_ledger_ids(s)
     entries = s.scalars(select(Ledger).where(Ledger.kind == 'transfer', Ledger.date == target.date,
         Ledger.amount == target.amount, Ledger.reversal_of.is_(None),
