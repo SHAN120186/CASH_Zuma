@@ -1,6 +1,6 @@
 """2.44.0 «На разбор»: a confirmed statement posts every movement; only a doubt of double counting waits (synthetic)."""
 import unittest
-from datetime import date
+from datetime import date, timedelta
 from types import SimpleNamespace
 
 from sqlalchemy import select
@@ -9,7 +9,7 @@ from tests.test_bank_partial_posting import PartialPostingTests
 from app.bank_statement_guard import unreconciled_statements
 from app.bank_statement_line_group import payee_inns, pays_inn
 from app.bank_statement_models import BankStatementLine
-from app.bank_statement_suspense import OWN_OUT, RELEASE_ACTION, RETURNED
+from app.bank_statement_suspense import OWN_OUT, RELEASE_ACTION, REQUEST, RETURNED
 from app.db import Account, Audit, Category, Ledger, PaymentRequest, User, unit
 from app.services import account_balance, post_ledger
 
@@ -17,6 +17,8 @@ REASON = 'Перевод оформлен вручную позже выписк
 
 
 class SuspenseTests(PartialPostingTests):
+    twin = False  # nothing is recorded by hand elsewhere: the unclear debit is only unclear
+
     def posted(self):
         """The statement with a debit to the company's own INN is confirmed: nothing waits on review."""
         checked = self.partial_preview()
@@ -164,6 +166,49 @@ class SuspenseTests(PartialPostingTests):
         self.assertEqual(self.release(item).status_code, 409)
         with unit() as s:
             self.assertEqual(len(list(s.scalars(select(Ledger)))), 3)
+
+    def test_debit_like_an_approved_request_is_posted_to_sort_then_linked_without_a_second_expense(self):
+        rid = self.approved()
+        with unit(True) as s:
+            # The bank paid on another day than planned and named no request number: not an exact match.
+            s.get(PaymentRequest, rid).due_date = date.fromisoformat(self.date) + timedelta(days=3)
+        response = self.payment_preview(self.statement(), self.cat)
+        self.assertEqual(response.status_code, 200, response.text)
+        checked = response.json()
+        row = next(r for r in checked['rows'] if r['document_number'] == 'PAY001')
+        self.assertEqual((row['status'], row['suspense_hint'], row.get('request_id')), ('outgoing_candidate', REQUEST, None))
+        done = self.payment_confirmed(checked, self.cat)
+        self.assertEqual(done.status_code, 200, done.text)
+        self.assertTrue(done.json()['full_reconciliation'])
+        with unit() as s:
+            self.assertEqual(s.get(PaymentRequest, rid).status, 'approved')
+            self.assertEqual(len(list(s.scalars(select(Ledger)))), 3)
+            self.assertEqual(account_balance(s, s.get(Account, self.acc)), 99958000)  # the bank closing balance
+        # The fact by hand would count the money twice: it is refused and points at the posted debit.
+        cl, h = self.accountant
+        fact = cl.post('/api/ledger', headers=h, json={'account_id': self.acc, 'category_id': self.cat, 'kind': 'out',
+            'amount': '600', 'date': self.date, 'reference': 'MANUAL-600', 'note': 'Оплата по заявке', 'request_id': rid})
+        self.assertEqual(fact.status_code, 409, fact.text)
+        self.assertIn('уже учтено выпиской', fact.json()['detail'])
+        # «Закрыть оплаченные по выпискам»: one click links the posted debit, the request is paid on the bank date.
+        preview = cl.post('/api/bank-statements/request-links/company/preview', headers=h, json={})
+        self.assertEqual(preview.status_code, 200, preview.text)
+        ready, = preview.json()['ready']
+        self.assertEqual((ready['kind'], ready['request_id']), ('link', rid))
+        closed = cl.post('/api/bank-statements/request-links/company/commit', headers=h, json={
+            'token': preview.json()['token'], 'line_ids': [ready['line_id']], 'pay_line_ids': [], 'pairs': [],
+            'reason': 'Оплата банком на другую дату, чем в заявке', 'confirm': True})
+        self.assertEqual(closed.status_code, 200, closed.text)
+        self.assertEqual((closed.json()['linked'], closed.json()['paid']), (1, 0))
+        with unit() as s:
+            s.info['company_id'] = self.company
+            payment = s.scalar(select(Ledger).where(Ledger.request_id == rid))
+            line = s.get(BankStatementLine, ready['line_id'])
+            self.assertEqual((s.get(PaymentRequest, rid).status, str(payment.date), payment.amount), ('paid', self.date, 60000))
+            self.assertEqual((line.status, line.reason, line.ledger_id), ('manual_paid', '', payment.id))
+            self.assertEqual(len(list(s.scalars(select(Ledger)))), 3)  # no second expense
+            self.assertEqual(account_balance(s, s.get(Account, self.acc)), 99958000)
+            self.assertEqual(unreconciled_statements(s, s.get(Account, self.acc)), [])
 
     def test_approved_requests_reservation_does_not_veto_a_bank_debit(self):
         # Almost all money is reserved by an approved request: the debit of the bank is a fact and is still recorded.

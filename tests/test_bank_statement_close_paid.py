@@ -191,6 +191,24 @@ class ClosePaidTests(RequestLinkTests):
                              ('auto_outgoing_posted', 'manual_paid'))
 
     # ---------------------------------------------------------------- payments by a statement line
+    def waits(self, batch, document='OTH001'):
+        """The debit of a statement confirmed before 2.44.0: it waits on review. Since 2.44.0 an unclear debit is
+        posted «На разбор» at once; lines of earlier statements and doubts of double counting still wait like this."""
+        from app.bank_statement_guard import refresh_batches
+        with unit(True) as s:
+            s.info['company_id'] = self.company
+            line = s.scalar(select(BankStatementLine).where(BankStatementLine.batch_id == batch,
+                                                            BankStatementLine.document_number == document))
+            if line.ledger_id is not None:
+                entry = s.get(Ledger, line.ledger_id)
+                self.assertEqual((line.status, entry.request_id), ('auto_outgoing_posted', None))
+                line.status, line.ledger_id, line.classification, line.reason = 'review', None, '', 'Synthetic earlier statement'
+                s.flush()
+                s.delete(entry)
+                s.flush()
+                refresh_batches(s, s.scalar(select(User).where(User.username == 'admin')), {line.account_id}, line.date)
+            return line.id
+
     def review_line_with_number(self):
         """A confirmed real statement whose debit names a request that was approved after the import."""
         created = self.request('75', client=self.requester[0], headers=self.requester[1])
@@ -203,6 +221,7 @@ class ClosePaidTests(RequestLinkTests):
         raw = self.statement(False, external=True).replace(b'Synthetic goods purchase',
                                                             f'Synthetic goods purchase CF-{rid:05d}'.encode())
         batch = self.posted(raw)
+        self.waits(batch)
         self.assertEqual(self.approve(rid).status_code, 200)
         with unit() as s:
             line = s.scalar(select(BankStatementLine).where(BankStatementLine.batch_id == batch,
@@ -263,10 +282,11 @@ class ClosePaidTests(RequestLinkTests):
         with unit(True) as s:
             s.get(PaymentRequest, rid).due_date = date.fromisoformat(self.date) + timedelta(days=3)
         batch = self.posted()
+        self.waits(batch)
         with unit() as s:
             line = s.scalar(select(BankStatementLine).where(BankStatementLine.batch_id == batch,
                                                             BankStatementLine.document_number == 'OTH001'))
-            self.assertEqual(line.status, 'review', 'the same-bank request keeps the debit on review')
+            self.assertEqual(line.status, 'review', 'a debit of an earlier statement still waits on review')
             line_id = line.id
         preview = self.whole()
         self.assertEqual(preview['ready'], [])
@@ -322,6 +342,7 @@ class ClosePaidTests(RequestLinkTests):
         with unit(True) as s:
             s.get(PaymentRequest, rid).due_date = date.fromisoformat(self.date) + timedelta(days=3)
         batch = self.posted()
+        self.waits(batch)
         with unit(True) as s:
             line = s.scalar(select(BankStatementLine).where(BankStatementLine.batch_id == batch,
                                                             BankStatementLine.document_number == 'OTH001'))
