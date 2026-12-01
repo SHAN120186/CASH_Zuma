@@ -111,6 +111,9 @@ def expense_annotations(s, batch, lines, user):
         return known
 
     result = {}
+    # 2.42.0: a line of a confirmed group (or its resolved repeat) is proved by the whole group, not by one operation.
+    from .bank_statement_line_group import accounted_group_line_ids
+    grouped = accounted_group_line_ids(s, debits, s.get(Account, account_id), deleted=deleted) if debits else set()
     for line in debits:
         row = {'expense_kind': 'unresolved', 'expense_reason': None, 'expense_evidence': None,
                'expense_request_id': None, 'expense_request_status': None,
@@ -120,10 +123,10 @@ def expense_annotations(s, batch, lines, user):
         entry = entries.get(line.ledger_id)
         entry_matches = bool(entry and entry.date == line.date and entry.amount == line.amount and
             entry.account_id == account_id and entry.kind in ('out', 'transfer'))
-        row['expense_existing_operation'] = entry_matches
+        row['expense_existing_operation'] = entry_matches or line.id in grouped
         if line.uncertain or fingerprints[line.fingerprint] > 1 or line.fingerprint in prior_fingerprints:
             row['expense_reason'] = 'duplicate_or_overlap'; continue
-        if line.ledger_id is not None and not entry_matches:
+        if line.ledger_id is not None and not entry_matches and line.id not in grouped:
             row['expense_reason'] = 'linked_operation_changed'; continue
         candidates = pairs[line.id]
         marker = {int(value) for value in REQUEST_NUMBER.findall(line.purpose or '')}

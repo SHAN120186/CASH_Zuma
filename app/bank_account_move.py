@@ -31,6 +31,13 @@
 выписок), а перевод, вторую сторону которого уже учла подтверждённая выписка, связывается только той же датой. Строки,
 которые держала только связанная теперь операция, получают понятную причину и показываются отдельно от «сопоставить
 вручную». Подпись проверки с «Привести начальный остаток» покрывает и то, что проводит загрузка (оценку строк).
+
+2.42.0 (ответы владельца 01.12.2026). Платёж через казначейство (корреспондент — единый счёт казначейства) повторяет
+оплату заявки, если ИНН получателя в назначении равен ИНН заявки, а при ИНН-заглушке 000000000 — если номер документа банка
+равен номеру документа операции (app/bank_statement_line_group.py). «Подтверждённые связи» (`links`) — то, что человек
+сверил сам: одна строка банка за несколько операций, несколько строк за одну операцию, либо одна к одной; суммы равны до
+тийина, а с «исправить сумму по банку» единственная операция получает сумму строк (у комиссии снятия наличных — и само
+снятие). Эти строки не проводятся загрузкой при переносе, связываются первыми и подписаны вместе с проверкой.
 """
 import hmac
 import json
@@ -43,10 +50,12 @@ from hashlib import sha256
 from types import SimpleNamespace
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from sqlalchemy import or_, select
+from sqlalchemy.exc import IntegrityError
 
 from .bank_statement_guard import CREATED_BANK_STATUSES
+from .bank_statement_line_group import group_binding, group_note, treasury_repeats
 from .bank_statement_identity import bank_moves, confirmed_bank_binding, move_key
 from .bank_statement_models import BankStatementBatch, BankStatementLine
 from .bank_statement_request_number import request_numbers
@@ -70,6 +79,10 @@ LINK_ACTION = 'Связана строка выписки при перенос�
 LINK_DATE_ACTION = 'Дата операции исправлена по выписке при переносе'
 OPENING_ACTION = 'Изменён счёт / начальный остаток'
 DRAFT_ACTION = 'Удалена банковская выписка'
+# 2.42.0: подтверждённые человеком связи и исправление суммы по банку.
+AMOUNT_ACTION = 'Сумма операции исправлена по выписке при переносе'
+FUNDING_FEE_ACTION = 'Комиссия снятия наличных исправлена по выписке при переносе'
+CONFIRMED_LIMIT = 50
 LINK_WINDOW = 10
 LIST_LIMIT = 200
 RIGHT_MESSAGE = 'Перенести операции могут финансовый директор, директор или расчётный бухгалтер.'
@@ -85,7 +98,7 @@ NOTHING_KEEP = 'Переносить нечего: операций, выпис�
 # Блокеры, при которых пробный перенос не выполняется: данные нельзя честно переложить.
 STRUCTURAL = frozenset({'straddle', 'draft_after_cutoff', 'self_transfer', 'cross_link', 'reference_collision',
                         'same_file', 'document_split', 'legacy_unfinished', 'target_opening_date', 'negative_carry',
-                        'hidden_requests', 'target_opening_keep'})
+                        'hidden_requests', 'target_opening_keep', 'confirmed_link', 'confirmed_link_flag'})
 CHUNK = 500
 
 
@@ -104,6 +117,18 @@ class BankMoveIn(BaseModel):
     link_statement: bool = False
     align_target_opening: bool = False
     delete_source_drafts: bool = False
+    # 2.42.0: связи, которые человек сверил сам (только вместе с «Связать с выпиской нового банка»).
+    links: list['ConfirmedLink'] = Field(default_factory=list, max_length=CONFIRMED_LIMIT)
+
+
+class ConfirmedLink(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    ledger_ids: list[StrictInt] = Field(min_length=1, max_length=10)
+    line_ids: list[StrictInt] = Field(min_length=1, max_length=10)
+    fix_amount: bool = False
+
+
+BankMoveIn.model_rebuild()
 
 
 class BankMoveCommit(BankMoveIn):
@@ -459,6 +484,170 @@ def _opening_alignment(*, plan_rows, batches, moved_batches, source, target, cut
 
 # ---------------------------------------------------------------- план: только чтение
 
+# ---------------------------------------------------------------- 2.42.0: подтверждённые человеком связи
+
+def _side_after(row, source):
+    """(kind, side of the new card) of a row of the old card once it is moved: the bank line it repeats has this side."""
+    if row.kind in ('in', 'out'):
+        return (row.kind, row.kind) if row.account_id == source.id else (None, None)
+    if row.kind == 'transfer':
+        if row.account_id == source.id:
+            return 'transfer', 'out'
+        if row.to_account_id == source.id:
+            return 'transfer', 'in'
+    return None, None
+
+
+def _other_month(old, new, cutoff):
+    return old != new and ((old.year, old.month) != (new.year, new.month) or new < cutoff)
+
+
+def _confirmed(s, data, source, target, cutoff, rows, moving, batches, lines_by_batch):
+    """The links a person confirmed (`data.links`), checked against the plan before anything changes.
+
+    Each link: operations of the old card that move, and open lines of committed statements of the new card on the
+    same side; one side holds one item; the sums are equal to the tiyin, or (`fix_amount`, a single operation) the
+    operation takes the sum of its lines. Returns (groups, problems)."""
+    from .bank_statement_other_card import linked_ledger_sides
+    from .cash_funding import protected_ledger_ids
+    if not data.links:
+        return [], []
+    problems = []
+
+    def refuse(number, text, **params):
+        # One template per code (the interface translates it); the reason itself is in the parameter, in Russian.
+        problems.append(_item('confirmed_link', 'Подтверждённая связь {number}: {detail}', number=number,
+                              detail=text.format(**params)))
+    if not data.link_statement:
+        problems.append(_item('confirmed_link_flag', 'Подтверждённые связи проводятся только вместе с отметкой «Связать '
+                              'с выпиской нового банка».'))
+        return [], problems
+    by_id = {row.id: row for row in moving}
+    reversed_ids = {row.reversal_of for row in rows if row.reversal_of}
+    deleted = deleted_ledger_ids(s)
+    open_lines = {}
+    for batch in batches:
+        if batch.account_id == target.id and batch.status == 'committed' and batch.source_ready:
+            for line in lines_by_batch[batch.id]:
+                open_lines[line.id] = (line, batch)
+    wanted = [key for link in data.links for key in link.ledger_ids]
+    linked = linked_ledger_sides(s, [key for key in wanted if key in by_id])
+    protected = protected_ledger_ids(s)
+    fees = {funding.fee_ledger_id: funding for funding in s.scalars(select(CashFunding).where(
+        CashFunding.fee_ledger_id.in_([key for key in wanted if key in by_id] or [0])))}
+    requests = {r.id: r for r in _load(s, PaymentRequest, PaymentRequest.id,
+                                       [by_id[key].request_id for key in wanted if key in by_id and by_id[key].request_id])}
+    taken = set(s.scalars(select(BankStatementLine.request_id).join(
+        BankStatementBatch, BankStatementBatch.id == BankStatementLine.batch_id).where(
+        BankStatementBatch.status == 'committed', BankStatementLine.request_id.in_(list(requests) or [0]),
+        BankStatementLine.status.in_(('auto_paid', 'paid_match', 'manual_paid', 'manual_match', 'historical_request_paid')))))
+    seen_rows, seen_lines, groups = set(), set(), []
+    for number, link in enumerate(data.links, 1):
+        if len(set(link.ledger_ids)) != len(link.ledger_ids) or len(set(link.line_ids)) != len(link.line_ids) \
+                or set(link.ledger_ids) & seen_rows or set(link.line_ids) & seen_lines:
+            refuse(number, 'операция или строка указана дважды.')
+            continue
+        seen_rows.update(link.ledger_ids)
+        seen_lines.update(link.line_ids)
+        if len(link.ledger_ids) > 1 and len(link.line_ids) > 1:
+            refuse(number, 'с одной стороны связи должна быть одна строка банка или одна операция.')
+            continue
+        if link.fix_amount and len(link.ledger_ids) != 1:
+            refuse(number, 'исправить сумму по банку можно только у одной операции.')
+            continue
+        bad = [key for key in link.ledger_ids if key not in by_id or key in reversed_ids or by_id[key].reversal_of
+               or key in deleted]
+        if bad:
+            refuse(number, 'операция № {ids} не переносится этим переносом или отменена.', ids=', '.join(map(str, bad)))
+            continue
+        missing = [key for key in link.line_ids if key not in open_lines]
+        if missing:
+            refuse(number, 'строки {ids} нет в подтверждённых выписках нового банка.', ids=', '.join(map(str, missing)))
+            continue
+        group_rows = [by_id[key] for key in link.ledger_ids]
+        group_lines = [open_lines[key] for key in link.line_ids]
+        busy = [line for line, _ in group_lines if not (
+            line.date >= cutoff and line.include_in_daily and not line.uncertain and line.amount > 0
+            and line.ledger_id is None and line.request_id is None
+            and (line.status == 'review' or (line.status == 'reviewed' and line.classification in
+                                             ('', 'unresolved', 'other', 'receipt', 'internal_transfer'))))]
+        if busy:
+            refuse(number, 'строка {lines} уже проведена, связана или не учитывается в остатке.',
+                   lines=', '.join(str(line.line) for line in busy))
+            continue
+        if len({batch.id for _, batch in group_lines}) != 1 and len(group_lines) > 1:
+            refuse(number, 'строки одной связи должны быть из одной выписки.')
+            continue
+        direction = group_lines[0][0].direction
+        sides = [_side_after(row, source) for row in group_rows]
+        if any(line.direction != direction for line, _ in group_lines) or any(side != direction for _, side in sides):
+            refuse(number, 'строки и операции должны быть одного направления (списание или поступление).')
+            continue
+        if any((row.id, direction) in linked for row in group_rows):
+            refuse(number, 'операция уже связана со строкой подтверждённой выписки.')
+            continue
+        unpaid = [row for row in group_rows if row.request_id and (
+            requests.get(row.request_id) is None or requests[row.request_id].status != 'paid' or row.request_id in taken)]
+        if unpaid:
+            refuse(number, 'оплата заявки {numbers} не может быть связана: заявка не оплачена или уже связана с банком.',
+                   numbers=', '.join(f'CF-{row.request_id:05d}' for row in unpaid))
+            continue
+        own = {row.request_id for row in group_rows if row.request_id}
+        named = set().union(*(request_numbers(line.purpose) for line, _ in group_lines)) if direction == 'out' else set()
+        if named and not named <= own:
+            refuse(number, 'в назначении строки указан номер другой заявки.')
+            continue
+        amount = sum(line.amount for line, _ in group_lines)
+        if not link.fix_amount and sum(row.amount for row in group_rows) != amount:
+            refuse(number, 'сумма строк {lines} не равна сумме операций {rows}.', lines=money(amount),
+                   rows=money(sum(row.amount for row in group_rows)))
+            continue
+        fix = None
+        if link.fix_amount and group_rows[0].amount != amount:
+            row = group_rows[0]
+            if row.kind == 'transfer':
+                refuse(number, 'сумму перевода № {id} так не исправить: она меняет и второй счёт перевода.', id=row.id)
+                continue
+            if row.id in protected and row.id not in fees:
+                refuse(number, 'сумму операции № {id} исправляет её документ (снятие наличных, карта или конвертация).',
+                       id=row.id)
+                continue
+            if row.id in fees and fees[row.id].state != 'received':
+                # Until the cash is received the withdrawal is recalculated from its percent; a bank fee is not one.
+                refuse(number, 'комиссию снятия наличных можно исправить по банку только после получения наличных в '
+                               'кассе.')
+                continue
+            fix = {'ledger_id': row.id, 'old': row.amount, 'new': amount,
+                   'funding_id': fees[row.id].id if row.id in fees else None}
+        day = max(line.date for line, _ in group_lines)
+        dates = {}
+        for row in group_rows:
+            # Withdrawal legs, card and conversion operations keep their day (their documents hold it); so does a
+            # transfer (its other account would move with it). Such a link is stored as a group, which needs no
+            # equal day; every bank day of the link must still be in the operation's month.
+            bank_day = group_lines[0][0].date if len(group_lines) == 1 else day
+            new = row.date if row.id in protected or row.kind == 'transfer' else bank_day
+            if any(_other_month(row.date, line.date, cutoff) for line, _ in group_lines):
+                new = next(line.date for line, _ in group_lines if _other_month(row.date, line.date, cutoff))
+                refuse(number, 'операция № {id} от {date} и строка банка от {bank_date} в разных месяцах.', id=row.id,
+                       date=_day(row.date), bank_date=_day(new))
+                break
+            dates[row.id] = new
+        else:
+            groups.append({'number': number, 'rows': group_rows, 'lines': group_lines, 'direction': direction,
+                           'kind': sides[0][0], 'amount': amount, 'fix': fix, 'dates': dates})
+    return groups, problems
+
+
+def _confirmed_view(groups):
+    return [{'number': group['number'], 'ledger_ids': [row.id for row in group['rows']],
+             'line_ids': [line.id for line, _ in group['lines']], 'lines': [line.line for line, _ in group['lines']],
+             'batch_id': group['lines'][0][1].id, 'amount': money(group['amount']),
+             'amount_fix': {'ledger_id': group['fix']['ledger_id'], 'old': money(group['fix']['old']),
+                            'new': money(group['fix']['new']), 'cash_funding_id': group['fix']['funding_id']}
+             if group['fix'] else None} for group in groups]
+
+
 def _plan(s, user, source, target, data):
     from .bank_statement_api import _ledger_edit_token
     from .bank_statement_cash_funding import binding as funding_binding
@@ -569,13 +758,15 @@ def _plan(s, user, source, target, data):
             if line.ledger_id is not None and line.ledger_id not in moving_ids:
                 blockers.append(link_problem(line, batch, line.ledger_id))
             funding = funding_binding(line)
-            for ledger_id in (funding or {}).get('ledger_ids', []):
+            # 2.42.0: a line group names all its operations only in its metadata.
+            for ledger_id in [*(funding or {}).get('ledger_ids', []), *(group_binding(line) or {}).get('ledger_ids', [])]:
                 if ledger_id not in moving_ids:
                     blockers.append(link_problem(line, batch, ledger_id))
     for batch in staying + source_other:
         for line in lines_by_batch[batch.id]:
             linked = [line.ledger_id] if line.ledger_id is not None else []
             linked += (funding_binding(line) or {}).get('ledger_ids', [])
+            linked += [key for key in (group_binding(line) or {}).get('ledger_ids', []) if key not in linked]
             for ledger_id in linked:
                 if ledger_id in moving_ids:
                     blockers.append(link_problem(line, batch, ledger_id))
@@ -728,6 +919,10 @@ def _plan(s, user, source, target, data):
                                             for b in copies]},
     }
 
+    # ---- 2.42.0: связи, которые человек сверил сам
+    confirmed, problems = _confirmed(s, data, source, target, cutoff, rows, moving, batches, lines_by_batch)
+    blockers += problems
+
     # ---- заявки и прочее, что остаётся на месте
     approved = list(s.scalars(select(PaymentRequest).where(PaymentRequest.account_id == source.id,
         PaymentRequest.status == 'approved').order_by(PaymentRequest.due_date, PaymentRequest.id)))
@@ -788,7 +983,8 @@ def _plan(s, user, source, target, data):
     snapshot = {
         'user': user.id, 'company': cid, 'policy': POLICY,
         'input': [source.id, target.id, str(cutoff), str(check_date), bank, bool(data.accept_old_statement_breaks), keep,
-                  bool(data.link_statement), bool(data.align_target_opening), bool(data.delete_source_drafts)],
+                  bool(data.link_statement), bool(data.align_target_opening), bool(data.delete_source_drafts),
+                  [[link.ledger_ids, link.line_ids, link.fix_amount] for link in data.links]],
         'carry': [str(carry_date), carry],
         'accounts': [[a.id, a.opening, str(a.opening_date), a.archived, a.allow_overdraft] for a in (source, target)],
         'ledger': [[row.id, _ledger_edit_token(row)] for row in rows if row.date >= carry_date - timedelta(days=1)],
@@ -819,6 +1015,8 @@ def _plan(s, user, source, target, data):
         'repeat': {'runs': len(runs)} if runs else None,
         # 2.41.3: отметки формы, которые здесь применимы, и их итоги до проверки.
         'options': options, 'link_statement': bool(data.link_statement),
+        # 2.42.0: подтверждённые человеком связи, как их поняла проверка.
+        'confirmed_links': _confirmed_view(confirmed),
         'align_target_opening': bool(data.align_target_opening), 'delete_source_drafts': bool(data.delete_source_drafts),
         'moves': {
             'ledger': {'count': len(moving), 'by_kind': dict(by_kind),
@@ -852,7 +1050,7 @@ def _plan(s, user, source, target, data):
             'token': token, 'seal': seal, 'nothing': nothing, 'view': view, 'references': references, 'old_pending': old_pending,
             'owner_inn': next((b.owner_inn for b in committed_source if b.owner_inn), ''),
             'alignment': alignment, 'drafts_to_delete': drafts_to_delete, 'options': options,
-            'target_opening': target.opening}
+            'target_opening': target.opening, 'confirmed': confirmed}
 
 
 def _structural(plan):
@@ -957,6 +1155,9 @@ def _post_new_statements(s, user, plan, reason):
     from .bank_statement_api import (FINAL_POSTING_STATUSES, LINK_POSTING_STATUSES, NEW_POSTING_STATUSES,
                                      _apply_reconciled, _evaluated, _fee_category, _fee_setting_key)
     target, cutoff = plan['target'], plan['cutoff']
+    # 2.42.0: lines a person linked to moved operations are linked after the move, never posted here.
+    held = {line.id: 'Строка связана человеком с операцией старого банка: она связывается переносом, не проводится.'
+            for group in plan['confirmed'] for line, _ in group['lines']}
     try:
         setting = s.get(Setting, _fee_setting_key(s))
         fee_id = int(setting.value) if setting else None
@@ -968,7 +1169,7 @@ def _post_new_statements(s, user, plan, reason):
     for batch in sorted((b for b in plan['batches'] if b.account_id == target.id and b.status == 'committed'
                          and b.source_ready and b.period_to >= cutoff), key=lambda b: (b.period_from, b.id)):
         lines = plan['lines'][batch.id]
-        evaluated = _evaluated(s, batch, lines, target, user, fee_id)
+        evaluated = _evaluated(s, batch, lines, target, user, fee_id, held=held)
         sealed.append([batch.id, evaluated['category_rules_revision'], evaluated['category_snapshot'],
                        evaluated['posting_summary']['partial_allowed'],
                        [[row['id'], row['status'], row.get('posting_state'), row.get('category_id'), row.get('category_source'),
@@ -1105,6 +1306,97 @@ def _release_lines(s, user, batches, lines_by_batch, target, manual_lines, loose
     return sorted(result, key=lambda item: (item['date'], item['line_id']))
 
 
+def _apply_confirmed(s, user, plan, reason, fail):
+    """2.42.0: link the groups a person confirmed. The operations take the bank date (a withdrawal leg, card or
+    conversion operation keeps its day), a single operation may take the sum of its lines (`fix_amount`; the fee of a
+    cash withdrawal changes the withdrawal with it), and every line points at the group's first operation and stores the
+    whole group (app/bank_statement_line_group.py) unless it is one line for one operation. No operation is created."""
+    from .requests_api import can_view_request
+    source, target, cutoff = plan['source'], plan['target'], plan['cutoff']
+    items, changed = [], 0
+    statuses = {'in': ('income_matched', 'receipt'), 'transfer': ('manual_transfer_match', 'internal_transfer')}
+    for group in plan['confirmed']:
+        number, rows, lines, kind = group['number'], group['rows'], group['lines'], group['kind']
+        # Step 0 of the move holds these lines; anything else that took them changes the check.
+        taken = [line for line, _ in lines if line.ledger_id is not None or line.request_id is not None
+                 or line.status not in ('review', 'reviewed')]
+        if taken:
+            fail(_item('confirmed_link', 'Подтверждённая связь {number}: {detail}', number=number,
+                       detail=f'строка {", ".join(str(line.line) for line in taken)} уже проведена. Проверьте перенос заново.'))
+            continue
+        fix = group['fix']
+        old_dates = {row.id: row.date for row in rows}
+        if fix:
+            row = rows[0]
+            row.amount = fix['new']
+            log(s, user, AMOUNT_ACTION, 'ledger', row.id, json.dumps({
+                'old_amount': money(fix['old']), 'new_amount': money(fix['new']), 'currency': target.currency,
+                'line_ids': [line.id for line, _ in lines], 'request_id': row.request_id, 'confirmed_link': number,
+                'bank_move': {'from': source.id, 'to': target.id, 'cutoff': str(cutoff)}, 'reason': reason},
+                ensure_ascii=False))
+            if fix['funding_id']:
+                funding = s.get(CashFunding, fix['funding_id'])
+                before = {key: money(getattr(funding, key)) for key in ('gross_amount', 'fee_amount', 'net_amount')}
+                before['fee_percent'] = funding.fee_percent
+                funding.fee_amount = fix['new']
+                funding.gross_amount = funding.net_amount + fix['new']
+                # Shown on the card as before: a percent of the withdrawal, rounded; the amounts are the bank's.
+                funding.fee_percent = str((Decimal(fix['new']) * 100 / Decimal(funding.gross_amount)).quantize(Decimal('0.01')))
+                funding.version = (funding.version or 1) + 1
+                after = {key: money(getattr(funding, key)) for key in ('gross_amount', 'fee_amount', 'net_amount')}
+                after['fee_percent'] = funding.fee_percent
+                log(s, user, FUNDING_FEE_ACTION, 'cash_funding', funding.id, json.dumps({
+                    'before': before, 'after': after, 'fee_ledger_id': row.id,
+                    'line_ids': [line.id for line, _ in lines], 'confirmed_link': number, 'reason': reason},
+                    ensure_ascii=False))
+        for row in rows:
+            new = group['dates'][row.id]
+            if row.date != new:
+                log(s, user, LINK_DATE_ACTION, 'ledger', row.id, json.dumps({
+                    'old_date': str(row.date), 'bank_date': str(new), 'line_ids': [line.id for line, _ in lines],
+                    'confirmed_link': number, 'bank_move': {'from': source.id, 'to': target.id, 'cutoff': str(cutoff)},
+                    'reason': reason}, ensure_ascii=False))
+                row.date = new
+                changed += 1
+        anchor = min(rows, key=lambda row: row.id)
+        grouped = len(rows) + len(lines) > 2 or any(row.date != line.date for row in rows for line, _ in lines)
+        note = group_note([row.id for row in rows], [line.id for line, _ in lines], group['amount']) if grouped \
+            else ('Перенос операций на другой банк: ' + reason)[:1000]
+        for line, batch in lines:
+            row = anchor if len(rows) > 1 else rows[0]
+            if kind == 'out' and row.request_id:
+                line.status, line.request_id, line.classification = 'manual_match', row.request_id, f'paid:{row.date}'
+            elif kind == 'out':
+                line.status = 'other_matched'
+                line.classification = line.classification if line.classification not in ('', 'unresolved') else 'other'
+            else:
+                line.status, line.classification = statuses[kind]
+            line.ledger_id, line.reason, line.review_note = row.id, '', note
+            line.reviewed_by, line.reviewed_at = user.id, now()
+            req = s.get(PaymentRequest, row.request_id) if row.request_id else None
+            log(s, user, LINK_ACTION, 'bank_statement_line', line.id, json.dumps({
+                'line_id': line.id, 'batch_id': batch.id, 'ledger_id': row.id, 'request_id': row.request_id,
+                'amount': money(line.amount), 'currency': target.currency, 'bank_date': str(line.date),
+                'document_number': line.document_number, 'bank_inn': line.correspondent_inn,
+                'payee': line.correspondent_name, 'fingerprint': line.fingerprint, 'status': line.status, 'kind': kind,
+                'basis': 'confirmed', 'confirmed_link': number,
+                'group': {'ledger_ids': [item.id for item in rows], 'line_ids': [item.id for item, _ in lines],
+                          'amount': money(group['amount'])} if grouped else None,
+                'amount_fix': {'ledger_id': fix['ledger_id'], 'old': money(fix['old']), 'new': money(fix['new'])}
+                if fix else None,
+                'bank_move': {'from': source.id, 'to': target.id, 'cutoff': str(cutoff)}, 'reason': reason},
+                ensure_ascii=False))
+            items.append({'ledger_id': row.id, 'kind': kind, 'amount': money(line.amount),
+                          'number': f'CF-{req.id:05d}' if req is not None and can_view_request(s, user, req) else None,
+                          'reference': row.reference, 'old_date': str(old_dates[row.id]), 'new_date': str(row.date),
+                          'line_id': line.id, 'old_amount': money(fix['old']) if fix else None,
+                          'line': line.line, 'batch_id': batch.id, 'document_number': line.document_number,
+                          'counterparty': line.correspondent_name, 'basis': 'confirmed', 'status': line.status,
+                          'confirmed_link': number, 'group_ledger_ids': [item.id for item in rows] if grouped else None})
+    s.flush()
+    return items, changed
+
+
 def _link_statement(s, user, plan, reason, fail):
     """Link every moved operation to the review line of a committed statement of the new card that it repeats.
 
@@ -1126,19 +1418,24 @@ def _link_statement(s, user, plan, reason, fail):
     s.flush()
     # 1. Cash withdrawal groups that moved with their operations: the existing exact rule and status.
     funding = []
+    confirmed_lines = {line.id for group in plan['confirmed'] for line, _ in group['lines']}
     for batch in batches if plan['follow_fundings'] else ():
-        lines = plan['lines'][batch.id]
+        # 2.42.0: the lines a person linked are linked by that link, not taken as a withdrawal here.
+        lines = [line for line in plan['lines'][batch.id] if line.id not in confirmed_lines]
         opening_ok = opening_matches(s, batch, target)
         decisions = classify_cash_funding(s, batch, lines, target, user, opening_ok)
         if any(item['status'] == FUNDING_CANDIDATE for item in decisions.values()):
             process_cash_funding(s, batch, lines, target, user, opening_ok, decisions)
             funding += [line.id for line in lines if decisions.get(line.id, {}).get('status') == FUNDING_CANDIDATE]
     s.flush()
-    # 2. Every other moved operation.
+    # 2. 2.42.0: the links a person confirmed, before the automatic pairing (their rows and lines are taken).
+    confirmed_items, confirmed_changed = _apply_confirmed(s, user, plan, reason, fail)
+    confirmed_rows = {row.id for group in plan['confirmed'] for row in group['rows']}
+    # 3. Every other moved operation.
     deleted = deleted_ledger_ids(s)
     reversed_ids = {row.reversal_of for row in plan['rows'] if row.reversal_of}
     moving = [row for row in plan['moving'] if row.reversal_of is None and row.id not in reversed_ids
-              and row.id not in deleted]
+              and row.id not in deleted and row.id not in confirmed_rows]
     linked = linked_ledger_sides(s, [row.id for row in moving])
     fixed = protected_ledger_ids(s)
     requests = {r.id: r for r in _load(s, PaymentRequest, PaymentRequest.id, [row.request_id for row in moving if row.request_id])}
@@ -1197,7 +1494,9 @@ def _link_statement(s, user, plan, reason, fail):
             else:
                 inn = (requests[row.request_id].counterparty_inn if row.request_id
                        else receipts[row.receipt_id].inn if row.receipt_id and row.receipt_id in receipts else '') or ''
-                if inn and line.correspondent_inn and inn != line.correspondent_inn:
+                # 2.42.0: a payment through the State Treasury names the payee only in its purpose.
+                if inn and line.correspondent_inn and inn != line.correspondent_inn \
+                        and not (kind == 'out' and treasury_repeats(line, inn, row.reference)):
                     continue
             score = (0 if named and named == {row.request_id} else 1,
                      0 if row.reference and row.reference.strip() == (line.document_number or '').strip() else 1, gap)
@@ -1300,6 +1599,9 @@ def _link_statement(s, user, plan, reason, fail):
     for row_id, (row, kind, _) in sorted(unlinkable.items()):
         unlinked_rows.append(row_item(row, kind, 'request'))
     done = {line_id for row_id, line_id in chosen.items() if row_id not in refused}
+    done |= {line.id for group in plan['confirmed'] for line, _ in group['lines']}
+    items = confirmed_items + items
+    changed += confirmed_changed
     # A line is for a person only while a moved row it may repeat is still not linked; a line whose candidates are all
     # linked to other lines repeats nothing of the move.
     open_rows = {row_id for row_id in rows if row_id not in chosen or row_id in refused}
@@ -1325,8 +1627,8 @@ def _link_statement(s, user, plan, reason, fail):
             'totals': {'unlinked_rows': len(unlinked_rows), 'unlinked_lines': len(unlinked_lines),
                        'released_lines': len(released)},
             'line_ids': sorted(done), 'released_line_ids': sorted(item['line_id'] for item in released),
-            'ledger_ids': sorted(row_id for row_id in chosen if row_id not in refused),
-            'statements': other_statements}
+            'ledger_ids': sorted({row_id for row_id in chosen if row_id not in refused} | confirmed_rows),
+            'confirmed': len(plan['confirmed']), 'statements': other_statements}
 
 
 # ---------------------------------------------------------------- перенос: один код для пробы и подтверждения
@@ -1397,6 +1699,18 @@ def _apply(s, user, plan, reason, *, strict, seal=None):
         marker = s.get(Setting, f'bsu:{batch.company_id}:{batch.account_id}:{batch.id}')
         if marker is not None:
             s.delete(marker)
+    # 2.42.0: шаг 0 мог провести строку выписки нового банка с тем же номером документа, что у переносимой операции
+    # (например, операция внесена из черновика той же выписки): номер документа на карточке должен быть один.
+    moving_refs = {row.reference: row for row in plan['moving'] if row.account_id == source.id}
+    if moving_refs:
+        s.flush()
+        clash = s.execute(select(Ledger.id, Ledger.reference).where(
+            Ledger.account_id == target.id, Ledger.reference.in_(sorted(moving_refs)),
+            Ledger.id.not_in([row.id for row in plan['moving']] or [0])).order_by(Ledger.id)).first()
+        if clash is not None:
+            raise HTTPException(409, f'Операция № {moving_refs[clash.reference].id} старого банка и операция № {clash.id} '
+                                     f'нового банка — с одним номером документа «{clash.reference[:40]}»: похоже, одна '
+                                     f'и та же оплата учтена дважды. Перенос не проведён; разберите эту пару.')
     # 3. Переназначение через объекты ORM: версии документов и границы компании проверяются при записи.
     for row in plan['moving']:
         if row.account_id == source.id:
@@ -1701,11 +2015,19 @@ def preview(data: BankMoveIn, request: Request):
                     result = _apply(s, user, plan, 'Предпросмотр переноса операций', strict=False)
                 except HTTPException as exc:
                     plan['blockers'].append(_item('dry_run', str(exc.detail)))
+                except IntegrityError:
+                    # 2.42.0: a duplicate the checks above did not name is a refusal of the check, not a server error.
+                    plan['blockers'].append(_item('dry_run_database', 'Пробный перенос остановлен базой данных: повтор '
+                                                  'номера документа или связи. Перенос невозможен, пока повтор не разобран.'))
                 finally:
                     savepoint.rollback()
             reply = _response(plan, result)
     except HTTPException as exc:
         _remember(tuple(key), 'preview', data, error=exc)
+        raise
+    except Exception as exc:
+        # 2.42.0: a failure of the server itself is remembered too, so a cut answer is never mistaken for «still running».
+        _remember(tuple(key), 'preview', data, error=HTTPException(500, f'Сбой на сервере: {type(exc).__name__}.'))
         raise
     _remember(tuple(key), 'preview', data, reply)
     return reply
@@ -1720,6 +2042,10 @@ def commit(data: BankMoveCommit, request: Request):
         reply = _commit(data, request, key)
     except HTTPException as exc:
         _remember(tuple(key), 'commit', data, error=exc)
+        raise
+    except Exception as exc:
+        _remember(tuple(key), 'commit', data, error=HTTPException(500, f'Сбой на сервере: {type(exc).__name__}. '
+                                                                       'Перенос не проведён.'))
         raise
     # Remembered only after the transaction has committed.
     _remember(tuple(key), 'commit', data, reply)

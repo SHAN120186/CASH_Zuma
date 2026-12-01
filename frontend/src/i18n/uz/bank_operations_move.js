@@ -225,6 +225,18 @@ export default {
   'Удалено черновиков-копий: {count}.': 'Nusxa-qoralamalar o‘chirildi: {count}.',
   'по номеру CF': 'CF raqami bo‘yicha',
   'по номеру документа': 'hujjat raqami bo‘yicha',
+  'Подтверждённая связь {number}: {detail}': 'Tasdiqlangan {number}-bog‘lanish: {detail}',
+  'Пробный перенос остановлен базой данных: повтор номера документа или связи. Перенос невозможен, пока повтор не разобран.':
+    'Sinov o‘tkazishi maʼlumotlar bazasi tomonidan to‘xtatildi: hujjat raqami yoki bog‘lanish takrorlangan. Takror hal qilinmaguncha o‘tkazish mumkin emas.',
+  'Подтверждённые связи проводятся только вместе с отметкой «Связать с выпиской нового банка».':
+    'Tasdiqlangan bog‘lanishlar faqat «Yangi bank ko‘chirmasi bilan bog‘lash» belgisi bilan birga o‘tkaziladi.',
+  'связь подтверждена человеком': 'bog‘lanish xodim tomonidan tasdiqlangan',
+  'Подтверждённые связи: {count}. Сумма строк банка равна сумме операций.':
+    'Tasdiqlangan bog‘lanishlar: {count}. Bank satrlari summasi operatsiyalar summasiga teng.',
+  'Связь {number}: операции № {rows} — строки {lines} выписки № {batch}, {amount}':
+    '{number}-bog‘lanish: № {rows} operatsiyalar — № {batch} ko‘chirmaning {lines}-satrlari, {amount}',
+  'Сумма операции № {id} исправлена по банку: {old} → {new}':
+    '№ {id} operatsiya summasi bank bo‘yicha tuzatildi: {old} → {new}',
   'по сумме и дате': 'summa va sana bo‘yicha',
   'нужно сопоставить вручную': 'qo‘lda solishtirish kerak',
   'нет строки в выписке': 'ko‘chirmada satr yo‘q',

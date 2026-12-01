@@ -49,6 +49,10 @@ export const TEMPLATES = {
   opening_late: N_('Начальный остаток «{account}» не меняется: учёт нового банка начат {opening}, позже даты переноса {cutoff}.'),
   opening_ambiguous: N_('Выписки нового банка за {date} начинаются с разных остатков: начальный остаток «{account}» не к чему привести.'),
   link_month: N_('Операция № {id} от {date} повторяет строку {line} выписки № {batch} от {bank_date}, но дата банка в другом месяце: дату операции нужно исправить отдельно (администратор), затем проверьте перенос заново.'),
+  // 2.42.0: связи, которые человек сверил сам (причина отказа приходит текстом сервера в {detail}).
+  confirmed_link: N_('Подтверждённая связь {number}: {detail}'),
+  confirmed_link_flag: N_('Подтверждённые связи проводятся только вместе с отметкой «Связать с выпиской нового банка».'),
+  dry_run_database: N_('Пробный перенос остановлен базой данных: повтор номера документа или связи. Перенос невозможен, пока повтор не разобран.'),
 };
 
 const RULES = {
@@ -68,7 +72,9 @@ export function moveBody(form) {
   return {from_account_id: form.from_account_id, to_account_id: form.to_account_id, cutoff: form.cutoff,
     check_date: form.check_date, bank_balance: ungroupAmount(form.bank_balance),
     accept_old_statement_breaks: form.accept === true, keep_balance: form.keep === true,
-    link_statement: form.link === true, align_target_opening: form.align === true, delete_source_drafts: form.drop === true};
+    link_statement: form.link === true, align_target_opening: form.align === true, delete_source_drafts: form.drop === true,
+    // 2.42.0: связи, которые человек сверил сам (передаются, только когда они есть).
+    ...(Array.isArray(form.links) && form.links.length ? {links: form.links} : {})};
 }
 
 // Отметки 2.41.3 показываются только тогда, когда проверка нашла, к чему их применить (или когда отметка уже стоит).
@@ -78,7 +84,8 @@ export function moveOptions(options, form = {}) {
     align: align.available === true || form.align === true, drop: drop.available === true || form.drop === true};
 }
 
-const BASIS = {cf_number: N_('по номеру CF'), document: N_('по номеру документа'), date: N_('по сумме и дате')};
+const BASIS = {cf_number: N_('по номеру CF'), document: N_('по номеру документа'), date: N_('по сумме и дате'),
+  confirmed: N_('связь подтверждена человеком')};
 const UNLINKED = {ambiguous: N_('нужно сопоставить вручную'), no_line: N_('нет строки в выписке'),
   month: N_('дата банка в другом месяце'), request: N_('заявка не оплачена или уже связана с выпиской')};
 const KINDS = {in: N_('Поступление'), out: N_('Списание'), transfer: N_('Перевод')};

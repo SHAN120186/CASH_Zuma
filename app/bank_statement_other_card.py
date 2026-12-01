@@ -96,6 +96,9 @@ def linked_ledger_sides(s, ids):
             BankStatementBatch.status == 'committed', BankStatementLine.status == MATCHED)):
         for key in (binding(line) or {}).get('ledger_ids', []):
             result.add((key, line.direction))
+    # 2.42.0: a line group names every operation it accounts for only in its metadata.
+    from .bank_statement_line_group import grouped_ledger_ids
+    result |= grouped_ledger_ids(s, ids)
     return result
 
 
@@ -146,6 +149,7 @@ def manual_elsewhere(s, account, lines, user, *, owner_inn='', numbers=None):
 
     `lines` are the open lines of `account` the caller decides on, all of them (the pairing is one to one among them);
     only their direction, amount, date, correspondent, purpose, document number and review are read."""
+    from .bank_statement_line_group import treasury_repeats
     from .bank_statement_request_number import request_numbers
     from .requests_api import can_view_request
     from .services import deleted_ledger_ids, effective_cashflows
@@ -195,8 +199,10 @@ def manual_elsewhere(s, account, lines, user, *, owner_inn='', numbers=None):
                 return None
             if entry.kind == 'out':
                 req = requests.get(entry.request_id)
+                # 2.42.0: a payment through the State Treasury names the payee only in its purpose.
                 if line.correspondent_inn and req is not None and req.counterparty_inn \
-                        and req.counterparty_inn != line.correspondent_inn:
+                        and req.counterparty_inn != line.correspondent_inn \
+                        and not treasury_repeats(line, req.counterparty_inn, entry.reference):
                     return None
                 return 'out'
             return 'transfer' if entry.kind == 'transfer' and own(line) else None
