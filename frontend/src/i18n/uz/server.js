@@ -342,6 +342,7 @@ export default {
   'Для заявки на оплату выберите расходную статью.': 'Toʻlov arizasi uchun xarajat moddasini tanlang.',
   'Дата раньше начала учёта выбранного счёта.': 'Sana tanlangan hisob boʻyicha hisobga olish boshlanishidan oldin.',
   'Дата раньше начала учёта счёта.': 'Sana hisob boʻyicha hisobga olish boshlanishidan oldin.',
+  'Дата оплаты не может быть прошедшей.': 'Toʻlov sanasi oʻtgan kun boʻlishi mumkin emas.',
   'Сначала сохраните черновик и приложите «Внутренняя заявка / Индент» и «Договор / Счёт на оплату», затем отправьте заявку.':
     'Avval qoralamani saqlang, «Ichki ariza / Indent» va «Shartnoma / Toʻlov uchun hisobvaraq» hujjatlarini biriktiring, soʻng arizani yuboring.',
   'Перед отправкой прикрепите: «Внутренняя заявка / Индент», «Договор / Счёт на оплату». Черновик можно сохранить без файлов.':
@@ -895,6 +896,8 @@ const anchored = source => new RegExp('^' + source + '$');
 
 export const patterns = [
   [/^Бизнес-план (.+) · исходная модель 36 месяцев$/, '$1 biznes-rejasi · 36 oylik manba model'],
+  [/^Оплата по заявке откроется (\S+): эту дату оплаты назначил согласующий\. Перенести её может финансовый директор или директор\.$/,
+    'Ariza boʻyicha toʻlov $1 da ochiladi: bu toʻlov sanasini kelishuvchi belgilagan. Uni moliya direktori yoki direktor koʻchira oladi.'],
   [/^Недостаточно фактических средств по учёту на счёте «(.+)» на (\S+): (\S+) (\S+)\. Требуется (\S+) (\S+)\. Проверьте поступления и списания в сверке с банком; повторное согласование не требуется\.$/, '«$1» hisobining $2 sanadagi hisob qoldig‘i yetarli emas: $3 $4. Kerak: $5 $6. Bank solishtiruvida kirim va chiqimlarni tekshiring; qayta tasdiqlash talab qilinmaydi.'],
   [/^Недостаточно фактических средств на счёте «(.+)» на (\S+): (\S+) (\S+)\. Требуется (\S+) (\S+)\. Оплата не проведена\. Пополните счёт и повторите оплату; повторное согласование не требуется\.$/, '«$1» hisobida $2 holatiga haqiqiy mablagʻ yetarli emas: $3 $4. Talab qilinadi: $5 $6. Toʻlov amalga oshirilmadi. Hisobni toʻldirib, toʻlovni takrorlang; qayta tasdiqlash shart emas.'],
   [/^(.+) — базовая цена$/, '$1 — bazaviy narx'],

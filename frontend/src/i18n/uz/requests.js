@@ -256,6 +256,14 @@ export default {
   'Факт оплаты': 'Toʻlov fakti',
   'Решение': 'Qaror',
   'Новая дата': 'Yangi sana',
+  'Дата оплаты (можно перенести)': 'Toʻlov sanasi (koʻchirish mumkin)',
+  'Заявка будет утверждена с датой оплаты {date}. «Факт оплаты» у плательщика откроется в эту дату.':
+    'Ariza {date} toʻlov sanasi bilan tasdiqlanadi. Toʻlovchida «Toʻlov fakti» shu sanada ochiladi.',
+  'Финансовый директор и директор переносят дату без нового согласования: заявка остаётся в своём статусе, «Факт оплаты» откроется в новую дату.':
+    'Moliya direktori va direktor sanani qayta kelishuvsiz koʻchiradi: ariza oʻz holatida qoladi, «Toʻlov fakti» yangi sanada ochiladi.',
+  'Можно оплатить с {date}': '{date} dan toʻlash mumkin',
+  'Дату оплаты назначил согласующий. Перенести её может финансовый директор или директор.':
+    'Toʻlov sanasini kelishuvchi belgilagan. Uni moliya direktori yoki direktor koʻchira oladi.',
   'Комментарий (обязательно, от 10 символов)': 'Izoh (majburiy, kamida 10 ta belgi)',
   'Закрытие без оплаты безвозвратно удалит заявку, все её файлы и историю. Восстановление невозможно. Сначала укажите причину, затем подтвердите удаление.':
     'Toʻlovsiz yopish arizani, uning barcha fayllari va tarixini qaytarib boʻlmaydigan tarzda oʻchiradi. Tiklashning iloji yoʻq. Avval sababini yozing, soʻng oʻchirishni tasdiqlang.',

@@ -571,9 +571,16 @@ def request_target(s,data,current_account_id=None):
     enforce_lead_time(s,data.priority,data.date,today())
     return a,c
 
+def set_pay_date(r,account,day):
+    """2.43.0: дата оплаты от согласующего. Она же плановая дата заявки; до неё ручной «Факт оплаты» закрыт."""
+    if day<account.opening_date:raise HTTPException(422,'Дата раньше начала учёта счёта.')
+    if day<today():raise HTTPException(422,'Дата оплаты не может быть прошедшей.')
+    r.due_date=day;r.pay_from=day
+
 def request_state(r):
     return {'status':r.status,'stage':approval_stage(r),'date':str(r.due_date),'version':r.version,'checked_by':r.checked_by,
-            'finance_approved_by':r.finance_approved_by,'approved_by':r.approved_by,'department':r.department or ''}
+            'finance_approved_by':r.finance_approved_by,'approved_by':r.approved_by,'department':r.department or '',
+            'pay_from':str(r.pay_from) if r.pay_from else None}
 
 @app.post('/api/requests')
 def add_request(data:RequestIn,request:Request):
@@ -735,6 +742,9 @@ def decide(id:int,data:DecisionIn,request:Request):
             ensure_new_participant(s,u,r)
             from .services import converters_of
             if u.id in converters_of(s,r):raise HTTPException(403,'Кто перевёл заявку в валюту, её не согласует: нужен другой согласующий.')
+            if data.date is not None:
+                # 2.43.0: согласующий утверждает заявку с новой датой оплаты; бюджет ниже проверяется уже на её месяц.
+                set_pay_date(r,a,data.date)
             b=(enforce_budget(s,r.category_id,r.due_date,a.currency,expense_amount(s,r),note,r.id) if expense_amount(s,r)
                else budget_state(s,r.category_id,str(r.due_date)[:7],a.currency,0,r.id))
             from .cash_funding import fee_budget
@@ -769,8 +779,16 @@ def decide(id:int,data:DecisionIn,request:Request):
             act_with_right(u,'request_edit')
             if not data.date or len(note)<10:raise HTTPException(422,'Нужны новая дата и причина не короче 10 символов.')
             if data.date<a.opening_date:raise HTTPException(422,'Дата раньше начала учёта счёта.')
-            enforce_lead_time(s,r.priority,data.date,today())
-            r.due_date=data.date;r.status='pending';clear_approval(r,keep_check=True);r.last_editor_id=u.id
+            if 'approve' in perms and (has_role(u,'finance') or has_role(u,'director')) and u.role!='admin':
+                # 2.43.0 (решение владельца 01.12.2026): финансовый директор и директор переносят дату оплаты без
+                # нового согласования — заявка остаётся в своём статусе, отметки согласования сохраняются.
+                set_pay_date(r,a,data.date)
+                if expense_amount(s,r):
+                    b=enforce_budget(s,r.category_id,r.due_date,a.currency,expense_amount(s,r),note,r.id)
+                    if r.status=='approved':r.approved_overrun=max(r.approved_overrun or 0,overrun(b))
+            else:
+                enforce_lead_time(s,r.priority,data.date,today())
+                r.due_date=data.date;r.status='pending';clear_approval(r,keep_check=True);r.last_editor_id=u.id
         r.decision_note=data.note
         s.flush()
         detail={'before':before,'after':request_state(r),'reason':data.note}

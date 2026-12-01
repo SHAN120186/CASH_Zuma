@@ -101,6 +101,11 @@ def request_actions(s, u, r, batch=None, director_limit=None):
         actions.append('reschedule')
     if r.status == 'approved' and pay_right(account) in perms and route_complete(r) and u.id not in all_participants(s, r, include_check=account.kind!='bank' and not has_role(u,'accountant'), batch=batch) and (funding is None or (funding.state=='received' and funding.mode!='batch')):
         actions.append('pay')
+    if 'pay' in actions:
+        # 2.43.0: до даты оплаты, назначенной согласующим, «Факт оплаты» закрыт (карточка показывает дату).
+        from .services import pay_wait
+        if pay_wait(r) is not None:
+            actions=[a for a in actions if a!='pay']
     if account is not None and account.kind=='card' and 'pay' in actions:
         # Оплата картой проводится в карточке: сумма, комиссия и остаток карты одним действием.
         actions=[a for a in actions if a!='pay']+['card_pay']
