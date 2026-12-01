@@ -55,7 +55,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 
 from .bank_statement_guard import CREATED_BANK_STATUSES
-from .bank_statement_line_group import group_note, treasury_repeats
+from .bank_statement_line_group import group_binding, group_note, treasury_repeats
 from .bank_statement_identity import bank_moves, confirmed_bank_binding, move_key
 from .bank_statement_models import BankStatementBatch, BankStatementLine
 from .bank_statement_request_number import request_numbers
@@ -605,9 +605,17 @@ def _confirmed(s, data, source, target, cutoff, rows, moving, batches, lines_by_
         fix = None
         if link.fix_amount:
             row = group_rows[0]
+            if row.kind == 'transfer':
+                refuse(number, 'сумму перевода № {id} так не исправить: она меняет и второй счёт перевода.', id=row.id)
+                continue
             if row.id in protected and row.id not in fees:
                 refuse(number, 'сумму операции № {id} исправляет её документ (снятие наличных, карта или конвертация).',
                        id=row.id)
+                continue
+            if row.id in fees and fees[row.id].state != 'received':
+                # Until the cash is received the withdrawal is recalculated from its percent; a bank fee is not one.
+                refuse(number, 'комиссию снятия наличных можно исправить по банку только после получения наличных в '
+                               'кассе.')
                 continue
             if row.amount != amount:
                 fix = {'ledger_id': row.id, 'old': row.amount, 'new': amount,
@@ -615,8 +623,11 @@ def _confirmed(s, data, source, target, cutoff, rows, moving, batches, lines_by_
         day = max(line.date for line, _ in group_lines)
         dates = {}
         for row in group_rows:
-            # Withdrawal legs, card and conversion operations keep their day (their documents hold it).
-            new = row.date if row.id in protected else (group_lines[0][0].date if len(group_lines) == 1 else day)
+            # Withdrawal legs, card and conversion operations keep their day (their documents hold it); so does a
+            # transfer (its other account would move with it). Such a link is stored as a group, which needs no
+            # equal day.
+            new = row.date if row.id in protected or row.kind == 'transfer' else (
+                group_lines[0][0].date if len(group_lines) == 1 else day)
             if _other_month(row.date, new, cutoff):
                 refuse(number, 'операция № {id} от {date} и строка банка от {bank_date} в разных месяцах.', id=row.id,
                        date=_day(row.date), bank_date=_day(new))
@@ -747,13 +758,15 @@ def _plan(s, user, source, target, data):
             if line.ledger_id is not None and line.ledger_id not in moving_ids:
                 blockers.append(link_problem(line, batch, line.ledger_id))
             funding = funding_binding(line)
-            for ledger_id in (funding or {}).get('ledger_ids', []):
+            # 2.42.0: a line group names all its operations only in its metadata.
+            for ledger_id in [*(funding or {}).get('ledger_ids', []), *(group_binding(line) or {}).get('ledger_ids', [])]:
                 if ledger_id not in moving_ids:
                     blockers.append(link_problem(line, batch, ledger_id))
     for batch in staying + source_other:
         for line in lines_by_batch[batch.id]:
             linked = [line.ledger_id] if line.ledger_id is not None else []
             linked += (funding_binding(line) or {}).get('ledger_ids', [])
+            linked += [key for key in (group_binding(line) or {}).get('ledger_ids', []) if key not in linked]
             for ledger_id in linked:
                 if ledger_id in moving_ids:
                     blockers.append(link_problem(line, batch, ledger_id))
@@ -1327,8 +1340,8 @@ def _apply_confirmed(s, user, plan, reason, fail):
                 before['fee_percent'] = funding.fee_percent
                 funding.fee_amount = fix['new']
                 funding.gross_amount = funding.net_amount + fix['new']
-                funding.fee_percent = str((Decimal(fix['new']) * 100 / Decimal(funding.net_amount)).quantize(Decimal('0.01'))) \
-                    if funding.net_amount else funding.fee_percent
+                # Shown on the card as before: a percent of the withdrawal, rounded; the amounts are the bank's.
+                funding.fee_percent = str((Decimal(fix['new']) * 100 / Decimal(funding.gross_amount)).quantize(Decimal('0.01')))
                 funding.version = (funding.version or 1) + 1
                 after = {key: money(getattr(funding, key)) for key in ('gross_amount', 'fee_amount', 'net_amount')}
                 after['fee_percent'] = funding.fee_percent
@@ -1346,7 +1359,7 @@ def _apply_confirmed(s, user, plan, reason, fail):
                 row.date = new
                 changed += 1
         anchor = min(rows, key=lambda row: row.id)
-        grouped = len(rows) + len(lines) > 2
+        grouped = len(rows) + len(lines) > 2 or any(row.date != line.date for row in rows for line, _ in lines)
         note = group_note([row.id for row in rows], [line.id for line, _ in lines], group['amount']) if grouped \
             else ('Перенос операций на другой банк: ' + reason)[:1000]
         for line, batch in lines:
@@ -1405,8 +1418,10 @@ def _link_statement(s, user, plan, reason, fail):
     s.flush()
     # 1. Cash withdrawal groups that moved with their operations: the existing exact rule and status.
     funding = []
+    confirmed_lines = {line.id for group in plan['confirmed'] for line, _ in group['lines']}
     for batch in batches if plan['follow_fundings'] else ():
-        lines = plan['lines'][batch.id]
+        # 2.42.0: the lines a person linked are linked by that link, not taken as a withdrawal here.
+        lines = [line for line in plan['lines'][batch.id] if line.id not in confirmed_lines]
         opening_ok = opening_matches(s, batch, target)
         decisions = classify_cash_funding(s, batch, lines, target, user, opening_ok)
         if any(item['status'] == FUNDING_CANDIDATE for item in decisions.values()):

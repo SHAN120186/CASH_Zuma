@@ -18,7 +18,7 @@ from .security import jwt_key, session_user
 from .bank_statement_permissions import require_existing_bank_fact_link
 from .services import deleted_ledger_ids, effective_cashflows, get, log, money
 from .bank_statement_cash_funding import MATCHED as FUNDING_MATCHED, binding as funding_binding, accounted_funding_line_ids
-from .bank_statement_line_group import group_binding
+from .bank_statement_line_group import accounted_group_line_ids, group_binding, repeat_binding, repeat_note
 
 router = APIRouter()
 LINKED = frozenset({'auto_paid', 'paid_match', 'manual_paid', 'manual_match',
@@ -86,9 +86,15 @@ def _matches(s, target, batch, account):
         entry = s.get(Ledger, prior.ledger_id)
         if not entry or entry.id in deleted:
             continue
-        # 2.42.0: a line of a confirmed group accounts for its operations only together with the other lines of its
-        # statement; a repeat in another file is not resolved against it here.
+        # 2.42.0: a line of a confirmed group accounts for its operations together with the other lines of its group;
+        # its exact repeat in a later file is resolved against the line itself while the whole group holds.
         if group_binding(prior) is not None:
+            group = group_binding(prior)
+            if (set(group['ledger_ids']) & used or prior.date != target.date or prior.amount != target.amount
+                    or prior.direction != target.direction
+                    or prior.id not in accounted_group_line_ids(s, [prior], account, deleted=deleted)):
+                continue
+            yield prior, prior_batch, entry
             continue
         if prior.status == FUNDING_MATCHED:
             group = funding_binding(prior)
@@ -172,6 +178,9 @@ def duplicate_resolve(id: int, data: DuplicateResolution, request: Request):
             # reducing the proof to its primary net transfer. No new Ledger.
             target.status = FUNDING_MATCHED
             target.review_note = prior.review_note
+        if group_binding(prior) is not None:
+            # 2.42.0: the repeat names the grouped line it repeats; it is accounted while that line's group holds.
+            target.review_note = repeat_note(prior.id)
         target.reviewed_by = user.id; target.reviewed_at = now()
         log(s, user, 'Разрешён повтор выписки', 'bank_statement_line', target.id,
             json.dumps({'source_line_id': prior.id, 'ledger_id': entry.id, 'reason': data.reason}, ensure_ascii=False))

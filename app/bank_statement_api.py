@@ -44,7 +44,8 @@ from .bank_statement_reprocess_payments import classify_reprocess_payments, proc
 from .bank_statement_request_number import REQUEST_ID, PREDATES_APPROVAL, named_before_approval, number_matches, request_numbers
 from .bank_statement_expenses import annotate_expense_rows, sanitize_request_fields
 from .bank_statement_category_rules import annotate_budget_fallbacks, load_rules
-from .bank_statement_line_group import NOTE as GROUP_NOTE, accounted_group_line_ids, group_binding
+from .bank_statement_line_group import (NOTE as GROUP_NOTE, REPEAT_NOTE as GROUP_REPEAT_NOTE, accounted_group_line_ids,
+                                       group_binding, grouped_operations, repeat_binding)
 from .bank_statement_cash_funding import (CANDIDATE as FUNDING_CANDIDATE, MATCHED as FUNDING_MATCHED,
     binding as funding_binding, accounted_funding_line_ids, classify_cash_funding, process_cash_funding)
 
@@ -141,6 +142,10 @@ def _line_data(line):
         result['line_group'] = {'ledger_ids': linked_group['ledger_ids'], 'line_ids': linked_group['line_ids'],
                                 'amount': money(linked_group['amount'])}
         result['review_note'] = GROUP_NOTE
+    repeated = repeat_binding(line)
+    if repeated:
+        result['line_group_repeat'] = repeated['prior_line_id']
+        result['review_note'] = GROUP_REPEAT_NOTE
     return result
 
 
@@ -578,7 +583,7 @@ def _evaluated(s, batch, lines, account, user, fee_category_id, *, reprocess=Fal
                 if line.id not in valid_funding:
                     row.update(status='review', reason='Связанное снятие наличных изменилось или было отменено.')
                 continue
-            if group_binding(line) is not None:
+            if group_binding(line) is not None or repeat_binding(line) is not None:
                 # 2.42.0: a confirmed group of lines and operations is proved as a whole, not line by line.
                 if line.id not in valid_groups:
                     row.update(status='review', reason='Связанные операции группы изменились или были отменены.')
@@ -1251,9 +1256,11 @@ def candidates(id: int, request: Request, draft: bool = False):
         line = _draft_payment_line(s, id, user) if draft else _review_line(s, id)
         items = []
         numbers = request_numbers(line.purpose)
+        # 2.42.0: a request paid by an operation of a confirmed line group is linked to the bank already.
+        _, grouped_requests = grouped_operations(s)
         for req in _requests(s, line.account_id).values():
             # 2.40.0: назначение называет другую заявку — эту ему не предлагаем.
-            if numbers and numbers != {req.id}:
+            if numbers and numbers != {req.id} or req.id in grouped_requests:
                 continue
             if (req.status in ('approved', 'paid') and payee_candidate(line, req, draft)
                     and req.amount == line.amount and can_view_request(s, user, req)):
@@ -1345,7 +1352,8 @@ def match(id: int, data: MatchInput, request: Request, draft: bool = False):
             (BankStatementBatch.status == 'preview') & BankStatementLine.classification.like('paid:%')),
             BankStatementLine.id != line.id, BankStatementLine.request_id == req.id,
             BankStatementLine.status.in_(REQUEST_PAID_BANK_STATUSES)))
-        if prior:
+        grouped_ledgers, grouped_requests = grouped_operations(s)
+        if prior or req.id in grouped_requests:
             raise HTTPException(409, 'Заявка уже связана с другой строкой выписки.')
         early = debit_predates_approval(line, req)
         document_id = None
@@ -1370,7 +1378,7 @@ def match(id: int, data: MatchInput, request: Request, draft: bool = False):
             if s.scalar(select(BankStatementLine.id).join(BankStatementBatch,
                 BankStatementBatch.id == BankStatementLine.batch_id).where(or_(BankStatementBatch.status == 'committed',
             (BankStatementBatch.status == 'preview') & BankStatementLine.classification.like('paid:%')),
-                BankStatementLine.id != line.id, BankStatementLine.ledger_id == entry.id)):
+                BankStatementLine.id != line.id, BankStatementLine.ledger_id == entry.id)) or entry.id in grouped_ledgers:
                 raise HTTPException(409, 'Операция уже связана с другой строкой выписки.')
             if draft and data.payment_date != entry.date:
                 raise HTTPException(409, 'Дата оплаты изменилась. Повторите поиск.')
@@ -1473,7 +1481,7 @@ def statement_history_detail(id: int, request: Request):
                 state = 'unposted'
             elif row['status'] == FUNDING_MATCHED:
                 state = 'active' if row['id'] in valid_funding else 'changed'
-            elif row.get('line_group') is not None:
+            elif row.get('line_group') is not None or row.get('line_group_repeat') is not None:
                 state = 'active' if row['id'] in valid_groups else 'changed'
             elif not entry:
                 state = 'missing'

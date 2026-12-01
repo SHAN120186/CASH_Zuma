@@ -83,6 +83,9 @@ def classify_incoming(s, batch, lines, account, user, income_category_id=None, u
         BankStatementBatch.id == BankStatementLine.batch_id).where(
             BankStatementBatch.status == 'committed', BankStatementLine.ledger_id.is_not(None),
             BankStatementLine.id.not_in(current_ids))))
+    # 2.42.0: every operation of a confirmed line group is linked, not only the one its lines point at.
+    from .bank_statement_line_group import grouped_operations
+    linked_ids |= grouped_operations(s)[0]
 
     for line in rows:
         result = {'status': 'review', 'reason': '', 'category_id': None, 'receipt_id': None, 'ledger_id': None}

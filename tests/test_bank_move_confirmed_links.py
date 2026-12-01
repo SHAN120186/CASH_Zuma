@@ -118,6 +118,9 @@ class ConfirmedLinkTests(move.BankAccountMoveTests):
         self.assertIsNone(treasury_payee(line('09510~460010860262737015300199001~301234570~X', inn='301234567',
                                               account='20208000000000000099')), 'not a treasury correspondent')
         self.assertIsNone(treasury_payee(line('Оплата поставки')), 'a plain purpose names no payee')
+        self.assertFalse(treasury_repeats(placeholder, '000000000', 'MANUAL-1'),
+                         'a placeholder request INN proves nothing either: only the document number does')
+        self.assertTrue(treasury_repeats(placeholder, '000000000', '1007'))
 
     # ---------------------------------------------------------------- 2. сценарий владельца
     def test_without_the_confirmed_links_the_bank_check_refuses_and_names_the_rest(self):
@@ -291,6 +294,7 @@ class ConfirmedLinkTests(move.BankAccountMoveTests):
                                   fee_percent='1', fee_amount=100_000, net_amount=9_900_000, fee_category_id=fee_category.id,
                                   state='in_transit', withdraw_date=day, withdraw_reference='WITHDRAW-SYN-2',
                                   created_by=self.admin_id())
+            self.funding_cash = cash.id
             s.add(funding)
             s.flush()
             transfer = Ledger(account_id=self.old, to_account_id=transit.id, kind='transfer', amount=9_900_000, date=day,
@@ -320,6 +324,12 @@ class ConfirmedLinkTests(move.BankAccountMoveTests):
         n = {k: line.id for k, line in self.statement_lines(self.batch_id).items()}
         links = [{'ledger_ids': [legs[0]], 'line_ids': [n[2], n[4]]},
                  {'ledger_ids': [legs[1]], 'line_ids': [n[3], n[5]], 'fix_amount': True}]
+        waiting = self.checked(**self.everything(links=links))
+        self.assertTrue(any('только после получения наличных' in item['text'] for item in waiting['blockers']),
+                        'until the cash is received the withdrawal is recalculated from its percent')
+        with unit(True) as s:
+            funding = s.get(CashFunding, funding_id)
+            funding.state, funding.receive_date, funding.receive_reference = 'received', day, 'RECEIVE-SYN-2'
         review = self.checked(**self.everything(links=links))
         self.assertEqual(review['blockers'], [], review['blockers'])
         self.assertEqual(review['confirmed_links'][1]['amount_fix'],
@@ -330,6 +340,7 @@ class ConfirmedLinkTests(move.BankAccountMoveTests):
             funding = s.get(CashFunding, funding_id)
             self.assertEqual((funding.fee_amount, funding.gross_amount, funding.net_amount, funding.fee_percent,
                               funding.bank_account_id), (39_600, 9_939_600, 9_900_000, '0.40', self.new))
+            # The percent is of the withdrawal (gross), as everywhere else; the amounts are the bank's.
             self.assertEqual({row.id: (row.amount, row.date) for row in s.scalars(select(Ledger).where(Ledger.id.in_(legs)))},
                              {legs[0]: (9_900_000, day), legs[1]: (39_600, day)}, 'the withdrawal keeps its day')
             audit = json.loads(s.scalar(select(Audit.detail).where(
@@ -377,12 +388,117 @@ class ConfirmedLinkTests(move.BankAccountMoveTests):
     def test_group_metadata_is_read_only_from_a_consistent_note(self):
         line = SimpleNamespace(id=7, ledger_id=3, review_note=group_note([3, 4], [7], 1050))
         self.assertEqual(group_binding(line), {'bank_line_group': 1, 'ledger_ids': [3, 4], 'line_ids': [7], 'amount': 1050})
-        for note in ('', 'Заметка', group_note([3], [7], 1050), group_note([5, 6], [7], 1050), group_note([3, 4], [8], 1050),
+        self.assertEqual(group_binding(SimpleNamespace(id=7, ledger_id=3, review_note=group_note([3], [7], 1050)))['ledger_ids'],
+                         [3], 'one line for one operation kept on another day is a group too')
+        for note in ('', 'Заметка', group_note([5, 6], [7], 1050), group_note([3, 4], [8], 1050),
                      json.dumps({'bank_line_group': 1, 'ledger_ids': [3, 4], 'line_ids': [7], 'amount': '10.50'})):
             self.assertIsNone(group_binding(SimpleNamespace(id=7, ledger_id=3, review_note=note)), note)
         self.assertIsNone(group_binding(SimpleNamespace(id=7, ledger_id=None, review_note=group_note([3, 4], [7], 1050))))
         with unit() as s:
             self.assertEqual(accounted_group_line_ids(s, [], SimpleNamespace(id=1, company_id=1)), set())
+
+    # ---------------------------------------------------------------- 6. проверка 2.42.0: группа целиком
+    def moved(self):
+        self.links_case()
+        review = self.checked(**self.everything(links=self.owner_links()))
+        done = self.commit(review['token'], **self.everything(links=self.owner_links()))
+        self.assertEqual(done.status_code, 200, done.text)
+        return self.statement_lines(self.batch_id)
+
+    def test_no_other_line_is_linked_to_an_operation_or_request_of_a_group(self):
+        """The plain link of a group line points at its first operation only; the second request of the group must not be
+        offered or matched to another bank line of the same amount."""
+        self.moved()
+        _, (other,) = self.batch(self.new, self.day(4), self.day(4), 0, [self.line('out', 45_000, self.day(4))],
+                                 number=move.N_THIRD)
+        client, headers = self.payer_client()
+        offered = client.get(f'/api/bank-statements/lines/{other}/candidates', headers=headers)
+        self.assertEqual(offered.status_code, 200, offered.text)
+        self.assertNotIn(self.r['a2'], [item['id'] for item in offered.json()['items']])
+        refused = client.post(f'/api/bank-statements/lines/{other}/match', headers=headers, json={
+            'request_id': self.r['a2'], 'request_version': self.version_of(self.r['a2']), 'confirm': True,
+            'note': 'Синтетическая попытка второй связи'})
+        self.assertEqual((refused.status_code, refused.json()['detail']), (409, 'Заявка уже связана с другой строкой выписки.'))
+        self.assertEqual(self.accounted(), set(self.lines.values()))
+
+    def test_a_group_is_proved_as_a_whole_from_part_of_its_lines(self):
+        """The daily check passes the lines of one day; a request paid on two days is still accounted on each."""
+        from app.bank_statement_guard import accounted_line_ids
+        lines = self.moved()
+        with unit() as s:
+            s.info['company_id'] = self.company
+            account = s.get(Account, self.new)
+            for n in (3, 4):
+                one = s.get(BankStatementLine, lines[n].id)
+                self.assertEqual(accounted_line_ids(s, [one], account), {one.id}, n)
+        from app.daily_reconciliation import build
+        with unit() as s:
+            s.info['company_id'] = self.company
+            for offset, n in ((4, 3), (3, 4)):
+                report = build(s, self.day(offset), 'UZS')
+                rows = {row['id']: row for row in report['statement_rows']}
+                self.assertTrue(rows[lines[n].id]['accounted'], (offset, n))
+
+    def test_the_repeat_of_a_grouped_line_in_a_later_statement_is_resolved_against_it(self):
+        lines = self.moved()
+        prior = lines[2]
+        from app.bank_statement_guard import accounted_line_ids
+        batch_id, (repeat_id,) = self.batch(self.new, self.day(4), self.day(3), 0,
+                                            [self.line('out', 105_000, self.day(4), 'ambiguous_duplicate', uncertain=True,
+                                                       daily=False)], number=move.N_NEW)
+        with unit(True) as s:
+            repeat = s.get(BankStatementLine, repeat_id)
+            for field in ('document_number', 'correspondent_mfo', 'correspondent_account', 'correspondent_name',
+                          'correspondent_inn', 'purpose', 'fingerprint'):
+                setattr(repeat, field, getattr(prior, field))
+            from app.bank_statement_models import BankStatementBatch
+            from app.db import now
+            s.get(BankStatementBatch, batch_id).committed_at = now()
+            s.get(BankStatementBatch, self.batch_id).committed_at = s.get(BankStatementBatch, self.batch_id).committed_at or now()
+        client, headers = self.payer_client()
+        found = client.get(f'/api/bank-statements/lines/{repeat_id}/duplicate-candidates', headers=headers)
+        self.assertEqual(found.status_code, 200, found.text)
+        items = found.json()['items']
+        self.assertEqual([item['line_id'] for item in items], [prior.id], 'the grouped line is offered')
+        done = client.post(f'/api/bank-statements/lines/{repeat_id}/duplicate-resolve', headers=headers, json={
+            'prior_line_id': prior.id, 'token': items[0]['token'], 'confirm': True,
+            'reason': 'Синтетический повтор строки группы'})
+        self.assertEqual(done.status_code, 200, done.text)
+        with unit() as s:
+            s.info['company_id'] = self.company
+            repeat = s.get(BankStatementLine, repeat_id)
+            self.assertEqual((repeat.status, repeat.ledger_id), ('duplicate', self.p['a1']))
+            self.assertEqual(accounted_line_ids(s, [repeat], s.get(Account, self.new)), {repeat_id},
+                             'the repeat is accounted while its group holds')
+            self.assertEqual(self.accounted(), set(self.lines.values()), 'and the group itself still holds')
+
+    def test_a_transfer_keeps_its_day_and_amount_in_a_confirmed_link(self):
+        """A confirmed transfer would move money on its other account too: its day is kept (the link is stored as a
+        group, which needs no equal day) and its amount is never taken from the bank."""
+        self.links_case(extra_rows=[{**self.move_bank_row(9, self.day(4), 'out', '100.00', 'PP-905', 'Synthetic owner',
+                                                          move.OWNER_INN, 'Перевод собственных средств в кассу'),
+                                     'correspondent_account': move.N_OTHER}])
+        cash = self.account('Касса для перевода', 'cash', 'UZS', '0.00')
+        transfer = self.entry(self.old, 'transfer', 10_000, self.day(2), to=cash, reference='MANUAL-CASH')
+        line_id = self.statement_lines(self.batch_id)[9].id
+        own = {'ledger_ids': [transfer], 'line_ids': [line_id]}
+        refused = self.checked(**self.everything(links=self.owner_links() + [dict(own, fix_amount=True)]))
+        self.assertTrue(any('сумму перевода' in item['text'] for item in refused['blockers']), refused['blockers'])
+        review = self.checked(**self.everything(links=self.owner_links() + [own]))
+        self.assertEqual(review['blockers'], [], review['blockers'])
+        done = self.commit(review['token'], **self.everything(links=self.owner_links() + [own]))
+        self.assertEqual(done.status_code, 200, done.text)
+        line = self.statement_lines(self.batch_id)[9]
+        self.assertEqual((line.status, line.ledger_id), ('manual_transfer_match', transfer))
+        self.assertEqual(group_binding(line)['ledger_ids'], [transfer], 'another day: stored as a group')
+        self.assertEqual(self.ledger(transfer)[transfer][2], self.day(2), 'the transfer keeps its day')
+        self.assertIn(line.id, self.accounted())
+        self.assertEqual(self.balance_on(cash, self.day(1)), 10_000)
+
+    def test_a_one_to_one_link_of_a_withdrawal_leg_on_another_day_is_proved_as_a_group(self):
+        from app.bank_statement_line_group import group_note
+        line = SimpleNamespace(id=11, ledger_id=5, review_note=group_note([5], [11], 39_600))
+        self.assertEqual(group_binding(line)['line_ids'], [11])
 
 
 def load_tests(loader, tests, pattern):

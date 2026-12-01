@@ -232,9 +232,9 @@ export default {
     'Tasdiqlangan bog‘lanishlar faqat «Yangi bank ko‘chirmasi bilan bog‘lash» belgisi bilan birga o‘tkaziladi.',
   'связь подтверждена человеком': 'bog‘lanish xodim tomonidan tasdiqlangan',
   'Подтверждённые связи: {count}. Сумма строк банка равна сумме операций.':
-    'Tasdiqlangan bog‘lanishlar: {count}. Bank qatorlari summasi operatsiyalar summasiga teng.',
+    'Tasdiqlangan bog‘lanishlar: {count}. Bank satrlari summasi operatsiyalar summasiga teng.',
   'Связь {number}: операции № {rows} — строки {lines} выписки № {batch}, {amount}':
-    '{number}-bog‘lanish: № {rows} operatsiyalar — № {batch} ko‘chirmaning {lines} qatorlari, {amount}',
+    '{number}-bog‘lanish: № {rows} operatsiyalar — № {batch} ko‘chirmaning {lines}-satrlari, {amount}',
   'Сумма операции № {id} исправлена по банку: {old} → {new}':
     '№ {id} operatsiya summasi bank bo‘yicha tuzatildi: {old} → {new}',
   'по сумме и дате': 'summa va sana bo‘yicha',

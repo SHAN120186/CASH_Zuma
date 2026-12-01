@@ -61,6 +61,10 @@ def classify_existing(s, batch, lines, account, user, opening_ok):
     for line in context:
         if line.ledger_id:
             linked.setdefault(line.ledger_id, set()).add(line.id)
+    # 2.42.0: every operation of a confirmed line group is linked, not only the one its lines point at.
+    from .bank_statement_line_group import grouped_operations
+    for key in grouped_operations(s)[0]:
+        linked.setdefault(key, set()).add(0)
     receipts = list(s.scalars(select(Receipt).where(Receipt.account_id == account.id,
         Receipt.status.in_(('expected','received')))))
     edges = {}
