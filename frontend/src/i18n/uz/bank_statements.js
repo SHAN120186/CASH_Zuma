@@ -742,4 +742,5 @@ export default {
   'Подтвердите возврат строки на проверку.': 'Satrni tekshiruvga qaytarishni tasdiqlang.',
   'Для возврата строки на проверку нужен доступ к изменению операций.': 'Satrni tekshiruvga qaytarish uchun operatsiyalarni o‘zgartirish huquqi kerak.',
   'Строка уже разобрана или изменилась. Обновите список.': 'Satr allaqachon aniqlangan yoki o‘zgargan. Ro‘yxatni yangilang.',
+  'Из них «На разбор»: {count}. Программа не знает, что это, и проведёт их в «Не распределено»: остаток по учёту сойдётся с банком, а указать, что это, можно после.': 'Ulardan «Aniqlash uchun»: {count}. Dastur ular nima ekanini bilmaydi va «Taqsimlanmagan»ga o‘tkazadi: hisobdagi qoldiq bank bilan mos keladi, nima ekanini esa keyin ko‘rsatish mumkin.',
 };

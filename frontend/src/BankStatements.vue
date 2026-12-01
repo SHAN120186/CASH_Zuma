@@ -96,6 +96,9 @@ const ready = computed(() => {
     && draft.statement.ready === true && draft.statement.balance_matches === true && draft.statement.declared_totals_match !== false
     && (summary.ready.count > 0 || summary.linked.count > 0 || draft.full_reconciliation);
 });
+// 2.44.0: the rows the program cannot name are posted «На разбор» (the article «Не распределено»).
+const suspenseReady = computed(() => rows.value.filter(row => row.posting_state === 'ready'
+  && ['unclassified', 'unclassified_out'].includes(row.category_source)).length);
 const money = (value, cur = currency.value) => formatCents(toCents(value), cur || 'UZS');
 const labels = Object.freeze({
   auto_pay_candidate: N_('Точное совпадение с заявкой'),
@@ -175,7 +178,12 @@ function categoryRulesChanged(){
   invalidate();savedRefresh.value+=1;reprocessGeneration+=1;reprocessBusy.value=false;reprocessPreview.value=null;reprocessResult.value=null;reprocessError.value='';reprocessNotice.value='';
   notice.value=tx('Правила статей обновлены. Откройте проверку выписки заново перед подтверждением.');
 }
+// 2.44.0: after a confirmation the parent reloads the account list (it is briefly empty), which used to wipe the
+// result the accountant has just received. The result stays until the list is back; a later change of the account,
+// currency or fee article by the person clears it as before.
+let resultHold = false;
 watch(() => [accountId.value, currency.value, feeCategoryId.value], () => {
+  if (resultHold && !preview.value) return;
   if (!applyingResumeSelection) {
     const savedAccount = preview.value?.account;
     const lost = savedAccount && !bankAccounts.value.some(a => String(a.id) === String(savedAccount.id) && a.currency === savedAccount.currency);
@@ -189,9 +197,19 @@ watch(() => [accountId.value, currency.value, feeCategoryId.value], () => {
 });
 watch(() => props.companyId, () => { resumeGeneration += 1; invalidate(); reviewGeneration += 1; reviewOperation += 1; allocationGeneration += 1; allocationOperation += 1; outgoingGeneration += 1; outgoingOperation += 1; batchGeneration += 1; settingsGeneration += 1; reprocessGeneration += 1; feeTouched = false; feeSettingsError.value = ''; reviewBusy.value = allocationBusy.value = outgoingBusy.value = null; reprocessBusy.value = false; reviewActions.value = {}; matchActions.value = {}; duplicateActions.value = {}; transferActions.value = {}; allocationActions.value = {}; outgoingActions.value = {}; accountId.value = currency.value = feeCategoryId.value = selectedOldBatch.value = ''; reviews.value = []; unallocated.value = []; outgoingUnallocated.value = []; oldBatches.value = []; reprocessPreview.value = null; reviewsLoaded.value = allocationLoaded.value = outgoingLoaded.value = oldBatchesLoaded.value = false; loadReviews(); loadUnallocated(); loadUnallocatedOutgoing(); loadOldBatches(); feeSettingsPending = loadFeeSettings(); });
 watch(() => props.canImport, () => {resumeGeneration += 1; invalidate();});
+let heldAccount = '';
 watch([() => props.companyId, bankAccounts], () => {
+  if (resultHold && bankAccounts.value.length) {
+    // The reloaded list is here: the account of the shown result is selected again and the hold ends.
+    if (bankAccounts.value.some(a => String(a.id) === heldAccount)) accountId.value = heldAccount;
+    nextTick(() => { resultHold = false; });
+  }
   if (!account.value) accountId.value = bankAccounts.value.length === 1 ? String(bankAccounts.value[0].id) : '';
 }, {immediate:true});
+function holdResult() {
+  resultHold = true; heldAccount = String(accountId.value || '');
+  setTimeout(() => { resultHold = false; }, 15000);  // never forever, also when the reload fails
+}
 watch(account, selected => { currency.value = selected?.currency || ''; }, {immediate:true, flush:'sync'});
 watch(canLinkExisting, () => {existingLinkGeneration += 1; duplicateActions.value = {}; transferActions.value = {};});
 // Permissions may change without remounting the component. Discard any signed
@@ -344,7 +362,8 @@ async function releaseLine(row, kind) {
     });
     delete actions.value[row.id];
     busyRef.value = null;
-    await (incoming ? loadUnallocated() : loadUnallocatedOutgoing());
+    // The line is on review again: it appears among «Операции для проверки бухгалтера» and in the recheck list.
+    await Promise.all([incoming ? loadUnallocated() : loadUnallocatedOutgoing(), loadReviews(), loadOldBatches()]);
     if (props.companyId === company) emit('changed');
   } catch (e) {errorRef.value = e.message || 'error';}
   finally {if (busyRef.value === row.id) busyRef.value = null;}
@@ -402,7 +421,7 @@ async function commitOldBatch() {
     if (result.suspense?.count > 0) reprocessNotice.value += ' ' + tx('В выписке «На разбор»: {count}. Укажите, что это, в списках «Поступления без статьи» и «Списания без статьи».', {count: result.suspense.count});
     if (result.full_reconciliation === false) reprocessNotice.value += ' ' + tx('Проверенные строки обработаны. Спорные строки остаются на проверке; полная сверка счёта не завершена.');
     else if (result.full_reconciliation !== true) reprocessNotice.value += ' ' + tx('Результат полной сверки не подтверждён. Обновите данные перед повторной обработкой.');
-    await Promise.all([loadReviews(), loadUnallocated(), loadUnallocatedOutgoing(), loadOldBatches()]); if (props.companyId === company) emit('changed');
+    await Promise.all([loadReviews(), loadUnallocated(), loadUnallocatedOutgoing(), loadOldBatches()]); if (props.companyId === company) { holdResult(); emit('changed'); }
   } catch (e) {if (current === reprocessGeneration) {reprocessPreview.value = null; reprocessError.value = (e.status == null || e.status >= 500) ? tx('Ответ о загрузке не получен. Обновите данные и проверьте результат перед повторной загрузкой.') : e.message || 'error';}}
   finally {if (current === reprocessGeneration) reprocessBusy.value = false;}
 }
@@ -729,6 +748,7 @@ async function confirmAndPost(event) {
     notice.value += ' ' + tx('Процентов по кредитам проведено: {interest}; связано: {linked}.',{interest:result.auto_interest ?? result.posted_interest ?? 0,linked:result.interest_linked ?? 0});
     if (result.full_reconciliation === false) notice.value += ' ' + tx('Проверенные строки обработаны. Спорные строки остаются на проверке; полная сверка счёта не завершена.');
     else if (result.full_reconciliation !== true) notice.value += ' ' + tx('Результат полной сверки не подтверждён. Обновите данные перед повторной обработкой.');
+    holdResult();
     emit('changed');
     await Promise.all([loadReviews(), loadUnallocated(), loadUnallocatedOutgoing(), loadOldBatches()]);
   } catch (e) {
@@ -784,6 +804,7 @@ async function confirmAndPost(event) {
           <div><span>{{tx('Остаток на конец {date}', {date:formatShortDate(preview.statement.period_to)})}}</span><b>{{money(preview.statement.closing_balance)}} {{currency}}</b></div>
         </div>
         <p v-if="hasSummaryCounts">{{tx('К проведению: {ready}. Уже учтено: {linked}. На проверку: {pending}.',{ready:postingSummary.ready.count,linked:postingSummary.linked.count,pending:postingSummary.pending.count})}}</p>
+        <p v-if="hasSummaryCounts && suspenseReady > 0" class="sub">{{tx('Из них «На разбор»: {count}. Программа не знает, что это, и проведёт их в «Не распределено»: остаток по учёту сойдётся с банком, а указать, что это, можно после.',{count:suspenseReady})}}</p>
         <label v-if="ready" class="confirm"><input type="checkbox" :disabled="busy || reprocessBusy || reviewBusy !== null" @change="confirmAndPost"> {{tx('Подтверждаю счёт {account} ({currency}) и провожу проверенные строки.',{account:preview.account.name,currency})}}</label>
         <p v-if="ready" class="sub">{{tx('Галочка сразу проводит проверенные строки. Спорные строки останутся бухгалтеру.')}}</p>
         <p v-else-if="canPost && !uncertain && hasSummaryCounts && postingSummary.ready.count === 0 && postingSummary.linked.count === 0 && postingSummary.pending.count > 0" class="sub">{{tx('Черновик сохранён.')}}</p>
