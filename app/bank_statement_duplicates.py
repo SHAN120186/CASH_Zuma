@@ -18,6 +18,7 @@ from .security import jwt_key, session_user
 from .bank_statement_permissions import require_existing_bank_fact_link
 from .services import deleted_ledger_ids, effective_cashflows, get, log, money
 from .bank_statement_cash_funding import MATCHED as FUNDING_MATCHED, binding as funding_binding, accounted_funding_line_ids
+from .bank_statement_line_group import group_binding
 
 router = APIRouter()
 LINKED = frozenset({'auto_paid', 'paid_match', 'manual_paid', 'manual_match',
@@ -60,6 +61,7 @@ def _matches(s, target, batch, account):
         BankStatementLine.ledger_id.is_not(None))))
     used = {line.ledger_id for line in used_lines}
     used.update(key for line in used_lines for key in (funding_binding(line) or {}).get('ledger_ids', []))
+    used.update(key for line in used_lines for key in (group_binding(line) or {}).get('ledger_ids', []))
     pairs = s.execute(select(BankStatementLine, BankStatementBatch).join(
         BankStatementBatch, BankStatementBatch.id == BankStatementLine.batch_id).where(
         BankStatementBatch.status == 'committed', BankStatementBatch.source_ready.is_(True),
@@ -83,6 +85,10 @@ def _matches(s, target, batch, account):
             continue
         entry = s.get(Ledger, prior.ledger_id)
         if not entry or entry.id in deleted:
+            continue
+        # 2.42.0: a line of a confirmed group accounts for its operations only together with the other lines of its
+        # statement; a repeat in another file is not resolved against it here.
+        if group_binding(prior) is not None:
             continue
         if prior.status == FUNDING_MATCHED:
             group = funding_binding(prior)

@@ -44,6 +44,7 @@ from .bank_statement_reprocess_payments import classify_reprocess_payments, proc
 from .bank_statement_request_number import REQUEST_ID, PREDATES_APPROVAL, named_before_approval, number_matches, request_numbers
 from .bank_statement_expenses import annotate_expense_rows, sanitize_request_fields
 from .bank_statement_category_rules import annotate_budget_fallbacks, load_rules
+from .bank_statement_line_group import NOTE as GROUP_NOTE, accounted_group_line_ids, group_binding
 from .bank_statement_cash_funding import (CANDIDATE as FUNDING_CANDIDATE, MATCHED as FUNDING_MATCHED,
     binding as funding_binding, accounted_funding_line_ids, classify_cash_funding, process_cash_funding)
 
@@ -134,6 +135,12 @@ def _line_data(line):
     if linked_funding:
         result['cash_funding'] = linked_funding
         result['review_note'] = 'Снятие наличных связано с ранее проведёнными операциями; повторного списания нет.'
+    linked_group = group_binding(line)
+    if linked_group:
+        # 2.42.0: the group's metadata is shown as its meaning, the ids as data.
+        result['line_group'] = {'ledger_ids': linked_group['ledger_ids'], 'line_ids': linked_group['line_ids'],
+                                'amount': money(linked_group['amount'])}
+        result['review_note'] = GROUP_NOTE
     return result
 
 
@@ -494,7 +501,18 @@ def _hold_manual_elsewhere(s, batch, lines, account, user, rows):
                        other_card_reason=found[plain['id']]['stored'], request_id=None, ledger_id=None)
 
 
-def _evaluated(s, batch, lines, account, user, fee_category_id, *, reprocess=False):
+def _hold_confirmed(lines, rows, held):
+    """2.42.0: lines a person linked to operations in «Перенести операции на другой банк» are linked by the move, not
+    posted by the import rules in the same move (`held`: {line id: reason})."""
+    by_id = {line.id: line for line in lines}
+    for row in rows:
+        if row['id'] in held and row['status'] != 'review' and row['status'] not in FINAL_POSTING_STATUSES:
+            plain = _line_data(by_id[row['id']])
+            row.clear()
+            row.update(plain, status='review', reason=held[plain['id']], request_id=None, ledger_id=None)
+
+
+def _evaluated(s, batch, lines, account, user, fee_category_id, *, reprocess=False, held=None):
     """Read-only view; never add a category or financial operation in preview."""
     _fee_category(s, fee_category_id)
     opening_ok = opening_matches(s, batch, account)
@@ -553,11 +571,17 @@ def _evaluated(s, batch, lines, account, user, fee_category_id, *, reprocess=Fal
     active_entries = {entry.id: entry for entry in s.scalars(effective_cashflows(s).where(
         Ledger.id.in_(linked_ids)))} if linked_ids else {}
     valid_funding = accounted_funding_line_ids(s, lines, account)
+    valid_groups = accounted_group_line_ids(s, lines, account, deleted=deleted_ids)
     for line, row in zip(lines, rows):
         if line.status in FINAL_POSTING_STATUSES:
             if line.status == FUNDING_MATCHED:
                 if line.id not in valid_funding:
                     row.update(status='review', reason='Связанное снятие наличных изменилось или было отменено.')
+                continue
+            if group_binding(line) is not None:
+                # 2.42.0: a confirmed group of lines and operations is proved as a whole, not line by line.
+                if line.id not in valid_groups:
+                    row.update(status='review', reason='Связанные операции группы изменились или были отменены.')
                 continue
             entry = active_entries.get(line.ledger_id)
             same_side = bool(entry and ((entry.kind == line.direction and entry.account_id == account.id) or
@@ -570,6 +594,8 @@ def _evaluated(s, batch, lines, account, user, fee_category_id, *, reprocess=Fal
                     category_source='existing')
     annotate_budget_fallbacks(s, rows, {key: entry for key, entry in active_entries.items() if key not in deleted_ids})
     _hold_manual_elsewhere(s, batch, lines, account, user, rows)
+    if held:
+        _hold_confirmed(lines, rows, held)
     summary = _posting_summary(s, batch, lines, account, rows)
     full = bool(opening_ok and batch.source_ready and summary['closing_matches'] and summary['pending']['count'] == 0)
     annotate_expense_rows(s, batch, lines, rows, user)
@@ -1439,6 +1465,7 @@ def statement_history_detail(id: int, request: Request):
         lines = list(s.scalars(select(BankStatementLine).where(BankStatementLine.batch_id == batch.id)
                                .order_by(BankStatementLine.line, BankStatementLine.id)))
         valid_funding = accounted_funding_line_ids(s, lines, get(s, Account, batch.account_id))
+        valid_groups = accounted_group_line_ids(s, lines, get(s, Account, batch.account_id), deleted=deleted_ids)
         by_id = {line.id: line for line in lines}
         for row in rows:
             entry = entries.get(row['ledger_id'])
@@ -1446,6 +1473,8 @@ def statement_history_detail(id: int, request: Request):
                 state = 'unposted'
             elif row['status'] == FUNDING_MATCHED:
                 state = 'active' if row['id'] in valid_funding else 'changed'
+            elif row.get('line_group') is not None:
+                state = 'active' if row['id'] in valid_groups else 'changed'
             elif not entry:
                 state = 'missing'
             elif entry.id in deleted_ids or entry.id in reversed_ids or entry.reversal_of is not None:

@@ -272,10 +272,14 @@ async function commit() {
           <p>{{ tx('Связано со строками выписки: {count}, даты исправлены: {dates}.', {count: links.count, dates: links.dates_changed}) }}<template v-if="links.funding?.length"> {{ tx('Снятий наличных: {count}.', {count: links.funding.length}) }}</template></p>
           <details v-if="links.items?.length" class="ops-move-block">
             <summary>{{ tx('Связи: {count}', {count: links.count}) }}</summary>
-            <ul><li v-for="item in links.items" :key="item.ledger_id">{{ linkKind(item.kind, tx) }} {{ item.number || tx('операция № {id}', {id: item.ledger_id}) }} · {{ money(item.amount) }}:
+            <ul><li v-for="item in links.items" :key="item.line_id">{{ linkKind(item.kind, tx) }} {{ item.number || tx('операция № {id}', {id: item.ledger_id}) }} · {{ money(item.amount) }}:
               {{ item.old_date === item.new_date ? dateRu(item.new_date) : tx('{old} → {new}', {old: dateRu(item.old_date), new: dateRu(item.new_date)}) }}
               · {{ tx('строка {line} выписки № {batch}', {line: item.line, batch: item.batch_id}) }} · {{ linkBasis(item.basis, tx) }}</li></ul>
           </details>
+          <div v-if="review.confirmed_links?.length" class="notice" role="status">
+            <p>{{ tx('Подтверждённые связи: {count}. Сумма строк банка равна сумме операций.', {count: review.confirmed_links.length}) }}</p>
+            <ul><li v-for="item in review.confirmed_links" :key="item.number">{{ tx('Связь {number}: операции № {rows} — строки {lines} выписки № {batch}, {amount}', {number: item.number, rows: item.ledger_ids.join(', '), lines: item.lines.join(', '), batch: item.batch_id, amount: money(item.amount)}) }}<template v-if="item.amount_fix">. {{ tx('Сумма операции № {id} исправлена по банку: {old} → {new}', {id: item.amount_fix.ledger_id, old: money(item.amount_fix.old), new: money(item.amount_fix.new)}) }}</template></li></ul>
+          </div>
           <div v-if="links.unlinked_rows?.length" class="warning" role="status">
             <p>{{ tx('Не связаны перенесённые операции: {count}', {count: links.totals?.unlinked_rows ?? links.unlinked_rows.length}) }}</p>
             <ul><li v-for="item in links.unlinked_rows" :key="item.ledger_id">{{ linkKind(item.kind, tx) }} {{ item.number || tx('операция № {id}', {id: item.ledger_id}) }} · {{ money(item.amount) }} · {{ dateRu(item.date) }} — {{ unlinkedReason(item.reason, tx) }}</li></ul>

@@ -2325,7 +2325,7 @@ class BankAccountMoveTests(payment_account.PaymentAccountTests):
         self.assertEqual(kept['preview']['reply'], review)
         self.assertEqual(kept['preview']['input'], self.body(bank_balance=self.bank) | {
             'accept_old_statement_breaks': False, 'keep_balance': False, 'link_statement': False,
-            'align_target_opening': False, 'delete_source_drafts': False})
+            'align_target_opening': False, 'delete_source_drafts': False, 'links': []})
         self.assertIsNone(kept['commit'])
         self.assertEqual(last(director).json(), {'preview': None, 'commit': None}, 'another user sees nothing')
 
