@@ -106,7 +106,7 @@ class PaymentDateTests(treasury.TreasuryTests):
         self.assertEqual(self.pay(rid).status_code, 409)
         with unit() as s:
             detail = json.loads(s.scalar(select(Audit.detail).where(
-                Audit.action == 'Действие по заявке: reschedule', Audit.entity_id == str(rid)).order_by(Audit.id.desc())))
+                Audit.action == 'Действие по заявке: pay_date', Audit.entity_id == str(rid)).order_by(Audit.id)))
         self.assertEqual((detail['before']['status'], detail['after']['status'], detail['after']['date'],
                           detail['after']['pay_from'], detail['reason']),
                          ('approved', 'approved', str(self.later), str(self.later), 'Оплата после поступления выручки'))
@@ -140,13 +140,72 @@ class PaymentDateTests(treasury.TreasuryTests):
         else:
             self.assertIn(moved.status_code, (403, 422), moved.text)
 
-    def test_a_return_clears_the_date_set_by_the_approver(self):
+    def test_the_date_survives_a_return_to_the_finance_director_and_a_new_approval(self):
+        """The payer returns the request; it is approved again without touching the date: the gate still holds."""
+        rid = self.new_request()
+        self.assertEqual(self.approve_all(rid, note='Позже', date=str(self.later)).status_code, 200)
+        payer = self.payer_client()
+        back = self.post(f'/api/requests/{rid}/decision', {'action': 'return_finance', 'note': 'Нужно уточнить реквизиты'}, *payer)
+        self.assertEqual(back.status_code, 200, back.text)
+        self.assertEqual(self.stored(rid)[:3], ('pending', self.later, self.later))
+        self.assertEqual(self.approve_all(rid).status_code, 200)
+        self.assertEqual(self.stored(rid)[:3], ('approved', self.later, self.later))
+        self.assertEqual(self.pay(rid).status_code, 409, 'the date set by the approver is not lost')
+
+    def test_a_new_date_from_the_author_drops_the_approver_date(self):
         rid = self.new_request()
         self.assertEqual(self.approve_all(rid, note='Позже', date=str(self.later)).status_code, 200)
         returned = self.decide(rid, 'return', note='Нужно уточнить договор поставки')
         self.assertEqual(returned.status_code, 200, returned.text)
+        self.assertEqual(self.stored(rid)[:3], ('returned', self.later, self.later))
+        body = {**self.request_body('600'), 'status': 'draft', 'reason': 'Автор меняет плановую дату', 'version': self.version_of(rid)}
+        edited = self.client.put(f'/api/requests/{rid}', json=body, headers=self.h)
+        self.assertEqual(edited.status_code, 200, edited.text)
         status, due, pay_from, *_ = self.stored(rid)
-        self.assertEqual((status, due, pay_from), ('returned', self.later, None))
+        self.assertEqual((due, pay_from), (date.fromisoformat(self.dues['urgent']), None))
+
+    def test_moving_the_date_of_a_pending_request_leaves_the_approver_able_to_approve(self):
+        rid = self.new_request()
+        moved = self.decide(rid, 'reschedule', note='Оплата после поступления выручки', date=str(self.later))
+        self.assertEqual(moved.status_code, 200, moved.text)
+        self.assertEqual(self.stored(rid)[:3], ('pending', self.later, self.later))
+        finance = self.stage_user('finance')
+        self.assertIn('approve', self.view(rid, finance)['actions'], 'moving the date is not an edit of the request')
+        self.assertEqual(self.approve_all(rid).status_code, 200)
+        self.assertEqual(self.stored(rid)[:3], ('approved', self.later, self.later))
+        with unit() as s:
+            actions = list(s.scalars(select(Audit.action).where(Audit.entity == 'request', Audit.entity_id == str(rid),
+                                                                Audit.action.like('Действие по заявке: %'))))
+        self.assertIn('Действие по заявке: pay_date', actions)
+        self.assertNotIn('Действие по заявке: reschedule', actions)
+
+    def test_the_author_among_approvers_cannot_move_their_own_request_without_approval(self):
+        finance = self.stage_user('finance')
+        response = self.post('/api/requests', self.request_body('600'), *finance)
+        self.assertEqual(response.status_code, 200, response.text)
+        rid = response.json()['id']
+        self.submitted(rid, ('internal', 'contract'), finance)
+        self.assertEqual(self.approve(rid).status_code, 200)
+        if self.row(rid)['status'] != 'approved':
+            self.skipTest('the synthetic route does not approve a finance-authored request')
+        far = date.fromisoformat(self.dues['urgent']) + timedelta(days=14)
+        moved = self.post(f'/api/requests/{rid}/decision', {'action': 'reschedule', 'note': 'Перенос своей заявки', 'date': str(far)},
+                          *finance)
+        self.assertEqual(moved.status_code, 200, moved.text)
+        status, due, pay_from, *_ = self.stored(rid)
+        self.assertEqual((status, pay_from), ('pending', None), 'an own request goes back to approval, as before')
+
+    def test_a_move_into_a_month_over_budget_needs_a_new_approval(self):
+        rid = self.new_request()
+        self.assertEqual(self.approve_all(rid).status_code, 200)
+        next_month = (self.today.replace(day=1) + timedelta(days=32)).replace(day=3)
+        limit = self.post('/api/budgets', {'category_id': self.cat, 'month': str(next_month)[:7], 'currency': 'UZS', 'amount': '100',
+                                           'mode': 'soft', 'reason': 'Синтетический лимит следующего месяца'})
+        self.assertEqual(limit.status_code, 200, limit.text)
+        refused = self.decide(rid, 'reschedule', note='Перенос на следующий месяц', date=str(next_month))
+        self.assertEqual(refused.status_code, 409, refused.text)
+        self.assertIn('перенос на этот месяц без нового согласования невозможен', refused.json()['detail'])
+        self.assertEqual(self.stored(rid)[:3], ('approved', date.fromisoformat(self.dues['urgent']), None))
 
     def test_a_debit_the_bank_already_made_closes_the_request_before_the_date(self):
         """The date closes the payer's manual fact only: a bank statement line is a fact that already happened."""

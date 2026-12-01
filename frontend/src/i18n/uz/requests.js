@@ -124,6 +124,7 @@ export default {
   'Возвращена на доработку': 'Qayta ishlashga qaytarildi',
   'Возвращена финансовому директору': 'Moliya direktoriga qaytarildi',
   'Перенесена плановая дата': 'Rejadagi sana koʻchirildi',
+  'Перенесена дата оплаты (без нового согласования)': 'Toʻlov sanasi koʻchirildi (qayta kelishuvsiz)',
   'Отклонена (прежний порядок)': 'Rad etildi (avvalgi tartib)',
   'Отменена (прежний порядок)': 'Bekor qilindi (avvalgi tartib)',
   'версия {n}': '{n}-versiya',
@@ -259,8 +260,8 @@ export default {
   'Дата оплаты (можно перенести)': 'Toʻlov sanasi (koʻchirish mumkin)',
   'Заявка будет утверждена с датой оплаты {date}. «Факт оплаты» у плательщика откроется в эту дату.':
     'Ariza {date} toʻlov sanasi bilan tasdiqlanadi. Toʻlovchida «Toʻlov fakti» shu sanada ochiladi.',
-  'Финансовый директор и директор переносят дату без нового согласования: заявка остаётся в своём статусе, «Факт оплаты» откроется в новую дату.':
-    'Moliya direktori va direktor sanani qayta kelishuvsiz koʻchiradi: ariza oʻz holatida qoladi, «Toʻlov fakti» yangi sanada ochiladi.',
+  'Финансовый директор и директор переносят дату без нового согласования: заявка остаётся в своём статусе, «Факт оплаты» откроется в новую дату. Свою заявку и перенос администратором сайт возвращает на согласование.':
+    'Moliya direktori va direktor sanani qayta kelishuvsiz koʻchiradi: ariza oʻz holatida qoladi, «Toʻlov fakti» yangi sanada ochiladi. Oʻz arizasini va administrator koʻchirishini sayt kelishuvga qaytaradi.',
   'Можно оплатить с {date}': '{date} dan toʻlash mumkin',
   'Дату оплаты назначил согласующий. Перенести её может финансовый директор или директор.':
     'Toʻlov sanasini kelishuvchi belgilagan. Uni moliya direktori yoki direktor koʻchira oladi.',

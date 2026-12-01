@@ -190,6 +190,7 @@ export default {
   'Действие по заявке: check': 'Ariza boʻyicha amal: rekvizitlarni tekshirish',
   'Действие по заявке: approve': 'Ariza boʻyicha amal: tasdiqlash',
   'Действие по заявке: reschedule': 'Ariza boʻyicha amal: muddatni koʻchirish',
+  'Действие по заявке: pay_date': 'Ariza boʻyicha amal: toʻlov sanasini koʻchirish',
   'Действие по заявке: return': 'Ariza boʻyicha amal: qayta ishlashga qaytarish',
   'Действие по заявке: return_finance': 'Ariza boʻyicha amal: moliya direktoriga qaytarish',
   'Действие по заявке: close': 'Ariza boʻyicha amal: toʻlovsiz yopish',
@@ -896,6 +897,8 @@ const anchored = source => new RegExp('^' + source + '$');
 
 export const patterns = [
   [/^Бизнес-план (.+) · исходная модель 36 месяцев$/, '$1 biznes-rejasi · 36 oylik manba model'],
+  [/^Бюджет статьи на (\S+) превышен: перенос на этот месяц без нового согласования невозможен\. Пересмотрите бюджет или верните заявку на согласование\.$/,
+    '$1 uchun modda byudjeti oshib ketgan: bu oyga qayta kelishuvsiz koʻchirib boʻlmaydi. Byudjetni qayta koʻring yoki arizani kelishuvga qaytaring.'],
   [/^Оплата по заявке откроется (\S+): эту дату оплаты назначил согласующий\. Перенести её может финансовый директор или директор\.$/,
     'Ariza boʻyicha toʻlov $1 da ochiladi: bu toʻlov sanasini kelishuvchi belgilagan. Uni moliya direktori yoki direktor koʻchira oladi.'],
   [/^Недостаточно фактических средств по учёту на счёте «(.+)» на (\S+): (\S+) (\S+)\. Требуется (\S+) (\S+)\. Проверьте поступления и списания в сверке с банком; повторное согласование не требуется\.$/, '«$1» hisobining $2 sanadagi hisob qoldig‘i yetarli emas: $3 $4. Kerak: $5 $6. Bank solishtiruvida kirim va chiqimlarni tekshiring; qayta tasdiqlash talab qilinmaydi.'],

@@ -54,8 +54,11 @@ const canUpload = kind => can('documents') && (!closingOnly.value || kind === 'o
 
 async function load(afterAction = false) {
   try {
+    const shownDate = r.value?.date;
     r.value = await props.api(`/api/requests/${props.id}`);
     if (!options.value.some(o => o[0] === decision.value.action)) decision.value = {action: options.value[0]?.[0] || '', note: '', date: r.value.date};
+    // 2.43.0: дата, которую сотрудник не менял, следует за заявкой (иначе повтор после обновления вернул бы прежнюю дату).
+    else if (decision.value.date === shownDate || !decision.value.date) decision.value.date = r.value.date;
   } catch (e) {
     // Действие закрыло заявку для этого сотрудника (например, плательщик вернул её финансовому директору):
     // карточка закрывается, список обновляется, прежние кнопки не остаются.
@@ -308,7 +311,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKey));
             <label class="wide">{{ needsComment ? tx('Комментарий (обязательно, от 10 символов)') : tx('Комментарий') }}<textarea v-model="decision.note" :minlength="needsComment ? 10 : 0" :required="needsComment" maxlength="2000"></textarea></label>
           </div>
           <p v-if="decision.action === 'approve' && decision.date && decision.date !== r.date" class="sub">{{ tx('Заявка будет утверждена с датой оплаты {date}. «Факт оплаты» у плательщика откроется в эту дату.', {date: dateRu(decision.date)}) }}</p>
-          <p v-if="decision.action === 'reschedule'" class="sub">{{ tx('Финансовый директор и директор переносят дату без нового согласования: заявка остаётся в своём статусе, «Факт оплаты» откроется в новую дату.') }}</p>
+          <p v-if="decision.action === 'reschedule'" class="sub">{{ tx('Финансовый директор и директор переносят дату без нового согласования: заявка остаётся в своём статусе, «Факт оплаты» откроется в новую дату. Свою заявку и перенос администратором сайт возвращает на согласование.') }}</p>
           <p v-if="decision.action === 'close'" class="sub">{{ tx('Закрытие без оплаты безвозвратно удалит заявку, все её файлы и историю. Восстановление невозможно. Сначала укажите причину, затем подтвердите удаление.') }}</p>
           <div class="form-actions"><button type="submit" :disabled="busy">{{ busy ? tx('Сохраняем…') : tx('Подтвердить решение') }}</button></div>
         </form>

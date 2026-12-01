@@ -655,6 +655,8 @@ def edit_request(id:int,data:RequestEdit,request:Request):
             from .department_catalog import validate as validate_department
             validate_department(s,data.department,r.department)
             r.department=data.department
+        # 2.43.0: новая плановая дата от автора снимает дату оплаты, назначенную согласующим.
+        if data.date!=r.due_date:r.pay_from=None
         r.amount=n;r.due_date=data.date;clear_approval(r);r.last_editor_id=u.id;r.decision_note=data.reason;r.status=data.status
         save_plan(s,u,r,data.cash_funding,provided='cash_funding' in data.model_fields_set)
         from .treasury import after_request_saved
@@ -700,7 +702,7 @@ def decide(id:int,data:DecisionIn,request:Request):
         own_only=not ({'approve','request_edit','request_check'} & perms)
         if own_only and r.creator_id!=u.id and data.action!='return_finance':raise HTTPException(403,'Доступны только собственные заявки.')
         check_request_version(r,data.version)
-        stage=approval_stage(r);before=request_state(r);note=data.note.strip()
+        stage=approval_stage(r);before=request_state(r);note=data.note.strip();action_name=data.action
         from .cash_funding import require_unfunded,require_settled_cash_receipt
         if data.action=='close':
             require_settled_cash_receipt(s,r)
@@ -779,21 +781,32 @@ def decide(id:int,data:DecisionIn,request:Request):
             act_with_right(u,'request_edit')
             if not data.date or len(note)<10:raise HTTPException(422,'Нужны новая дата и причина не короче 10 символов.')
             if data.date<a.opening_date:raise HTTPException(422,'Дата раньше начала учёта счёта.')
-            if 'approve' in perms and (has_role(u,'finance') or has_role(u,'director')) and u.role!='admin':
+            if ('approve' in perms and (has_role(u,'finance') or has_role(u,'director')) and u.role!='admin'
+                    and u.id not in (r.creator_id,r.last_editor_id)):
                 # 2.43.0 (решение владельца 01.12.2026): финансовый директор и директор переносят дату оплаты без
-                # нового согласования — заявка остаётся в своём статусе, отметки согласования сохраняются.
+                # нового согласования — заявка остаётся в своём статусе, отметки согласования сохраняются. Свою заявку
+                # (автор или последний редактор) согласующий так не переносит: она идёт прежним путём, на согласование.
+                month=str(r.due_date)[:7]
                 set_pay_date(r,a,data.date)
-                if expense_amount(s,r):
-                    b=enforce_budget(s,r.category_id,r.due_date,a.currency,expense_amount(s,r),note,r.id)
-                    if r.status=='approved':r.approved_overrun=max(r.approved_overrun or 0,overrun(b))
+                if r.status=='approved' and str(r.due_date)[:7]!=month:
+                    # Другой месяц — другой бюджет: превышение там никто не принимал, поэтому перенос без нового
+                    # согласования возможен только в месяц, где бюджета статьи хватает.
+                    if expense_amount(s,r):
+                        b=budget_state(s,r.category_id,str(r.due_date)[:7],a.currency,expense_amount(s,r),r.id)
+                        if b['over']:raise HTTPException(409,f'Бюджет статьи на {str(r.due_date)[:7]} превышен: перенос на этот месяц без нового согласования невозможен. Пересмотрите бюджет или верните заявку на согласование.')
+                    r.approved_overrun=0
+                    from .cash_funding import fee_budget
+                    fee_budget(s,r,note,final=True)
+                action_name='pay_date'
             else:
                 enforce_lead_time(s,r.priority,data.date,today())
-                r.due_date=data.date;r.status='pending';clear_approval(r,keep_check=True);r.last_editor_id=u.id
+                r.due_date=data.date;r.pay_from=None;r.status='pending';clear_approval(r,keep_check=True);r.last_editor_id=u.id
         r.decision_note=data.note
         s.flush()
         detail={'before':before,'after':request_state(r),'reason':data.note}
         if data.action=='submit':detail['route']=route_json(r,a.currency)
-        log(s,u,'Действие по заявке: '+data.action,'request',r.id,json.dumps(detail,ensure_ascii=False))
+        # 2.43.0: перенос даты оплаты согласующим — не правка заявки: отдельная запись журнала (он остаётся согласующим).
+        log(s,u,'Действие по заявке: '+action_name,'request',r.id,json.dumps(detail,ensure_ascii=False))
         return request_view(s,u,r)
 
 @app.get('/api/receipts')
