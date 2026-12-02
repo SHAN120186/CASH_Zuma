@@ -137,7 +137,16 @@ class IncomingTests(SiteTests):
             self.assertEqual(classify_incoming(s,batch,lines,account,user)[lines[0].id]['status'],'review')
             for plan in list(s.scalars(select(Receipt))):s.delete(plan)
             s.flush()
-            another=BankStatementLine(company_id=self.company,batch_id=batch.id,account_id=account.id,
+            # A similar line of an EARLIER confirmed statement that nothing accounts for (2.44.0: a still open line
+            # of the same statement is not a «prior» one — it is checked together with this line).
+            earlier=BankStatementBatch(company_id=self.company,account_id=account.id,created_by=user.id,
+                filename='earlier.xls',sha256='b'*64,account_number='20200000000000000001',
+                owner_name='Synthetic company',owner_inn='300000001',currency='UZS',period_from=lines[0].date,
+                period_to=lines[0].date,opening=account.opening,closing=account.opening+60000,
+                debit_total=0,credit_total=60000,balance_matches=True,declared_totals_match=True,
+                source_ready=True,status='committed')
+            s.add(earlier);s.flush()
+            another=BankStatementLine(company_id=self.company,batch_id=earlier.id,account_id=account.id,
                 line=8,date=lines[0].date,direction='in',amount=60000,document_number='OTHER',
                 correspondent_mfo='00014',correspondent_account='20200000000000000002',
                 correspondent_name='Synthetic buyer',correspondent_inn='300000002',purpose='Test',

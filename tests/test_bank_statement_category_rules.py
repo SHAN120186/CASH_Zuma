@@ -7,7 +7,7 @@ from decimal import Decimal
 from sqlalchemy import select
 
 import tests.test_bank_statement_auto_integration as base
-from app.bank_statement_suspense import OWN_OUT, REQUEST
+from app.bank_statement_suspense import OWN_OUT
 from app.bank_statement_models import BankStatementBatch, BankStatementLine
 from app.bank_statement_unallocated import category_id as unallocated_category_id, ensure_category
 from app.db import Account, Audit, Category, Company, Ledger, PaymentRequest, Receipt, Setting, User, engine, unit
@@ -331,16 +331,17 @@ class CategoryRuleTests(unittest.TestCase):
         duplicate = self.row('DUP-IN', 'in', '100', '300000003', 'Synthetic buyer')
         checked = self.upload([duplicate, duplicate, self.row('OWN-OUT', 'out', '50', '300000001', 'Synthetic Company', 'Own account transfer'),
             self.row('REQUEST-CANDIDATE', 'out', '75')])
-        # 2.44.0: the own transfer and the possible request payment are posted «На разбор» — to «Не распределено»,
-        # never to the article of a rule; the possible repeats still wait.
-        self.assertEqual([row['status'] for row in checked['rows']], ['ambiguous_duplicate', 'ambiguous_duplicate', 'outgoing_candidate', 'outgoing_candidate'])
+        # 2.44.0: the own transfer is posted «На разбор» — to «Не распределено», never to the article of a rule;
+        # the possible repeats and the debit like a request that cannot be linked later (a draft) still wait.
+        self.assertEqual([row['status'] for row in checked['rows']], ['ambiguous_duplicate', 'ambiguous_duplicate', 'outgoing_candidate', 'review'])
         self.assertTrue(all(row.get('category_source') != 'bank_rule' for row in checked['rows']))
-        self.assertEqual([row.get('suspense_hint') for row in checked['rows'][2:]], [OWN_OUT, REQUEST])
+        self.assertEqual(checked['rows'][2].get('suspense_hint'), OWN_OUT)
+        self.assertEqual(checked['rows'][3]['reason'], 'Похожая заявка требует проверки перед списанием.')
         done = self.confirm(checked)
         self.assertEqual(done.status_code, 200, done.text)
         with unit() as s:
             entries = list(s.scalars(select(Ledger)))
-            self.assertEqual(len(entries), 2)
+            self.assertEqual(len(entries), 1)
             self.assertEqual({s.get(Category, entry.category_id).activity for entry in entries}, {'unclassified'})
             self.assertEqual(len(list(s.scalars(select(Ledger).where(Ledger.category_id == self.expense)))), 0)
 

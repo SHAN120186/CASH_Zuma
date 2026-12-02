@@ -448,18 +448,16 @@ class AutoBankIntegrationTests(SiteTests):
         response=self.preview(self.statement(False,external=True),self.cat)
         self.assertEqual(response.status_code,200,response.text)
         p=response.json(); external=next(r for r in p['rows'] if r['document_number']=='OTH001')
-        # 2.44.0: the debit is recorded «На разбор» with the hint of a request; it never gets an article by itself
-        # and the request is not paid by itself — the approval flow is not bypassed.
-        self.assertEqual((external['status'],external['suspense_hint'],external.get('request_id')),('outgoing_candidate',REQUEST,None))
-        self.assertTrue(p['full_reconciliation'])
+        # 2.44.0: a request that is not approved cannot be linked later, so its debit waits as before —
+        # it never gets an article by itself and the approval flow is not bypassed.
+        self.assertEqual((external['status'],external.get('suspense_hint')),('review',None))
+        self.assertFalse(p['full_reconciliation'])
         result=self.confirmed(p,self.cat); self.assertEqual(result.status_code,200,result.text)
-        self.assertTrue(result.json()['full_reconciliation'])
+        self.assertFalse(result.json()['full_reconciliation'])
         with unit() as s:
             entries=list(s.scalars(select(Ledger)))
-            self.assertEqual(len(entries),3)
-            debit=next(entry for entry in entries if entry.kind=='out' and entry.amount==7500)
-            self.assertEqual((debit.request_id,s.get(Category,debit.category_id).activity),(None,'unclassified'))
-            self.assertEqual(s.scalar(select(PaymentRequest.status).where(PaymentRequest.amount==7500)),'pending')
+            self.assertEqual(len(entries),2)
+            self.assertFalse(any(entry.kind=='out' and entry.amount==7500 for entry in entries))
 
     def test_accountant_posts_statement_but_cannot_change_default_fee(self):
         client,headers=self.accountant
