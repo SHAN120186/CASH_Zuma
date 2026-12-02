@@ -242,7 +242,8 @@ def classify_unallocated_out(s, batch, lines, account, user, outgoing_category_i
             result['reason'] = 'Номер банковской операции уже занят и требует проверки.'; continue
         if hint:
             result['suspense_hint'] = hint
-        # A debit that looks like a request payment keeps «Не распределено»: only that article can be linked to it.
+        # A line posted «На разбор» keeps «Не распределено»: a rule never decides for the person (and only that
+        # article can be linked to a request later).
         rule = (resolve_rule(rule_context, line, account) if hint not in NO_RULE_HINTS
                 else {'category_rule_status': 'none'})
         result.update({key: value for key, value in rule.items() if hint not in NO_RULE_HINTS})

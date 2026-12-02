@@ -7,6 +7,7 @@ from decimal import Decimal
 from sqlalchemy import select
 
 import tests.test_bank_statement_auto_integration as base
+from app.bank_statement_suspense import OWN_OUT, REQUEST
 from app.bank_statement_models import BankStatementBatch, BankStatementLine
 from app.bank_statement_unallocated import category_id as unallocated_category_id, ensure_category
 from app.db import Account, Audit, Category, Company, Ledger, PaymentRequest, Receipt, Setting, User, engine, unit
@@ -330,11 +331,18 @@ class CategoryRuleTests(unittest.TestCase):
         duplicate = self.row('DUP-IN', 'in', '100', '300000003', 'Synthetic buyer')
         checked = self.upload([duplicate, duplicate, self.row('OWN-OUT', 'out', '50', '300000001', 'Synthetic Company', 'Own account transfer'),
             self.row('REQUEST-CANDIDATE', 'out', '75')])
-        self.assertEqual([row['status'] for row in checked['rows']], ['ambiguous_duplicate', 'ambiguous_duplicate', 'review', 'review'])
+        # 2.44.0: the own transfer and the possible request payment are posted «На разбор» — to «Не распределено»,
+        # never to the article of a rule; the possible repeats still wait.
+        self.assertEqual([row['status'] for row in checked['rows']], ['ambiguous_duplicate', 'ambiguous_duplicate', 'outgoing_candidate', 'outgoing_candidate'])
         self.assertTrue(all(row.get('category_source') != 'bank_rule' for row in checked['rows']))
+        self.assertEqual([row.get('suspense_hint') for row in checked['rows'][2:]], [OWN_OUT, REQUEST])
         done = self.confirm(checked)
         self.assertEqual(done.status_code, 200, done.text)
-        with unit() as s:self.assertEqual(len(list(s.scalars(select(Ledger)))), 0)
+        with unit() as s:
+            entries = list(s.scalars(select(Ledger)))
+            self.assertEqual(len(entries), 2)
+            self.assertEqual({s.get(Category, entry.category_id).activity for entry in entries}, {'unclassified'})
+            self.assertEqual(len(list(s.scalars(select(Ledger).where(Ledger.category_id == self.expense)))), 0)
 
     def test_hard_and_soft_overruns_fallback_once_to_unallocated_with_visible_audit(self):
         self.assertEqual(self.save([self.rule('out', self.expense, inn='300000005')]).status_code, 200)
@@ -378,7 +386,7 @@ class CategoryRuleTests(unittest.TestCase):
         self.assertEqual(report.status_code, 200, report.text)
         self.assertEqual(report.json()['totals'][self.day.month - 1], '-120.00')
 
-    def test_budget_fallback_does_not_bypass_funds_and_existing_rows_are_not_recategorized(self):
+    def test_reserved_funds_do_not_veto_a_bank_debit_and_existing_rows_are_not_recategorized(self):
         self.budget_for('50')
         self.assertEqual(self.save([self.rule('out', self.expense, inn='300000005')]).status_code, 200)
         with unit(True) as s:
@@ -388,8 +396,12 @@ class CategoryRuleTests(unittest.TestCase):
         checked = self.upload([self.row('FUNDS-BLOCKED', 'out', '75')], account=account)
         done = self.confirm(checked)
         self.assertEqual(done.status_code, 200, done.text)
-        self.assertEqual(done.json()['auto_outgoing'], 0)
-        with unit() as s:self.assertEqual(len(list(s.scalars(select(Ledger)))), 0)
+        # 2.44.0: the money left the bank; the reservation of an approved request cannot keep the fact out of the book.
+        # The rule's budget is exceeded, so the fact is recorded once in «Не распределено».
+        self.assertEqual(done.json()['auto_outgoing'], 1)
+        with unit() as s:
+            blocked, = list(s.scalars(select(Ledger)))
+            self.assertEqual((blocked.amount, s.get(Category, blocked.category_id).activity), (7500, 'unclassified'))
         # A previously posted fact remains in its actual article on rule edits.
         with unit(True) as s:other = self.account(s)
         self.budget_for('1000')

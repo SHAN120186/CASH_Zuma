@@ -6,11 +6,31 @@ from sqlalchemy import select
 
 from tests.test_bank_statement_auto_integration import AutoBankIntegrationTests
 from app.bank_statement_models import BankStatementBatch
-from app.db import Account, Ledger, PaymentRequest, engine, unit
+from app.db import Account, Ledger, PaymentRequest, User, engine, unit
 from app.services import account_balance, funds_state
 
 
 class PartialBankFactTests(AutoBankIntegrationTests):
+    def setUp(self):
+        # 2.44.0: a debit nobody can name is posted «На разбор» at once. The debit that waits in these tests is a
+        # doubt of double counting: the same own transfer is already recorded by hand between two other accounts
+        # (a transfer is neither income nor expense, so the company reports stay as they were).
+        super().setUp()
+        with unit(True) as s:
+            user = s.scalar(select(User).where(User.username == 'admin'))
+            day = date.fromisoformat(self.date)
+            early = day.replace(day=1) - timedelta(days=40)
+            # Zero openings: the company's total money in the reports stays what these tests expect.
+            source = Account(company_id=self.company, name='Synthetic other bank card', kind='bank', currency='UZS',
+                             opening=0, opening_date=early, created_by=user.id)
+            target = Account(company_id=self.company, name='Synthetic cash desk', kind='cash', currency='UZS',
+                             opening=0, opening_date=early, created_by=user.id)
+            s.add_all([source, target]);s.flush()
+            for when, reference in ((day, 'SYNTH-TWIN-TRANSFER'), (day.replace(day=1) - timedelta(days=1), 'SYNTH-TWIN-TRANSFER-OLD')):
+                s.add(Ledger(account_id=source.id, to_account_id=target.id, category_id=None, kind='transfer', amount=7500,
+                             date=when, counterparty='Synthetic own transfer', reference=reference,
+                             note='Synthetic manual transfer between other accounts', creator_id=user.id))
+
     def partial_statement(self):
         rid = self.approved()
         # The last debit might be an internal transfer; leave it unclassified.
@@ -59,7 +79,7 @@ class PartialBankFactTests(AutoBankIntegrationTests):
             self.assertEqual((state['actual'], state['bank_pending_debits'], state['available']),
                              (99958000, 7500, 99950500))
             self.assertEqual(s.get(PaymentRequest, rid).status, 'paid')
-            self.assertEqual(len(list(s.scalars(select(Ledger)))), 3)
+            self.assertEqual(len(list(s.scalars(select(Ledger).where(Ledger.account_id == self.acc)))), 3)
 
         self.assertEqual(self.payment_confirmed(preview, self.cat).status_code, 409)
         fresh = self.client.post(f"/api/bank-statements/{preview['id']}/reprocess/preview",
@@ -70,7 +90,7 @@ class PartialBankFactTests(AutoBankIntegrationTests):
         self.assertIn(retried.status_code, (200, 409), retried.text)
         self.assertEqual(self.reports(), [report, dash, movement, accounts])
         with unit() as s:
-            self.assertEqual(len(list(s.scalars(select(Ledger)))), 3)
+            self.assertEqual(len(list(s.scalars(select(Ledger).where(Ledger.account_id == self.acc)))), 3)
             self.assertEqual(len(list(s.scalars(select(BankStatementBatch)))), 1)
 
     def test_generic_expense_and_transfer_cannot_spend_unposted_debit_hold(self):
@@ -88,7 +108,7 @@ class PartialBankFactTests(AutoBankIntegrationTests):
         self.assertEqual(transfer.status_code, 409, transfer.text)
         self.assertIn('непроведённых списаний', transfer.text)
         with unit() as s:
-            self.assertEqual(len(list(s.scalars(select(Ledger)))), 3)
+            self.assertEqual(len(list(s.scalars(select(Ledger).where(Ledger.account_id == self.acc)))), 3)
             self.assertEqual(account_balance(s, s.get(Account, self.acc)), 99958000)
         self.assertEqual(self.reports()[0]['totals'], before[0]['totals'])
 

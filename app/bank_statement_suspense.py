@@ -47,8 +47,9 @@ DOCUMENT = 'На разбор: номер документа повторяет�
 PLAN = 'На разбор: похоже на ожидаемое поступление. Проверьте план и укажите статью.'
 REVIEWED = 'На разбор: назначение отмечено сотрудником. Укажите статью или свяжите с операцией.'
 HINTS = frozenset({OWN_OUT, OWN_IN, FEE, REQUEST, REQUEST_OTHER_BANK, REQUEST_EARLY, NO_INN, DOCUMENT, PLAN, REVIEWED})
-# The hints after which a category rule must not choose the article: the movement belongs to a request or a plan.
-NO_RULE_HINTS = frozenset({REQUEST, REQUEST_OTHER_BANK, REQUEST_EARLY, PLAN})
+# A category rule never chooses the article of a line posted «На разбор» (2.34.21: rules do not unlock own transfers,
+# possible fees, requests and plans). The line goes to «Не распределено»; a person or «Применить правила» names it.
+NO_RULE_HINTS = HINTS
 RETURNED = 'Возвращена на проверку: свяжите строку с записанной операцией или проведите выписку повторно.'
 RELEASE_ACTION = 'Строка выписки возвращена на проверку'
 SUSPENSE_STATUSES = {'in': 'auto_income_posted', 'out': 'auto_outgoing_posted'}
