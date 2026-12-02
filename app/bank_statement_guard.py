@@ -27,8 +27,11 @@ def _key(batch):
     return f'{_prefix(batch.company_id, batch.account_id)}{batch.id}'
 
 
-def set_statement_reconciliation(s, batch, fully_reconciled, user):
-    """Set or clear only this committed statement's marker inside the write transaction."""
+def set_statement_reconciliation(s, batch, fully_reconciled, user, *, earlier_only=False):
+    """Set or clear only this committed statement's marker inside the write transaction.
+
+    ``earlier_only`` (2.45.0, display only — no posting, hold or balance code reads it): the statement is posted
+    completely and differs from the bank only by lines still waiting in EARLIER statements of the card."""
     from .services import get, log
     if type(fully_reconciled) is not bool or batch.status != 'committed' or not batch.source_ready:
         raise ValueError('A committed, source-ready statement and an explicit reconciliation result are required.')
@@ -46,7 +49,8 @@ def set_statement_reconciliation(s, batch, fully_reconciled, user):
     else:
         value = json.dumps({'batch_id': batch.id, 'account_id': account.id,
             'company_id': batch.company_id, 'period_from': str(batch.period_from),
-            'period_to': str(batch.period_to)}, sort_keys=True, separators=(',', ':'))
+            'period_to': str(batch.period_to), **({'earlier_only': True} if earlier_only else {})},
+            sort_keys=True, separators=(',', ':'))
         if marker is None:
             s.add(Setting(key=key, value=value))
             log(s, user, 'Банковская выписка требует сверки', 'bank_statement', batch.id,
@@ -75,6 +79,38 @@ def unreconciled_account_counts(s):
         if len(pieces) == 2 and all(piece.isdigit() for piece in pieces):
             account_id = int(pieces[0])
             result[account_id] = result.get(account_id, 0) + 1
+    return result
+
+
+def unreconciled_account_split(s):
+    """({account_id: marked statements}, {account_id: of them posted completely and waiting only for lines of
+    earlier statements}) for the selected company, from one query."""
+    company_id = s.info.get('company_id')
+    if company_id is None:
+        return {}, {}
+    prefix = f'bsu:{company_id}:'
+    total, waiting = {}, {}
+    for key, value in s.execute(select(Setting.key, Setting.value).where(Setting.key.like(prefix + '%'))):
+        pieces = key[len(prefix):].split(':')
+        if len(pieces) == 2 and all(piece.isdigit() for piece in pieces):
+            account_id = int(pieces[0])
+            total[account_id] = total.get(account_id, 0) + 1
+            if '"earlier_only":true' in (value or ''):
+                waiting[account_id] = waiting.get(account_id, 0) + 1
+    return total, waiting
+
+
+def earlier_only_batch_ids(s):
+    """The marked statements of the selected company that only wait for lines of earlier statements."""
+    company_id = s.info.get('company_id')
+    if company_id is None:
+        return set()
+    prefix = f'bsu:{company_id}:'
+    result = set()
+    for key, value in s.execute(select(Setting.key, Setting.value).where(Setting.key.like(prefix + '%'))):
+        pieces = key[len(prefix):].split(':')
+        if len(pieces) == 2 and all(piece.isdigit() for piece in pieces) and '"earlier_only":true' in (value or ''):
+            result.add(int(pieces[1]))
     return result
 
 
@@ -159,7 +195,11 @@ def refresh_batches(s, user, account_ids, since, *, balances=None, only=None):
                                    balances=balances)
         complete = bool(summary['partial_allowed'] and summary['pending']['count'] == 0
             and summary['ledger_closing'] == summary['bank_closing'])
-        set_statement_reconciliation(s, batch, complete, user)
+        # 2.45.0: a statement posted completely over lines still waiting in earlier statements keeps the mark (its
+        # book closing differs from the bank) and says so: there is nothing to do in this statement itself.
+        earlier_only = bool(not complete and summary['partial_allowed'] and summary['pending']['count'] == 0
+            and summary['ready']['count'] == 0 and summary['carried'] != '0.00')
+        set_statement_reconciliation(s, batch, complete, user, earlier_only=earlier_only)
         result[batch.id] = summary
     return result
 
@@ -255,5 +295,13 @@ def pending_bank_debit_hold(s, account, upto=None):
         BankStatementBatch.account_id == account.id, BankStatementBatch.company_id == account.company_id,
         BankStatementLine.account_id == account.id, BankStatementLine.company_id == account.company_id,
         BankStatementLine.direction == 'out', BankStatementLine.date <= (upto or today()))))
-    accounted = accounted_line_ids(s, lines, account)
+    # Per statement (2.45.0: several statements of a card are marked at once while an earlier line waits): a debit
+    # posted in one statement and its resolved repeat in another claim the same operation, and asked together
+    # neither would count as accounted.
+    by_batch = {}
+    for line in lines:
+        by_batch.setdefault(line.batch_id, []).append(line)
+    accounted = set()
+    for rows in by_batch.values():
+        accounted |= accounted_line_ids(s, rows, account)
     return sum(line.amount for line in lines if line.id not in accounted)

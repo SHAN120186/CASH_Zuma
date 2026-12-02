@@ -330,6 +330,8 @@ const stageLabel=r=>requestStage(r);
 const otherCurrencies=computed(()=>[...new Set(boot.value.accounts.map(a=>a.currency))].filter(c=>c!==currency.value));
 const currentAccounts=computed(()=>boot.value.accounts.filter(a=>a.currency===currency.value));
 const unreconciledAccountCount=a=>Number(boot.value.accounts.find(item=>String(item.id)===String(a.id))?.unreconciled_statements || 0);
+// 2.45.0: of them — posted completely, waiting only for lines of earlier statements (nothing to do in them).
+const unreconciledWaitingCount=a=>Math.min(Math.max(unreconciledAccountCount(a)-1,0),Number(boot.value.accounts.find(item=>String(item.id)===String(a.id))?.unreconciled_earlier_only || 0));
 const modalFields=computed(()=>{const fields=modal.value?.fields||[];if(fields.some(f=>f.key==='action'))return fields.filter(f=>f.key!=='date'||form.value.action==='reschedule');if(!fields.some(f=>f.key==='to_account_id'))return fields;return fields.filter(f=>f.key==='to_account_id'?form.value.kind==='transfer':f.key==='category_id'?form.value.kind!=='transfer':true)});
 const categoryHint=computed(()=>{if(!modal.value?.fields.some(f=>f.key==='to_account_id')||form.value.kind==='transfer')return '';const c=boot.value.categories.find(c=>c.id===Number(form.value.category_id));return c&&c.type!==(form.value.kind==='in'?'income':'outcome')?tx('Проверьте статью: её тип не совпадает с направлением операции. Если это возврат, укажите пояснение в комментарии.'):''});
 async function switchCurrency(value){currency.value=value;search.value='';listPage.value=1;await load()}
@@ -752,8 +754,9 @@ onMounted(async()=>{const epoch=companyEpoch;try{const r=await api('/api/me');if
       <template v-else>
         <div class="ac-l">{{a.kind==='bank'?tx('Остаток по учёту'):tx('Текущий остаток')}}</div><div class="ac-v num" :title="moneyTitle(a.balance,a.currency)">{{moneyShort(a.balance,a.currency)}}<small>{{a.currency}}</small></div><div class="ac-x num">{{money(a.balance)}} {{a.currency}}</div>
       </template>
-      <div v-if="!isSales && has('ledger') && (has('pay_bank') || has('write') || has('import')) && unreconciledAccountCount(a)>0" class="error" role="alert"><p>{{tx('Ручная оплата заявок приостановлена. Сверьте выписку, чтобы снова оплачивать заявки с этого счёта.')}}</p>
-        <p>{{tx('Несверенных выписок: {n}',{n:unreconciledAccountCount(a)})}}</p>
+      <div v-if="!isSales && has('ledger') && (has('pay_bank') || has('write') || has('import')) && unreconciledAccountCount(a)>0" class="error" role="alert"><p>{{tx('Выписки не сверены с учётом: в них есть строки на проверке. Разберите их, чтобы остаток по учёту сошёлся с банком.')}}</p>
+        <p>{{tx('Несверенных выписок: {n}',{n:unreconciledAccountCount(a)-unreconciledWaitingCount(a)})}}</p>
+        <p v-if="unreconciledWaitingCount(a)>0" class="sub">{{tx('Ещё выписок, которые проведены полностью и ждут только этих строк: {m}. В них делать ничего не нужно.',{m:unreconciledWaitingCount(a)})}}</p>
         <button type="button" class="secondary tiny" @click="go('ledger')">{{tx('Перейти к операциям')}}</button>
       </div>
       <div class="ac-o"><span>{{tx('Начальный остаток на {date}',{date:a.opening_date})}}</span><b class="num">{{money(a.opening)}} {{a.currency}}</b></div>

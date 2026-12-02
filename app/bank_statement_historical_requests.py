@@ -102,10 +102,15 @@ def _conservation(s, batch, account):
     accounted = accounted_line_ids(s, rows, account)
     pending_in = sum(row.amount for row in rows if row.id not in accounted and row.direction == 'in')
     pending_out = sum(row.amount for row in rows if row.id not in accounted and row.direction == 'out')
-    if (not opening_matches(s, batch, account)
-            or account_balance(s, account, batch.period_to) + pending_in - pending_out != batch.closing):
+    # 2.45.0: lines still waiting in earlier confirmed statements of the card may explain the opening; the same
+    # amount then stays between the bank and the book at the end of the period.
+    from .bank_statement_carry import opening_carry
+    carried = opening_carry(s, batch, account)
+    if (carried is None
+            or account_balance(s, account, batch.period_to) + pending_in - pending_out + carried != batch.closing):
         raise HTTPException(409, 'Остатки и учтённая часть выписки изменились. Проверьте сверку заново.')
-    return len(accounted) == len(rows)
+    # «Сверена» only when the book equals the bank: every line accounted and nothing waiting before the period.
+    return len(accounted) == len(rows) and carried == 0
 
 
 def _exact_source_guard(s, line, batch, account):
@@ -280,4 +285,8 @@ def historical_commit(id: int, data: HistoricalCommit, request: Request):
         s.flush()
         complete = _conservation(s, batch, account)
         set_statement_reconciliation(s, batch, complete, user)
+        # 2.45.0: the line may have been the one later statements of the card were waiting for.
+        from .bank_statement_guard import settle_marks
+        s.flush()
+        settle_marks(s, user, account.id, line.date)
         return {'status': line.status, 'line_id': line.id, 'request_id': req.id, 'ledger_id': entry.id}

@@ -279,7 +279,11 @@ class _Journal:
     """End-of-day balances of the two cards from one flows query: account_balance and day_start_balance semantics.
     Statement checks read it instead of scanning the whole journal twice per statement under the write lock."""
 
-    def __init__(self, accounts, flows):
+    def __init__(self, accounts, flows, *, session=None, waiting=None):
+        # `session` (2.45.0, «Закрыть оплаченные по выпискам»): also accept an opening explained by the lines
+        # still waiting in earlier statements of the card; `waiting` is their WaitingIndex read once for every
+        # statement. The bank move itself keeps the exact comparison.
+        self.session, self.waiting = session, waiting
         self.accounts = {account.id: account for account in accounts}
         self.days, self.sums = {}, {}
         for account_id, by_day in flows.items():
@@ -305,6 +309,11 @@ class _Journal:
         """(opening_matches, ledger_closing) exactly as _posting_summary computes them."""
         if account.id not in self.accounts:
             raise ValueError('The journal covers only the two cards of the move.')
+        if self.session is not None:
+            from .bank_statement_carry import opening_carry
+            return (opening_carry(self.session, batch, account, book_opening=self.day_start(account, batch.period_from),
+                                  waiting=None if self.waiting is None else self.waiting.before(batch, account)),
+                    self.balance(account, batch.period_to))
         opening = bool(account.id == batch.account_id and batch.period_from >= account.opening_date
                        and self.day_start(account, batch.period_from) == batch.opening)
         return opening, self.balance(account, batch.period_to)
@@ -1839,6 +1848,13 @@ def _apply(s, user, plan, reason, *, strict, seal=None):
                        account=account.name, detail=exc.detail))
     # 6e. Сверка выписок: ни одна сходившаяся выписка не перестаёт сходиться.
     summaries = refresh_batches(s, user, set(ids), carry_date, balances=_Journal((source, target), flows_after))
+    # 2.45.0: the move compares statements by the exact rule (book == bank at the opening). A statement with nothing
+    # pending that the exact rule rejects may still be explained by lines waiting in earlier statements of its card:
+    # its mark keeps the note «ждёт только строк прошлых выписок» (display only).
+    carried = {batch_id for batch_id, summary in summaries.items()
+               if not summary['partial_allowed'] and summary['pending']['count'] == 0}
+    if carried:
+        refresh_batches(s, user, set(ids), carry_date, only=carried)
     statements = []
     by_batch = {b.id: b for b in plan['batches']}
     for batch_id, summary in summaries.items():

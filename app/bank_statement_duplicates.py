@@ -189,6 +189,10 @@ def duplicate_resolve(id: int, data: DuplicateResolution, request: Request):
             # 2.42.0: the repeat names the grouped line it repeats; it is accounted while that line's group holds.
             target.review_note = repeat_note(prior.id)
         target.reviewed_by = user.id; target.reviewed_at = now()
+        # 2.45.0: a resolved repeat may be the last open line of its statement — recompute the marks it carries.
+        from .bank_statement_guard import settle_marks
+        s.flush()
+        settle_marks(s, user, account.id, target.date)
         log(s, user, 'Разрешён повтор выписки', 'bank_statement_line', target.id,
             json.dumps({'source_line_id': prior.id, 'ledger_id': entry.id, 'reason': data.reason}, ensure_ascii=False))
         return {'status': target.status, 'line_id': target.id, 'ledger_id': entry.id}

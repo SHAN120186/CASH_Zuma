@@ -122,7 +122,13 @@ test('absent, blocked or pending-only summaries leave the signed statement in dr
  const view=mount(bank,{api,companyId:1,accounts:[account],canImport:true,canPost:true});
  t.after(view.unmount);
  await settle();
- for(const postingSummary of [undefined,{...summary,partial_allowed:false},{...summary,closing_matches:false},{...summary,ready:group(0,'0.00','0.00'),pending:group(6,'70.00','35.00')}]){
+ // 2.45.0: a statement whose every line waits CAN be confirmed (the next one is then checked against the bank).
+ response={...preview,posting_summary:{...summary,ready:group(0,'0.00','0.00'),pending:group(6,'70.00','35.00')}};
+ await view.state.resumeSaved({id:7,status:'preview',account});
+ await settle();
+ assert.equal(view.state.ready,true);
+ assert.match(text(view.container),/Все строки останутся на проверке/);
+ for(const postingSummary of [undefined,{...summary,partial_allowed:false},{...summary,closing_matches:false},{...summary,ready:group(0,'0.00','0.00'),pending:group(0,'0.00','0.00')}]){
   response={...preview,posting_summary:postingSummary};
   await view.state.resumeSaved({id:7,status:'preview',account});
   await settle();
@@ -143,7 +149,7 @@ test('repeat processing uses signed readiness and reports only its new result wi
  const calls=[];const api=apiFor(calls,async url=>url==='/api/bank-statements/reprocess/batches'?{items:[{id:7,account_name:account.name,currency:'UZS',filename:'synthetic.xls',period_from:source.period_from,period_to:source.period_to}]}:url.endsWith('/reprocess/preview')?{...preview,batch_id:7,preview_token:'reprocess-partial'}:url.endsWith('/reprocess/commit')?{...result,posted:4,linked:0,review:2}:{items:[]});
  const view=mount(bank,{api,companyId:1,accounts:[account],canPost:true,canReview:true});t.after(view.unmount);await settle();view.state.selectedOldBatch='7';await settle();await view.state.previewOldBatch();await settle();
  assert.match(text(stateRow(view,'ready')),/430 UZS15 UZS/);assert.match(text(view.container),/Проценты по кредиту будут проведены/);await view.state.commitOldBatch();await settle();
- assert.match(text(stateRow(view,'posted')),/Из них новые операции за это подтверждение/);assert.match(text(view.container),/Ручная оплата заявок приостановлена/);assert.match(text(view.container),/Спорные строки остаются на проверке/);assert.doesNotMatch(text(view.container),/поступления, комиссии и прочие списания не проводились/);
+ assert.match(text(stateRow(view,'posted')),/Из них новые операции за это подтверждение/);assert.match(text(view.container),/Выписки не сверены с учётом/);assert.match(text(view.container),/Спорные строки остаются на проверке/);assert.doesNotMatch(text(view.container),/поступления, комиссии и прочие списания не проводились/);
  assert.deepEqual(JSON.parse(calls.find(([url])=>url.endsWith('/reprocess/commit'))[1].body),{fee_category_id:null,preview_token:'reprocess-partial',confirm:true});
 });
 

@@ -471,12 +471,19 @@ def _posting_summary(s, batch, lines, account, rows, *, posted_ids=(), scope='pr
         if line.id in posted_ids and line.id in accounted:
             groups['posted']['count'] += 1
             groups['posted']['credit_total' if line.direction == 'in' else 'debit_total'] += line.amount
-    known_opening, ledger_closing = balances(batch, account) if balances else (None, account_balance(s, account, batch.period_to))
+    # 2.45.0: `carried` — bank opening minus book when the lines still waiting in earlier confirmed statements of
+    # the card explain it exactly (0: the opening equals the book; None: unexplained). The same amount stays between
+    # the bank and the book at the end of the period, so it enters the closing equation too.
+    if balances:
+        carried, ledger_closing = balances(batch, account)
+        carried = (0 if carried else None) if isinstance(carried, bool) else carried
+    else:
+        from .bank_statement_carry import opening_carry
+        carried, ledger_closing = opening_carry(s, batch, account), account_balance(s, account, batch.period_to)
     projected = ledger_closing + groups['ready']['credit_total'] - groups['ready']['debit_total']
-    expected = batch.closing - groups['pending']['credit_total'] + groups['pending']['debit_total']
+    expected = batch.closing - groups['pending']['credit_total'] + groups['pending']['debit_total'] - (carried or 0)
     closing_matches = projected == expected
-    allowed = bool(batch.source_ready and (opening_matches(s, batch, account) if known_opening is None else known_opening)
-                   and closing_matches)
+    allowed = bool(batch.source_ready and carried is not None and closing_matches)
     if not allowed:
         for key in ('count', 'credit_total', 'debit_total'):
             groups['pending'][key] += groups['ready'][key]
@@ -490,8 +497,19 @@ def _posting_summary(s, batch, lines, account, rows, *, posted_ids=(), scope='pr
             'bank_closing': money(batch.closing), 'ledger_closing': money(ledger_closing),
             'projected_closing': money(projected),
             'conservative_closing': money(projected - groups['pending']['debit_total']),
-            'closing_matches': closing_matches, 'partial_allowed': allowed,
+            'closing_matches': closing_matches, 'partial_allowed': allowed, 'carried': money(carried or 0),
             'blocking_reason': '' if closing_matches else 'Движения сайта не согласуются с учтённой частью банковской выписки.'}
+
+
+def _earlier_waiting_view(s, batch, account, site_opening):
+    """2.45.0: the lines still waiting in earlier confirmed statements of the card, when the bank opening differs
+    from the book: how many and for how much, and whether they explain the difference. None when the opening equals
+    the book or cannot be compared."""
+    if site_opening is None or site_opening == money(batch.opening):
+        return None
+    from .bank_statement_carry import earlier_waiting, opening_carry, waiting_view
+    waiting = earlier_waiting(s, batch, account)
+    return {**waiting_view(waiting), 'explains': opening_carry(s, batch, account, waiting=waiting) is not None}
 
 
 def _suspense_summary(s, lines):
@@ -618,7 +636,10 @@ def _evaluated(s, batch, lines, account, user, fee_category_id, *, reprocess=Fal
     if held:
         _hold_confirmed(lines, rows, held)
     summary = _posting_summary(s, batch, lines, account, rows)
-    full = bool(opening_ok and batch.source_ready and summary['closing_matches'] and summary['pending']['count'] == 0)
+    # 2.45.0: «сверена» means the book equals the bank; a statement accepted over lines still waiting in earlier
+    # statements is posted but not reconciled yet.
+    full = bool(opening_ok and batch.source_ready and summary['closing_matches'] and summary['pending']['count'] == 0
+                and summary['carried'] == money(0))
     annotate_expense_rows(s, batch, lines, rows, user)
     sanitize_request_fields(s, rows, user)
     return {'batch_id': batch.id, 'fee_category_id': fee_category_id, 'opening_matches': opening_ok,
@@ -626,7 +647,8 @@ def _evaluated(s, batch, lines, account, user, fee_category_id, *, reprocess=Fal
             'full_reconciliation': full, 'posting_summary': summary,
             'category_snapshot': category_snapshot, 'category_rules_revision': rules['revision'],
             'category_rules_warning': rules['warning'],
-            'statement_opening': money(batch.opening), 'site_opening': site_opening, 'rows': rows}
+            'statement_opening': money(batch.opening), 'site_opening': site_opening,
+            'earlier_waiting': _earlier_waiting_view(s, batch, account, site_opening), 'rows': rows}
 
 
 def _draft_revision(s, batch):
@@ -819,7 +841,8 @@ def _apply_reconciled(s, batch, lines, account, user, fee_category_id, evaluated
                 _post_refused_payments(s, batch, lines, account, user, refused)
             s.flush()
             final = _posting_summary(s, batch, lines, account, [_line_data(line) for line in lines], scope='result')
-            if not final['closing_matches']:
+            # 2.45.0: the difference carried from earlier statements is the one the person signed.
+            if not final['closing_matches'] or final['carried'] != evaluated['posting_summary']['carried']:
                 raise _Unreconciled()
             return bool(final['pending']['count'] == 0 and account_balance(s, account, batch.period_to) == batch.closing)
     except (HTTPException, _Unreconciled):
@@ -1046,6 +1069,11 @@ def commit(id: int, data: Confirmation, request: Request):
             fully_reconciled = bool(all(line.status in FINAL_POSTING_STATUSES for line in lines) and
                                     account_balance(s, account, batch.period_to) == batch.closing)
         set_statement_reconciliation(s, batch, fully_reconciled, user)
+        if not fully_reconciled:
+            # 2.45.0: the mark also says whether the statement itself has anything left to do (display only).
+            from .bank_statement_guard import refresh_batches
+            s.flush()
+            refresh_batches(s, user, {account.id}, batch.period_from, only={batch.id})
         log(s, user, 'Обработана банковская выписка', 'bank_statement', batch.id,
             json.dumps({'sha256': batch.sha256, 'rows': len(lines), 'statuses': dict(counts)}, ensure_ascii=False))
         created = {line.id for line in lines if line.status in CREATED_BANK_STATUSES}
@@ -1105,13 +1133,17 @@ def reprocess_batches(request: Request):
         eligible = select(BankStatementLine.id).where(BankStatementLine.batch_id == BankStatementBatch.id,
             BankStatementLine.status.in_(('review', 'reviewed')), BankStatementLine.uncertain.is_(False)).exists()
         pending_batches = unreconciled_batch_ids(s)
+        # 2.45.0: a marked statement that is posted completely and waits only for lines of earlier statements.
+        from .bank_statement_guard import earlier_only_batch_ids
+        waiting_batches = earlier_only_batch_ids(s) if pending_batches else set()
         rows = s.execute(select(BankStatementBatch, Account).join(Account, Account.id == BankStatementBatch.account_id)
             .where(BankStatementBatch.status == 'committed', or_(eligible, BankStatementBatch.id.in_(pending_batches)))
             .order_by(BankStatementBatch.id.desc()))
         items = [{'id': batch.id, 'account_id': account.id, 'account_name': account.name,
                   'currency': batch.currency, 'period_from': str(batch.period_from),
                   'period_to': str(batch.period_to), 'filename': batch.filename,
-                  'requires_reconciliation': batch.id in pending_batches} for batch, account in rows]
+                  'requires_reconciliation': batch.id in pending_batches,
+                  'waits_earlier': batch.id in waiting_batches} for batch, account in rows]
         return {'items': items}
 
 
@@ -1155,7 +1187,7 @@ def reprocess_commit(id: int, data: ReprocessConfirm, request: Request):
         # 2.44.0: a line returned to review marks every later statement of the account as waiting; once this
         # statement is settled again, their marks are recomputed too (no empty rechecks one by one).
         s.flush()
-        settle_marks(s, user, account.id, batch.period_to + timedelta(days=1))
+        settle_marks(s, user, account.id, batch.period_from)
         counts = Counter(line.status for line in lines)
         _remember_fee_category(s, data.fee_category_id, user)
         log(s, user, 'Повторно проверена банковская выписка', 'bank_statement', batch.id,

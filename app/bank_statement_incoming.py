@@ -22,9 +22,12 @@ from .services import day_start_balance, deleted_ledger_ids, log, money, post_le
 
 
 def opening_matches(s, batch, account):
-    """The bank opening is comparable only after this account existed."""
-    return (account.id == batch.account_id and batch.period_from >= account.opening_date
-            and day_start_balance(s, account, batch.period_from) == batch.opening)
+    """The bank opening is comparable only after this account existed.
+
+    2.45.0: it equals the book, or differs from it exactly by the lines still waiting in earlier confirmed
+    statements of the card (bank_statement_carry.opening_carry)."""
+    from .bank_statement_carry import opening_carry
+    return opening_carry(s, batch, account) is not None
 
 
 def _active_income_categories(s):

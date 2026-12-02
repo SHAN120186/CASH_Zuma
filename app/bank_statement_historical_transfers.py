@@ -135,7 +135,7 @@ def _no_existing_movement(s, line, source, destination):
         raise HTTPException(409, 'Есть похожая или отменённая операция. Проверьте уже оформленный перевод перед созданием новой записи.')
 
 
-def _state(s, batch, account, *, delta=0, movement_date=None, remove_pending_id=None):
+def _state(s, batch, account, *, delta=0, movement_date=None, remove_pending_id=None, posting_line_id=None):
     lines = list(s.scalars(select(BankStatementLine).where(BankStatementLine.batch_id == batch.id)
         .order_by(BankStatementLine.line, BankStatementLine.id)))
     accounted = accounted_line_ids(s, lines, account)
@@ -148,8 +148,13 @@ def _state(s, batch, account, *, delta=0, movement_date=None, remove_pending_id=
         opening += delta
     totals_match = (sum(line.amount for line in lines if line.direction == 'in') == batch.credit_total
         and sum(line.amount for line in lines if line.direction == 'out') == batch.debit_total)
+    # 2.45.0: the opening may differ from the book exactly by the lines still waiting in earlier confirmed
+    # statements of the card (without the line this action accounts for); the same amount stays at the closing.
+    from .bank_statement_carry import opening_carry
+    carried = opening_carry(s, batch, account, book_opening=opening,
+                            exclude_line_ids={remove_pending_id, posting_line_id} - {None})
     valid = bool(batch.source_ready and batch.balance_matches and batch.declared_totals_match is True
-        and totals_match and opening == batch.opening and closing + credit - debit == batch.closing)
+        and totals_match and carried is not None and closing + credit - debit + carried == batch.closing)
     return {'bank_closing': batch.closing, 'ledger_closing': closing, 'pending_credit_total': credit,
         'pending_debit_total': debit, 'pending_count': len(pending), 'valid': valid,
         'full_reconciliation': bool(valid and not pending and closing == batch.closing),
@@ -190,7 +195,8 @@ def _context(s, line_id, account_id, user, reason):
     for other in others:
         account = source if other.account_id == source.id else destination
         delta = -line.amount if account.id == source.id else line.amount
-        projected = _state(s, other, account, delta=delta, movement_date=line.date)
+        # 2.45.0: `line` may be one of the lines this later statement's opening is explained by.
+        projected = _state(s, other, account, delta=delta, movement_date=line.date, posting_line_id=line.id)
         if not projected['valid']:
             raise HTTPException(409, 'Перевод нарушит сверку другой подтверждённой выписки. Сначала проверьте связанную сторону.')
         affected.append({'batch': _values(other), 'state': projected})
@@ -272,6 +278,11 @@ def transfer_commit(id: int, data: TransferConfirmation, request: Request):
         if not actual['valid'] or any(not _state(s, other, source if other.account_id == source.id else destination)['valid'] for other in others):
             raise HTTPException(409, 'Перевод нарушает сверку банковских остатков. Изменения отменены.')
         set_statement_reconciliation(s, batch, actual['full_reconciliation'], user)
+        # 2.45.0: the line may have been the one later statements of either card were waiting for.
+        from .bank_statement_guard import settle_marks
+        s.flush()
+        for account_id in sorted({source.id, destination.id}):
+            settle_marks(s, user, account_id, line.date)
         log(s, user, 'Оформлен исторический банковский перевод', 'bank_statement_line', line.id,
             json.dumps({'ledger_id': entry.id, 'batch_id': batch.id, 'to_account_id': destination.id,
                 'reason': data.reason, 'confirmed_bank_fact': True, 'confirmed_ownership': True}, ensure_ascii=False))

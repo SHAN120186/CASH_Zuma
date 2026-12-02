@@ -244,10 +244,17 @@ def _context(s, user, eligible, approved, visible, names):
     # The journal figures of every posting summary below from one ledger read (account_balance and
     # day_start_balance semantics), instead of two full ledger scans per statement.
     cards = {account.id: account for _, account in pay}
+    # 2.45.0: the lines still waiting in earlier statements of a card may explain the opening of a later one —
+    # from the same reads (every statement with an open or a posted debit), no query per statement.
+    from .bank_statement_carry import WaitingIndex
+    waiting = WaitingIndex()
+    for batch, account in summed:
+        if batch.status == 'committed' and batch.source_ready:
+            waiting.add(account, lines[batch.id], accounted[batch.id])
     ctx = {'lines': lines, 'accounted': accounted, 'entries': entries, 'requests': by_account, 'visible': visible,
            'others': others, 'blocked': blocked, 'unknown': unallocated_id(s, 'out'), 'names': names,
            'payer': _payer(s, user, relevant),
-           'journal': _Journal(cards.values(), _flows(s, sorted(cards))) if cards else None}
+           'journal': _Journal(cards.values(), _flows(s, sorted(cards)), session=s, waiting=waiting) if cards else None}
     every = defaultdict(list)
     for chunk in _chunks({account.id for _, account in pay}):
         for req in s.scalars(select(PaymentRequest).where(PaymentRequest.account_id.in_(chunk))):
