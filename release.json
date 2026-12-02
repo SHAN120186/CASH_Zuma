@@ -1,9 +1,9 @@
 {
   "version": "2.44.0",
-  "date": "2026-12-01",
+  "date": "2026-12-02",
   "changes": [
     "Выписка проводит весь приход и весь расход. Строка, про которую программа не знает, что это (списание на свой счёт, возможная комиссия, похожая заявка, нет ИНН), больше не остаётся «на проверке»: она проводится «На разбор» — в статью «Не распределено» с короткой подсказкой. После подтверждения выписки остаток по учёту равен остатку банка, красная надпись на карточке банка исчезает, а следующая выписка не блокируется расхождением начального остатка.",
-    "На проверке остаются только строки, где есть риск посчитать деньги дважды: возможный повтор выписки или операция, уже записанная вручную.",
+    "На проверке остаются только строки, где есть риск посчитать деньги дважды (возможный повтор выписки; операция, уже записанная вручную, в том числе на соседний день), и случаи, которые потом нечем закрыть без второго расхода: заявка без ИНН, сомнение с планом поступления, отметка сотрудника.",
     "«На разбор» разбирается в списках «Поступления без статьи» и «Списания без статьи»: там видны назначение платежа и подсказка, можно назначить статью. Заявку привязывают в «Заявки, уже оплаченные банком» — без второго расхода. Новая кнопка «Вернуть на проверку» отменяет автоматическую запись, если операцию потом записали вручную (перевод, конвертация, снятие наличных).",
     "Платёж через казначейство узнаётся и при обычной загрузке выписки: заявка находится по ИНН получателя из назначения платежа.",
     "Защита от двойной оплаты: ручной «Факт оплаты» не проводится, если такое списание уже учтено выпиской «На разбор», — также когда банк списал раньше утверждения заявки.",
@@ -214,7 +214,7 @@
   ],
   "changes_uz": [
     "Koʻchirma barcha tushum va barcha chiqimni oʻtkazadi. Dastur nima ekanini bilmaydigan satr (oʻz hisobiga chiqim, ehtimoliy komissiya, oʻxshash ariza, STIR yoʻq) endi «tekshiruvda» qolmaydi: u «Aniqlash uchun» — «Taqsimlanmagan» moddasiga qisqa izoh bilan oʻtkaziladi. Koʻchirma tasdiqlangach hisobdagi qoldiq bank qoldigʻiga teng boʻladi, bank kartochkasidagi qizil yozuv yoʻqoladi, keyingi koʻchirma esa boshlangʻich qoldiq farqi sababli toʻxtab qolmaydi.",
-    "Tekshiruvda faqat pulni ikki marta hisoblash xavfi bor satrlar qoladi: koʻchirmaning ehtimoliy takrori yoki qoʻlda allaqachon kiritilgan operatsiya.",
+    "Tekshiruvda faqat pulni ikki marta hisoblash xavfi bor satrlar (koʻchirmaning ehtimoliy takrori; qoʻlda allaqachon, jumladan qoʻshni kunga kiritilgan operatsiya) hamda keyin ikkinchi chiqimsiz yopib boʻlmaydigan holatlar qoladi: STIRsiz ariza, tushum rejasi boʻyicha shubha, xodim belgisi.",
     "«Aniqlash uchun» satrlari «Moddasi belgilanmagan tushumlar» va «Moddasi belgilanmagan chiqimlar» roʻyxatlarida ajratiladi: u yerda toʻlov maqsadi va izoh koʻrinadi, moddani belgilash mumkin. Ariza «Bank allaqachon toʻlagan arizalar» blokida ikkinchi chiqimsiz bogʻlanadi. Yangi «Tekshiruvga qaytarish» tugmasi operatsiya keyinroq qoʻlda kiritilgan boʻlsa (oʻtkazma, konvertatsiya, naqd pul yechish), avtomatik yozuvni bekor qiladi.",
     "Gʻaznachilik orqali toʻlov koʻchirmani oddiy yuklashda ham taniladi: ariza toʻlov maqsadidagi oluvchi STIRi boʻyicha topiladi.",
     "Ikki marta toʻlashdan himoya: bunday chiqim koʻchirma orqali «Aniqlash uchun» hisobga olingan boʻlsa, qoʻlda «Toʻlov fakti» oʻtkazilmaydi — bank arizani tasdiqlashdan oldin pul yechgan holatda ham.",
