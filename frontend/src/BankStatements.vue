@@ -58,6 +58,8 @@ watch(() => [preview.value, preview.value?.preview_token], () => {
 const bankAccounts = computed(() => props.accounts.filter(a => a.kind === 'bank' && !a.archived));
 const uploadAccounts = computed(() => bankAccounts.value.filter(a => !a.hidden_from_list && (!props.activeCurrency || a.currency === props.activeCurrency)));
 const unreconciledAccounts = computed(() => bankAccounts.value.filter(a => Number(a.unreconciled_statements || 0) > 0));
+// 2.45.0: marked statements that are posted completely and wait only for lines of earlier statements.
+const waitingOnly = a => Math.min(Math.max(Number(a.unreconciled_statements || 0) - 1, 0), Number(a.unreconciled_earlier_only || 0));
 const account = computed(() => bankAccounts.value.find(a => String(a.id) === String(accountId.value)));
 const validSelection = computed(() => !!account.value && !!currency.value && account.value.currency === currency.value);
 const rows = computed(() => Array.isArray(preview.value?.rows) ? preview.value.rows : []);
@@ -94,8 +96,16 @@ const ready = computed(() => {
   return draft.status === 'preview' && !!draft.id && !!draft.preview_token && typeof draft.full_reconciliation === 'boolean'
     && String(draft.account?.id) === String(accountId.value) && draft.account?.currency === currency.value && !!draft.statement?.account_number
     && draft.statement.ready === true && draft.statement.balance_matches === true && draft.statement.declared_totals_match !== false
-    && (summary.ready.count > 0 || summary.linked.count > 0 || draft.full_reconciliation);
+    && (summary.ready.count > 0 || summary.linked.count > 0 || draft.full_reconciliation || summary.pending.count > 0);
 });
+// 2.45.0: a statement in which every line waits can be confirmed too — only a confirmed statement lets the next one
+// be checked against the bank (its waiting lines then explain the next opening).
+const nothingToPost = computed(() => ready.value && postingSummary.value.ready.count === 0
+  && postingSummary.value.linked.count === 0 && preview.value?.full_reconciliation !== true);
+// 2.45.0: every line of this statement is handled; only lines of EARLIER statements still wait (the difference
+// they explain is carried), so the account is not reconciled yet for a reason outside this statement.
+const carriedOnly = result => result?.full_reconciliation === false && (result.review ?? 0) === 0
+  && result.posting_summary?.pending?.count === 0 && Number(result.posting_summary?.carried ?? 0) !== 0;
 // 2.44.0: the rows the program cannot name are posted «На разбор» (the article «Не распределено»).
 const suspenseReady = computed(() => rows.value.filter(row => row.posting_state === 'ready'
   && ['unclassified', 'unclassified_out'].includes(row.category_source)).length);
@@ -423,7 +433,8 @@ async function commitOldBatch() {
     reprocessResult.value = {...result, currency:oldCurrency.value}; savedRefresh.value += 1;
     reprocessNotice.value = tx('Повторная проверка завершена. Проведено: {posted}; связано: {linked}; на проверке: {review}.', {posted: result.posted ?? 0, linked: result.linked ?? 0, review: result.review ?? 0});
     if (result.suspense?.count > 0) reprocessNotice.value += ' ' + tx('В выписке «На разбор»: {count}. Укажите, что это, в списках «Поступления без статьи» и «Списания без статьи».', {count: result.suspense.count});
-    if (result.full_reconciliation === false) reprocessNotice.value += ' ' + tx('Проверенные строки обработаны. Спорные строки остаются на проверке; полная сверка счёта не завершена.');
+    if (carriedOnly(result)) reprocessNotice.value += ' ' + tx('Все строки этой выписки обработаны. Счёт сверится с банком, когда разберут строки прошлых выписок, которые ждут проверки.');
+    else if (result.full_reconciliation === false) reprocessNotice.value += ' ' + tx('Проверенные строки обработаны. Спорные строки остаются на проверке; полная сверка счёта не завершена.');
     else if (result.full_reconciliation !== true) reprocessNotice.value += ' ' + tx('Результат полной сверки не подтверждён. Обновите данные перед повторной обработкой.');
     await Promise.all([loadReviews(), loadUnallocated(), loadUnallocatedOutgoing(), loadOldBatches()]); if (props.companyId === company) { holdResult(); emit('changed'); }
   } catch (e) {if (current === reprocessGeneration) {reprocessPreview.value = null; reprocessError.value = (e.status == null || e.status >= 500) ? tx('Ответ о загрузке не получен. Обновите данные и проверьте результат перед повторной загрузкой.') : e.message || 'error';}}
@@ -751,7 +762,8 @@ async function confirmAndPost(event) {
     notice.value += ' ' + tx('Процентов по кредитам проведено: {interest}; связано: {linked}.',{interest:result.auto_interest ?? result.posted_interest ?? 0,linked:result.interest_linked ?? 0});
     // «На разбор» counts receipts and debits of the statement that lie in «Не распределено»: a sentence of its own.
     if (result.suspense?.count > 0) notice.value += ' ' + tx('В выписке «На разбор»: {count}. Укажите, что это, в списках «Поступления без статьи» и «Списания без статьи».', {count: result.suspense.count});
-    if (result.full_reconciliation === false) notice.value += ' ' + tx('Проверенные строки обработаны. Спорные строки остаются на проверке; полная сверка счёта не завершена.');
+    if (carriedOnly(result)) notice.value += ' ' + tx('Все строки этой выписки обработаны. Счёт сверится с банком, когда разберут строки прошлых выписок, которые ждут проверки.');
+    else if (result.full_reconciliation === false) notice.value += ' ' + tx('Проверенные строки обработаны. Спорные строки остаются на проверке; полная сверка счёта не завершена.');
     else if (result.full_reconciliation !== true) notice.value += ' ' + tx('Результат полной сверки не подтверждён. Обновите данные перед повторной обработкой.');
     holdResult();
     emit('changed');
@@ -810,11 +822,16 @@ async function confirmAndPost(event) {
         </div>
         <p v-if="hasSummaryCounts">{{tx('К проведению: {ready}. Уже учтено: {linked}. На проверку: {pending}.',{ready:postingSummary.ready.count,linked:postingSummary.linked.count,pending:postingSummary.pending.count})}}</p>
         <p v-if="hasSummaryCounts && suspenseReady > 0" class="sub">{{tx('Из них «На разбор»: {count}. Программа не знает, что это, и проведёт их в «Не распределено»: остаток по учёту сойдётся с банком, а указать, что это, можно после.',{count:suspenseReady})}}</p>
-        <label v-if="ready" class="confirm"><input type="checkbox" :disabled="busy || reprocessBusy || reviewBusy !== null" @change="confirmAndPost"> {{tx('Подтверждаю счёт {account} ({currency}) и провожу проверенные строки.',{account:preview.account.name,currency})}}</label>
-        <p v-if="ready" class="sub">{{tx('Галочка сразу проводит проверенные строки. Спорные строки останутся бухгалтеру.')}}</p>
+        <p v-if="preview.opening_matches === true && preview.earlier_waiting?.explains" class="sub" role="status">{{postingSummary?.partial_allowed === true ? tx('Начальный остаток отличается от учёта ровно на строки прошлых выписок, которые ждут проверки: {count} (списания {debit}, поступления {credit} {currency}). Выписка проводится; счёт сверится с банком, когда их разберут.',{count:preview.earlier_waiting.count,debit:money(preview.earlier_waiting.debit_total),credit:money(preview.earlier_waiting.credit_total),currency}) : tx('Начальный остаток отличается от учёта ровно на строки прошлых выписок, которые ждут проверки: {count} (списания {debit}, поступления {credit} {currency}).',{count:preview.earlier_waiting.count,debit:money(preview.earlier_waiting.debit_total),credit:money(preview.earlier_waiting.credit_total),currency})}}</p>
+        <p v-if="preview.opening_matches === true && preview.earlier_waiting?.explains && Number(postingSummary?.carried ?? 0) > 0" class="sub">{{tx('По учёту денег меньше, чем в банке: поступления прошлых выписок на {amount} {currency} ещё на проверке. Списание, на которое не хватит денег по учёту, останется на проверке.',{amount:money(postingSummary.carried),currency})}}</p>
+        <label v-if="ready" class="confirm"><input type="checkbox" :disabled="busy || reprocessBusy || reviewBusy !== null" @change="confirmAndPost"> {{nothingToPost ? tx('Подтверждаю счёт {account} ({currency}). Все строки останутся на проверке.',{account:preview.account.name,currency}) : tx('Подтверждаю счёт {account} ({currency}) и провожу проверенные строки.',{account:preview.account.name,currency})}}</label>
+        <p v-if="ready && nothingToPost" class="sub">{{tx('Проводить пока нечего. Подтверждённая выписка нужна, чтобы следующая сверилась с банком.')}}</p>
+        <p v-else-if="ready" class="sub">{{tx('Галочка сразу проводит проверенные строки. Спорные строки останутся бухгалтеру.')}}</p>
         <p v-else-if="canPost && !uncertain && hasSummaryCounts && postingSummary.ready.count === 0 && postingSummary.linked.count === 0 && postingSummary.pending.count > 0" class="sub">{{tx('Черновик сохранён.')}}</p>
         <p v-else-if="canPost && !uncertain" class="sub">{{tx('Черновик сохранён. Для проведения нужна повторная проверка.')}}</p>
         <p v-if="preview.opening_matches === false" class="error" role="alert">{{tx('Начальный остаток не совпадает: на сайте {amount} {currency}. Готовность каждой строки показана ниже; счёт остаётся несверенным.',{amount:preview.site_opening == null ? '—' : money(preview.site_opening),currency})}}</p>
+        <p v-if="preview.opening_matches === false && preview.earlier_waiting?.count > 0" class="sub">{{tx('Строки прошлых выписок, которые ждут проверки ({count}), эту разницу не объясняют: часть из них уже записана вручную или разница другая.',{count:preview.earlier_waiting.count})}}</p>
+        <p v-if="preview.opening_matches === false && preview.earlier_waiting?.doubtful > 0" class="sub">{{tx('Сначала разберите возможные повторы в прошлых выписках: {count}.',{count:preview.earlier_waiting.doubtful})}}</p>
         <p v-if="postingSummary?.blocking_reason" class="error" role="alert">{{tx(postingSummary.blocking_reason)}}</p>
         <p v-if="preview.statement.ready !== true || preview.statement.balance_matches !== true || preview.statement.declared_totals_match === false" class="error" role="alert">{{tx('Остатки или обороты выписки не подтверждены. Исправьте файл до загрузки.')}}</p>
         <button v-if="pendingRows.length" type="button" class="secondary" @click="showPendingRows">{{tx('Показать спорные строки ({count})',{count:pendingRows.length})}}</button>
@@ -844,7 +861,8 @@ async function confirmAndPost(event) {
         <BankPaymentDate v-if="preview.can_correct_payment_date && !busy" :key="companyId + ':' + preview.id" :api="api" :batch-id="preview.id" @corrected="paymentDateCorrected"/>
         <slot name="comparison"/>
         <BankStatementIncome :statement="preview.statement" :rows="rows" :currency="currency"/>
-        <p v-if="preview.opening_matches === true" class="good-text">{{tx('Начальный остаток выписки совпадает с остатком на сайте: {amount} {currency}.',{amount:money(preview.site_opening),currency})}}</p>
+        <p v-if="preview.opening_matches === true && preview.earlier_waiting?.explains" class="sub">{{tx('Начальный остаток отличается от учёта ровно на строки прошлых выписок, которые ждут проверки ({count}).',{count:preview.earlier_waiting.count})}}</p>
+        <p v-else-if="preview.opening_matches === true" class="good-text">{{tx('Начальный остаток выписки совпадает с остатком на сайте: {amount} {currency}.',{amount:money(preview.site_opening),currency})}}</p>
         <p v-if="preview.statement.ready === true && preview.statement.balance_matches === true && preview.statement.declared_totals_match !== false" class="good-text">{{tx('Баланс выписки сходится.')}}</p>
         <p v-if="preview.full_reconciliation === true" class="good-text">{{tx('Все строки готовы к полной сверке. Результат будет перепроверен при подтверждении.')}}</p>
         <p v-else-if="preview.full_reconciliation === false && ready" class="sub">{{tx('После подтверждения сервер проведёт доступные проверенные строки. Спорные строки останутся на проверке; счёт останется несверенным.')}}</p>
@@ -861,9 +879,10 @@ async function confirmAndPost(event) {
 
       <p v-if="feeSettingsError" class="error" role="alert">{{feeSettingsError}}</p>
       <div v-if="(canReview || canPost || canImport) && unreconciledAccounts.length" class="error" role="alert">
-        <p>{{tx('Ручная оплата заявок приостановлена. Сверьте выписку, чтобы снова оплачивать заявки с этого счёта.')}}</p>
-        <ul><li v-for="a in unreconciledAccounts" :key="a.id">{{a.name}} · {{a.currency}} — {{tx('Несверенных выписок: {n}',{n:a.unreconciled_statements})}}
-          <button v-for="batch in oldBatches.filter(b => b.requires_reconciliation && b.account_id === a.id)" :key="batch.id" type="button" class="secondary tiny" :disabled="busy || reprocessBusy" @click="openBlockedStatement(batch)">{{tx('Проверить выписку')}} · {{batch.period_from}} — {{batch.period_to}}</button>
+        <p>{{tx('Выписки не сверены с учётом: в них есть строки на проверке. Разберите их, чтобы остаток по учёту сошёлся с банком.')}}</p>
+        <ul><li v-for="a in unreconciledAccounts" :key="a.id">{{a.name}} · {{a.currency}} — {{tx('Несверенных выписок: {n}',{n:a.unreconciled_statements - waitingOnly(a)})}}
+          <button v-for="batch in oldBatches.filter(b => b.requires_reconciliation && !b.waits_earlier && b.account_id === a.id)" :key="batch.id" type="button" class="secondary tiny" :disabled="busy || reprocessBusy" @click="openBlockedStatement(batch)">{{tx('Проверить выписку')}} · {{batch.period_from}} — {{batch.period_to}}</button>
+          <span v-if="waitingOnly(a) > 0" class="sub"> {{tx('Ещё выписок, которые проведены полностью и ждут только этих строк: {m}. В них делать ничего не нужно.',{m:waitingOnly(a)})}}</span>
         </li></ul>
       </div>
       <BankOperationsMove ref="operationsMove" :api="api" :accounts="accounts" :company-id="companyId" :can-move="canMoveOperations" @changed="refreshResolution(true,N_('Операции перенесены на другой банк. Данные выписок и отчётов обновляются.'))"/>
@@ -1015,7 +1034,10 @@ async function confirmAndPost(event) {
         <div v-if="reprocessPreview" class="bank-preview">
           <p>{{tx('Остаток на начало по выписке: {amount} {currency}; на сайте: {site} {currency}.',{amount:reprocessPreview.statement_opening == null ? '—' : money(reprocessPreview.statement_opening,oldCurrency),site:reprocessPreview.site_opening == null ? '—' : money(reprocessPreview.site_opening,oldCurrency),currency:oldCurrency})}}</p>
           <p v-if="reprocessPreview.opening_matches === false" class="error" role="alert">{{tx('Начальный остаток не совпадает. Поступления, комиссии и прочие списания останутся на проверке.')}}</p>
+          <p v-else-if="reprocessPreview.opening_matches === true && reprocessPreview.earlier_waiting?.explains" class="sub" role="status">{{tx('Начальный остаток отличается от учёта ровно на строки прошлых выписок, которые ждут проверки ({count}).',{count:reprocessPreview.earlier_waiting.count})}}</p>
           <p v-else-if="reprocessPreview.opening_matches === true" class="good-text">{{tx('Начальный остаток выписки совпадает с остатком на сайте.')}}</p>
+          <p v-if="reprocessPreview.opening_matches === false && reprocessPreview.earlier_waiting?.count > 0" class="sub">{{tx('Строки прошлых выписок, которые ждут проверки ({count}), эту разницу не объясняют: часть из них уже записана вручную или разница другая.',{count:reprocessPreview.earlier_waiting.count})}}</p>
+          <p v-if="reprocessPreview.opening_matches === false && reprocessPreview.earlier_waiting?.doubtful > 0" class="sub">{{tx('Сначала разберите возможные повторы в прошлых выписках: {count}.',{count:reprocessPreview.earlier_waiting.doubtful})}}</p>
           <p v-if="reprocessPreview.full_reconciliation === true" class="good-text">{{tx('Все строки готовы к полной сверке. Результат будет перепроверен при подтверждении.')}}</p>
           <p v-else class="error" role="alert">{{tx('После подтверждения сервер проведёт доступные проверенные строки. Спорные строки останутся на проверке; счёт останется несверенным.')}}</p>
           <BankStatementPostingSummary :summary="reprocessPreview.posting_summary" :currency="oldCurrency" :full-reconciliation="reprocessPreview.full_reconciliation"/>

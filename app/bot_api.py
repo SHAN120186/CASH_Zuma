@@ -362,7 +362,6 @@ def statement_report_warnings(s, companies, accounts, report_date):
     """Latest confirmed file per account; bank totals never augment ledger totals."""
     from .bank_statement_models import BankStatementBatch, BankStatementLine
     from .bank_statement_guard import accounted_line_ids
-    from .bank_statement_incoming import opening_matches
     result, seen = [], set()
     batches = s.scalars(select(BankStatementBatch).where(
         BankStatementBatch.company_id.in_(list(companies)),
@@ -386,7 +385,10 @@ def statement_report_warnings(s, companies, accounts, report_date):
         closing = account_balance(s, account, batch.period_to)
         totals_match = (sum(line.amount for line in lines if line.direction == 'in') == batch.credit_total
                         and sum(line.amount for line in lines if line.direction == 'out') == batch.debit_total)
-        full = (totals_match and batch.source_ready and opening_matches(s, batch, account) and not pending and closing == batch.closing)
+        # 2.45.0: «сверено» is said only when the bank opening EQUALS the book (not merely explained by lines still
+        # waiting in earlier statements) — the same answer as before in every state.
+        from .bank_statement_carry import opening_carry
+        full = (totals_match and batch.source_ready and opening_carry(s, batch, account) == 0 and not pending and closing == batch.closing)
         common = {'company': mask_digits(companies[batch.company_id].name, 80),
                   'company_code': companies[batch.company_id].code}
         messages = [

@@ -27,8 +27,11 @@ def _key(batch):
     return f'{_prefix(batch.company_id, batch.account_id)}{batch.id}'
 
 
-def set_statement_reconciliation(s, batch, fully_reconciled, user):
-    """Set or clear only this committed statement's marker inside the write transaction."""
+def set_statement_reconciliation(s, batch, fully_reconciled, user, *, earlier_only=False):
+    """Set or clear only this committed statement's marker inside the write transaction.
+
+    ``earlier_only`` (2.45.0, display only — no posting, hold or balance code reads it): the statement is posted
+    completely and differs from the bank only by lines still waiting in EARLIER statements of the card."""
     from .services import get, log
     if type(fully_reconciled) is not bool or batch.status != 'committed' or not batch.source_ready:
         raise ValueError('A committed, source-ready statement and an explicit reconciliation result are required.')
@@ -46,7 +49,8 @@ def set_statement_reconciliation(s, batch, fully_reconciled, user):
     else:
         value = json.dumps({'batch_id': batch.id, 'account_id': account.id,
             'company_id': batch.company_id, 'period_from': str(batch.period_from),
-            'period_to': str(batch.period_to)}, sort_keys=True, separators=(',', ':'))
+            'period_to': str(batch.period_to), **({'earlier_only': True} if earlier_only else {})},
+            sort_keys=True, separators=(',', ':'))
         if marker is None:
             s.add(Setting(key=key, value=value))
             log(s, user, 'Банковская выписка требует сверки', 'bank_statement', batch.id,
@@ -75,6 +79,38 @@ def unreconciled_account_counts(s):
         if len(pieces) == 2 and all(piece.isdigit() for piece in pieces):
             account_id = int(pieces[0])
             result[account_id] = result.get(account_id, 0) + 1
+    return result
+
+
+def unreconciled_account_split(s):
+    """({account_id: marked statements}, {account_id: of them posted completely and waiting only for lines of
+    earlier statements}) for the selected company, from one query."""
+    company_id = s.info.get('company_id')
+    if company_id is None:
+        return {}, {}
+    prefix = f'bsu:{company_id}:'
+    total, waiting = {}, {}
+    for key, value in s.execute(select(Setting.key, Setting.value).where(Setting.key.like(prefix + '%'))):
+        pieces = key[len(prefix):].split(':')
+        if len(pieces) == 2 and all(piece.isdigit() for piece in pieces):
+            account_id = int(pieces[0])
+            total[account_id] = total.get(account_id, 0) + 1
+            if '"earlier_only":true' in (value or ''):
+                waiting[account_id] = waiting.get(account_id, 0) + 1
+    return total, waiting
+
+
+def earlier_only_batch_ids(s):
+    """The marked statements of the selected company that only wait for lines of earlier statements."""
+    company_id = s.info.get('company_id')
+    if company_id is None:
+        return set()
+    prefix = f'bsu:{company_id}:'
+    result = set()
+    for key, value in s.execute(select(Setting.key, Setting.value).where(Setting.key.like(prefix + '%'))):
+        pieces = key[len(prefix):].split(':')
+        if len(pieces) == 2 and all(piece.isdigit() for piece in pieces) and '"earlier_only":true' in (value or ''):
+            result.add(int(pieces[1]))
     return result
 
 
@@ -128,38 +164,90 @@ def refresh_after_manual(s, user, accounts, day):
 def settle_marks(s, user, account_id, since):
     """2.44.0: after a line is accounted for again (a recheck, a match, a transfer link), recompute the marks «ожидает
     сверки» the statements of the account ending on or after `since` ALREADY carry: a return to review raised them on
-    every later statement. A statement without a mark is not touched: this never raises a new one."""
+    every later statement.
+
+    2.45.0: a statement without a mark is recomputed too when its bank opening no longer equals the book — a line
+    of an earlier statement was resolved or returned, and the lines waiting before this statement no longer net to
+    zero. A statement whose opening equals the book is not touched: this never raises a mark there."""
+    from sqlalchemy import func
+    from .services import _account_flow, _account_rows, get
     marked = unreconciled_batch_ids(s)
-    wanted = [batch_id for batch_id in s.scalars(select(BankStatementBatch.id).where(
+    batches = list(s.scalars(select(BankStatementBatch).where(
         BankStatementBatch.status == 'committed', BankStatementBatch.source_ready.is_(True),
-        BankStatementBatch.account_id == account_id, BankStatementBatch.period_to >= since)) if batch_id in marked]
+        BankStatementBatch.account_id == account_id, BankStatementBatch.period_to >= since)))
+    wanted = {batch.id for batch in batches if batch.id in marked}
+    unmarked = [batch for batch in batches if batch.id not in marked]
+    if unmarked:
+        account = get(s, Account, account_id)
+        # The book at the start of each of these periods from one read of the card's daily turnover.
+        last = max(batch.period_from for batch in unmarked)
+        turnover = sorted((day, int(total or 0)) for day, total in s.execute(
+            select(Ledger.date, func.sum(_account_flow(account))).where(Ledger.date < last, _account_rows(account))
+            .group_by(Ledger.date)))
+        for batch in unmarked:
+            if batch.period_from < account.opening_date:
+                continue
+            book = account.opening + sum(total for day, total in turnover if day < batch.period_from)
+            if book != batch.opening:
+                wanted.add(batch.id)
     if wanted:
-        refresh_batches(s, user, {account_id}, since, only=set(wanted))
+        refresh_batches(s, user, {account_id}, since, only=wanted)
 
 
 def refresh_batches(s, user, account_ids, since, *, balances=None, only=None):
     """Recompute and store the marker of every committed, source-ready statement of these accounts ending on or
     after `since`. Returns {batch_id: summary}. Callers hold the shared write guard and have flushed their changes.
-    `balances` optionally supplies the journal figures of _posting_summary from the same flushed state."""
+    `balances` optionally supplies the journal figures of _posting_summary from the same flushed state.
+
+    2.45.0: the lines still waiting in earlier statements of a card are read once for the pass (a WaitingIndex), not
+    once per statement: statements outside the pass that carry the mark and can hold an unaccounted line are read
+    up front; every statement of the pass that keeps or gets the mark is added as the pass goes (in period order,
+    so a statement always sees the earlier ones)."""
     from .bank_statement_api import _line_data, _posting_summary
+    from .bank_statement_carry import WaitingIndex, marked_batch_ids, open_batch_ids
     from .services import get
     result = {}
     ids = set(account_ids) - {None}
     if not ids:
         return result
-    for batch in s.scalars(select(BankStatementBatch).where(
-            BankStatementBatch.status == 'committed', BankStatementBatch.source_ready.is_(True),
-            BankStatementBatch.account_id.in_(ids), BankStatementBatch.period_to >= since)
-            .order_by(BankStatementBatch.period_from, BankStatementBatch.id)):
-        if only is not None and batch.id not in only:
-            continue
+    batches = [batch for batch in s.scalars(select(BankStatementBatch).where(
+        BankStatementBatch.status == 'committed', BankStatementBatch.source_ready.is_(True),
+        BankStatementBatch.account_id.in_(ids), BankStatementBatch.period_to >= since)
+        .order_by(BankStatementBatch.period_from, BankStatementBatch.id)) if only is None or batch.id in only]
+    indexes = {}
+
+    def index_of(account):
+        if account.id not in indexes:
+            index = indexes[account.id] = WaitingIndex()
+            inside = {batch.id for batch in batches if batch.account_id == account.id}
+            outside = open_batch_ids(s, marked_batch_ids(s, account) - inside)
+            if outside:
+                for other in s.scalars(select(BankStatementBatch).where(
+                        BankStatementBatch.id.in_(sorted(outside)), BankStatementBatch.status == 'committed',
+                        BankStatementBatch.source_ready.is_(True), BankStatementBatch.account_id == account.id,
+                        BankStatementBatch.company_id == account.company_id).order_by(BankStatementBatch.id)):
+                    rows = list(s.scalars(select(BankStatementLine).where(BankStatementLine.batch_id == other.id)
+                                          .order_by(BankStatementLine.id)))
+                    index.add(account, rows, accounted_line_ids(s, rows, account))
+        return indexes[account.id]
+
+    for batch in batches:
         account = get(s, Account, batch.account_id)
         lines = list(s.scalars(select(BankStatementLine).where(BankStatementLine.batch_id == batch.id)))
+        accounted = accounted_line_ids(s, lines, account)
+        index = None if balances else index_of(account)
         summary = _posting_summary(s, batch, lines, account, [_line_data(line) for line in lines], scope='result',
-                                   balances=balances)
+                                   balances=balances, accounted=accounted,
+                                   waiting=None if index is None else index.before(batch, account))
         complete = bool(summary['partial_allowed'] and summary['pending']['count'] == 0
             and summary['ledger_closing'] == summary['bank_closing'])
-        set_statement_reconciliation(s, batch, complete, user)
+        # 2.45.0: a statement posted completely over lines still waiting in earlier statements keeps the mark (its
+        # book closing differs from the bank) and says so: there is nothing to do in this statement itself.
+        earlier_only = bool(not complete and summary['partial_allowed'] and summary['pending']['count'] == 0
+            and summary['ready']['count'] == 0 and summary['carried'] != '0.00')
+        set_statement_reconciliation(s, batch, complete, user, earlier_only=earlier_only)
+        if index is not None and not complete:
+            index.add(account, lines, accounted)      # it carries the mark: what waits in it explains later ones
         result[batch.id] = summary
     return result
 
@@ -255,5 +343,18 @@ def pending_bank_debit_hold(s, account, upto=None):
         BankStatementBatch.account_id == account.id, BankStatementBatch.company_id == account.company_id,
         BankStatementLine.account_id == account.id, BankStatementLine.company_id == account.company_id,
         BankStatementLine.direction == 'out', BankStatementLine.date <= (upto or today()))))
-    accounted = accounted_line_ids(s, lines, account)
+    # Per statement (2.45.0: several statements of a card are marked at once while an earlier line waits): a debit
+    # posted in one statement and its resolved repeat in another claim the same operation, and asked together
+    # neither would count as accounted.
+    from .services import deleted_ledger_ids, effective_cashflows
+    by_batch = {}
+    for line in lines:
+        by_batch.setdefault(line.batch_id, []).append(line)
+    # The operations and the deletion registry are read once for every statement (not once per statement).
+    ids = {line.ledger_id for line in lines if line.ledger_id is not None}
+    entries = {entry.id: entry for entry in s.scalars(effective_cashflows(s).where(Ledger.id.in_(ids)))} if ids else {}
+    deleted = deleted_ledger_ids(s)
+    accounted = set()
+    for rows in by_batch.values():
+        accounted |= accounted_line_ids(s, rows, account, entries=entries, deleted=deleted)
     return sum(line.amount for line in lines if line.id not in accounted)

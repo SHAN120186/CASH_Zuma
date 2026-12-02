@@ -932,7 +932,9 @@ class TreasuryTests(base.SiteTests):
         self.assertEqual(cancelled.status_code, 200, cancelled.text)
         with unit() as s:
             after = {a: len(unreconciled_statements(s, s.get(Account, a))) for a in (self.uzs, self.usd)}
-        self.assertTrue(all(after[a] > before[a] for a in after), (before, after))
+        # 2.45.0: в этой искусственной выписке сумового счёта начальный остаток не равен учёту, поэтому её отметка
+        # появляется уже при связывании строки; после отмены конвертации отмечены обе выписки.
+        self.assertTrue(all(after[a] >= max(before[a], 1) for a in after), (before, after))
 
     def test_review_guards_rate_floor_overdraft_cancel_and_protected_reversal_delete(self):
         from app.main import ledger_edit_token

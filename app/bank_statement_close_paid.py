@@ -244,10 +244,31 @@ def _context(s, user, eligible, approved, visible, names):
     # The journal figures of every posting summary below from one ledger read (account_balance and
     # day_start_balance semantics), instead of two full ledger scans per statement.
     cards = {account.id: account for _, account in pay}
+    # 2.45.0: the lines still waiting in earlier statements of a card may explain the opening of a later one —
+    # from the same reads (every statement with an open or a posted debit), no query per statement.
+    # Only marked statements hold waiting lines (the same population as the database path of earlier_waiting).
+    from .bank_statement_carry import WaitingIndex
+    from .bank_statement_guard import unreconciled_batch_ids
+    waiting, marked = WaitingIndex(), unreconciled_batch_ids(s) if cards else set()
+    for batch, account in summed:
+        if batch.status == 'committed' and batch.source_ready and batch.id in marked:
+            waiting.add(account, lines[batch.id], accounted[batch.id])
+    # A line may wait in a statement that holds no debit a request could claim: read those statements too (the
+    # marked ones that can hold an unaccounted line — usually one or two, never one per statement of the card).
+    from .bank_statement_carry import open_batch_ids
+    extra = open_batch_ids(s, marked - {batch.id for batch, _ in summed}) if cards else set()
+    if extra:
+        for other in s.scalars(select(BankStatementBatch).where(
+                BankStatementBatch.id.in_(sorted(extra)), BankStatementBatch.status == 'committed',
+                BankStatementBatch.source_ready.is_(True), BankStatementBatch.account_id.in_(sorted(cards)))
+                .order_by(BankStatementBatch.id)):
+            rows = list(s.scalars(select(BankStatementLine).where(BankStatementLine.batch_id == other.id)
+                                  .order_by(BankStatementLine.id)))
+            waiting.add(cards[other.account_id], rows, accounted_line_ids(s, rows, cards[other.account_id]))
     ctx = {'lines': lines, 'accounted': accounted, 'entries': entries, 'requests': by_account, 'visible': visible,
            'others': others, 'blocked': blocked, 'unknown': unallocated_id(s, 'out'), 'names': names,
            'payer': _payer(s, user, relevant),
-           'journal': _Journal(cards.values(), _flows(s, sorted(cards))) if cards else None}
+           'journal': _Journal(cards.values(), _flows(s, sorted(cards)), session=s, waiting=waiting) if cards else None}
     every = defaultdict(list)
     for chunk in _chunks({account.id for _, account in pay}):
         for req in s.scalars(select(PaymentRequest).where(PaymentRequest.account_id.in_(chunk))):
@@ -632,6 +653,16 @@ def _closing_matches(s, batch, lines, account):
     return _posting_summary(s, batch, lines, account, [_line_data(line) for line in lines], scope='result')['closing_matches']
 
 
+def _short_book(s, batch, account, detail):
+    """2.45.0: a payment refused for book money while a receipt of an earlier statement still waits names that
+    cause (the bank has paid; «пополните счёт» would be wrong)."""
+    from .bank_statement_api import SHORT_BOOK_REASON
+    from .bank_statement_carry import opening_carry
+    if str(detail).startswith('Недостаточно фактических средств') and (opening_carry(s, batch, account) or 0) > 0:
+        return SHORT_BOOK_REASON
+    return detail
+
+
 def _failed(row, reason):
     return {'line_id': row['line_id'], 'request_id': row['request_id'], 'number': row['number'], 'reason': str(reason)}
 
@@ -704,7 +735,7 @@ def commit_company(data: CloseConfirm, request: Request):
                                     raise HTTPException(409, CHANGED)
                             done.append(row)
                         except HTTPException as exc:
-                            lost.append(_failed(row, exc.detail))
+                            lost.append(_failed(row, _short_book(s, batch, account, exc.detail)))
                     if done and not _closing_matches(s, batch, lines, account):
                         raise _Unreconciled()
             except _Unreconciled:

@@ -295,11 +295,11 @@ def bootstrap(request:Request):
     with unit() as s:
         user,session=session_user(s,request)
         companies=[{'id':x.id,'code':x.code,'name':x.name} for x in available_companies(s,user)]
-        from .bank_statement_guard import unreconciled_account_counts
-        pending=unreconciled_account_counts(s) if company_role(user)!='sales' and {'view','ledger','pay_bank'}&perms_of(user) else {}
+        from .bank_statement_guard import unreconciled_account_split
+        pending,waiting=unreconciled_account_split(s) if company_role(user)!='sales' and {'view','ledger','pay_bank'}&perms_of(user) else ({},{})
         accounts=list(s.scalars(select(Account).where(Account.archived==False).order_by(Account.name)))
         hidden=hidden_bank_cards(s, accounts)
-        a=[{'id':a.id,'name':a.name,'kind':a.kind,'currency':a.currency,'company_id':a.company_id,'opening_date':str(a.opening_date),'hidden_from_list':a.id in hidden,'unreconciled_statements':pending.get(a.id,0)} for a in accounts]
+        a=[{'id':a.id,'name':a.name,'kind':a.kind,'currency':a.currency,'company_id':a.company_id,'opening_date':str(a.opening_date),'hidden_from_list':a.id in hidden,'unreconciled_statements':pending.get(a.id,0),'unreconciled_earlier_only':waiting.get(a.id,0)} for a in accounts]
         categories=select(Category).order_by(Category.id)
         if company_role(user)=='sales' and user.role not in HOLDING_ROLES:
             categories=categories.where(Category.type=='income')
@@ -328,9 +328,10 @@ def get_dashboard(request:Request,currency:Literal['UZS','USD','EUR']='UZS',days
 def accounts(request:Request,archived:bool=False,include_statement_balance:bool=False):
     with unit() as s:
         user,_=session_user(s,request,'view')
-        from .bank_statement_guard import unreconciled_account_counts, read_pending_bank_debit_holds
-        marker_counts=unreconciled_account_counts(s)
+        from .bank_statement_guard import unreconciled_account_split, read_pending_bank_debit_holds
+        marker_counts,waiting=unreconciled_account_split(s)
         pending=marker_counts if company_role(user)!='sales' else {}
+        if not pending:waiting={}
         result=[]
         accounts=list(s.scalars(select(Account).where(Account.archived==archived).order_by(Account.id)))
         balances=batch_account_balances(s,accounts)
@@ -343,7 +344,8 @@ def accounts(request:Request,archived:bool=False,include_statement_balance:bool=
                  'balance':money(balance),'opening_date':str(a.opening_date),'allow_overdraft':a.allow_overdraft,'archived':a.archived,
                  'hidden_from_list':a.id in hidden,
                  **({'statement_balance':sources.get(a.id)} if include_statement_balance else {}),
-                 'unreconciled_statements':pending.get(a.id,0),'bank_pending_debits':money(hold),'spendable_balance':money(balance-hold)})
+                 'unreconciled_statements':pending.get(a.id,0),'unreconciled_earlier_only':waiting.get(a.id,0),
+                 'bank_pending_debits':money(hold),'spendable_balance':money(balance-hold)})
         return result
 
 @app.post('/api/accounts/{id}/card-visibility')
@@ -1190,6 +1192,17 @@ def statement_admin_delete(id:int,data:BankStatementDeleteIn,request:Request):
         account=get(s,Account,batch.account_id)
         other_balances={other.id:(day_start_balance(s,get(s,Account,other.account_id),other.period_from),
             account_balance(s,get(s,Account,other.account_id),other.period_to)) for other in later}
+        # 2.45.0: a later statement may have been posted because lines of THIS statement, still waiting, explain its
+        # opening. Without them its difference with the book would have no explanation: delete the later one first.
+        from .bank_statement_carry import earlier_waiting
+        def explained_by_waiting(other):
+            # Does the bank opening of `other` equal the book plus the net of the lines waiting before it? (Also when
+            # a debit and a receipt of the same sum wait and the difference is zero; an empty set has the net zero.)
+            other_account=get(s,Account,other.account_id)
+            if not other.source_ready or other.period_from<other_account.opening_date:return False
+            gap=other.opening-day_start_balance(s,other_account,other.period_from)
+            return gap==earlier_waiting(s,other,other_account)['net']
+        explained={other.id:explained_by_waiting(other) for other in later}
         owned_lines=[line for line in lines if line.status in CREATED_BANK_STATUSES]
         for line in owned_lines:
             entry=ledger.get(line.ledger_id)
@@ -1231,6 +1244,8 @@ def statement_admin_delete(id:int,data:BankStatementDeleteIn,request:Request):
                 other_account=get(s,Account,other.account_id)
                 if other_balances[other.id]!=(day_start_balance(s,other_account,other.period_from),account_balance(s,other_account,other.period_to)):
                     raise HTTPException(409,'Изменится остаток другой подтверждённой выписки. Сначала удалите её или сверьте с бухгалтером.')
+                if explained.get(other.id) and not explained_by_waiting(other):
+                    raise HTTPException(409,f'Строки этой выписки, ждущие проверки, объясняют начальный остаток выписки № {other.id}. Сначала удалите её.')
         except HTTPException as exc:
             raise HTTPException(409,'Выписка не удалена: после отмены её операций нарушится остаток, резерв или связанная заявка. '+str(exc.detail))
         row=get_setting(s,'ledger_deletions')

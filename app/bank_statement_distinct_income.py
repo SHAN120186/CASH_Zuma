@@ -149,6 +149,10 @@ def distinct_commit(id: int, data: DistinctCommit, request: Request):
         s.flush()
         complete = _conservation(s, batch, account)
         set_statement_reconciliation(s, batch, complete, user)
+        # 2.45.0: the line may have been the one later statements of the card were waiting for.
+        from .bank_statement_guard import settle_marks
+        s.flush()
+        settle_marks(s, user, account.id, line.date)
         log(s, user, 'Подтверждены разные банковские поступления', 'bank_statement_line', line.id,
             'Вторая строка '+str(data.distinct_from_line_id)+'; операция '+str(entry.id)+'; '+data.reason)
         return {'status': line.status, 'line_id': line.id, 'ledger_id': entry.id}
