@@ -246,10 +246,12 @@ def _context(s, user, eligible, approved, visible, names):
     cards = {account.id: account for _, account in pay}
     # 2.45.0: the lines still waiting in earlier statements of a card may explain the opening of a later one —
     # from the same reads (every statement with an open or a posted debit), no query per statement.
+    # Only marked statements hold waiting lines (the same population as the database path of earlier_waiting).
     from .bank_statement_carry import WaitingIndex
-    waiting = WaitingIndex()
+    from .bank_statement_guard import unreconciled_batch_ids
+    waiting, marked = WaitingIndex(), unreconciled_batch_ids(s) if cards else set()
     for batch, account in summed:
-        if batch.status == 'committed' and batch.source_ready:
+        if batch.status == 'committed' and batch.source_ready and batch.id in marked:
             waiting.add(account, lines[batch.id], accounted[batch.id])
     ctx = {'lines': lines, 'accounted': accounted, 'entries': entries, 'requests': by_account, 'visible': visible,
            'others': others, 'blocked': blocked, 'unknown': unallocated_id(s, 'out'), 'names': names,

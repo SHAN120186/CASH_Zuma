@@ -257,7 +257,7 @@ export default {
   'Остаток после проверенных строк': 'Tekshirilgan satrlardan keyingi qoldiq',
   'Остаток за вычетом спорных списаний': 'Bahsli chiqimlar chegirilgan qoldiq',
   'Из доступных средств удерживается {amount} {currency} спорных списаний. Поступления на проверке не дают денег для оплаты.': 'Mavjud mablag‘lardan bahsli chiqimlar uchun {amount} {currency} ushlab turiladi. Tekshiruvdagi tushumlar to‘lov uchun mablag‘ bermaydi.',
-  'Счёт остаётся несверенным. Новые ручные оплаты заявок недоступны до полной сверки.': 'Hisob hali solishtirilmagan. To‘liq solishtirishgacha arizalarni yangi qo‘lda to‘lash mumkin emas.',
+  'Счёт остаётся несверенным: в выписке есть строки на проверке.': 'Hisob solishtirilmagan holda qolmoqda: ko‘chirmada tekshiruvdagi satrlar bor.',
   'Итог взят из файла банка. В факт Cash Flow входят только действующие проведённые операции; строки на проверке в факт не добавляются.': 'Jami bank faylidan olindi. Cash Flow faktiga faqat amaldagi o‘tkazilgan operatsiyalar kiradi; tekshiruvdagi satrlar faktga qo‘shilmaydi.',
   'Подтверждение выписки может быть частичным. Строки без действующей операции остаются на проверке и не добавляются в факт Cash Flow.': 'Ko‘chirmani tasdiqlash qisman bo‘lishi mumkin. Amaldagi operatsiyasiz satrlar tekshiruvda qoladi va Cash Flow faktiga qo‘shilmaydi.',
   'Часть банковских строк остаётся на проверке. Факт Cash Flow включает только проведённые операции; остаток сайта ещё не подтверждает полную сверку с банком.': 'Bank satrlarining bir qismi tekshiruvda qolmoqda. Cash Flow faktiga faqat o‘tkazilgan operatsiyalar kiradi; sayt qoldig‘i bank bilan to‘liq solishtirilganini hali tasdiqlamaydi.',
@@ -752,4 +752,5 @@ export default {
   'Подтверждаю счёт {account} ({currency}). Все строки останутся на проверке.': '{account} ({currency}) hisobini tasdiqlayman. Barcha satrlar tekshiruvda qoladi.',
   'Проводить пока нечего. Подтверждённая выписка нужна, чтобы следующая сверилась с банком.': 'Hozircha o‘tkazadigan narsa yo‘q. Keyingi ko‘chirma bank bilan solishtirilishi uchun tasdiqlangan ko‘chirma kerak.',
   'Ещё выписок, которые проведены полностью и ждут только этих строк: {m}. В них делать ничего не нужно.': 'Yana to‘liq o‘tkazilgan va faqat shu satrlarni kutayotgan ko‘chirmalar: {m} ta. Ularda hech narsa qilish shart emas.',
+  'Остаток по учёту отличается от банка на строки прошлых выписок, которые ждут проверки: {amount} {currency}. Счёт сверится с банком, когда их разберут.': 'Hisobdagi qoldiq bankdan oldingi ko‘chirmalarning tekshiruvni kutayotgan satrlari miqdoriga farq qiladi: {amount} {currency}. Ular aniqlangach, hisob bank bilan mos keladi.',
 };
