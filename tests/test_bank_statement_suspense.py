@@ -403,6 +403,30 @@ class SuspenseTests(PartialPostingTests):
         self.assertEqual((checked['result']['auto_fee'], checked['result']['auto_outgoing'], checked['result']['review'],
                           checked['result']['full_reconciliation']), (1, 1, 0, True))
 
+    def test_statement_confirmed_before_2_44_is_fully_posted_by_the_payers_recheck(self):
+        # The production case: a statement confirmed earlier keeps its unclear lines on review; after the update the
+        # settlement accountant (no general write right) rechecks it and the book becomes equal to the bank.
+        checked = self.partial_preview(actor=self.accountant)
+        legacy = self.confirmed(checked, None, *self.accountant, token=False)
+        self.assertEqual(legacy.status_code, 200, legacy.text)
+        with unit() as s:
+            self.assertEqual(len(list(s.scalars(select(Ledger)))), 0)
+        self.assert_hold(7000)
+        again = self.recheck(checked['id'], actor=self.accountant)
+        self.assertEqual([row['posting_state'] for row in again['rows']], ['ready', 'ready', 'ready'])
+        self.assertTrue(again['full_reconciliation'])
+        done = self.reprocess(checked['id'], again, actor=self.accountant)
+        self.assertEqual(done.status_code, 200, done.text)
+        self.assertEqual((done.json()['posted'], done.json()['review'], done.json()['full_reconciliation']), (3, 0, True))
+        self.assertEqual(done.json()['suspense'], {'count': 2, 'credit_total': '200.00', 'debit_total': '50.00'})
+        self.assert_hold(0)
+        with unit() as s:
+            s.info['company_id'] = self.company
+            account = s.get(Account, self.acc)
+            self.assertEqual(account_balance(s, account), 100013000)
+            self.assertEqual(unreconciled_statements(s, account), [])
+            self.assertEqual({entry.to_account_id for entry in s.scalars(select(Ledger))}, {None})  # never a transfer
+
     def test_approved_requests_reservation_does_not_veto_a_bank_debit(self):
         # Almost all money is reserved by an approved request: the debit of the bank is a fact and is still recorded.
         self.budget('200000000')
