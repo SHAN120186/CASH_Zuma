@@ -121,9 +121,15 @@ def _exact_source_guard(s, line, batch, account):
     from .bank_statement_suspense import released_ids
     released = released_ids(ledger)
     ledger = [entry for entry in ledger if entry.id not in released]
+    # 2.44.0: an operation that ANOTHER confirmed bank line of this account already accounts for is that movement,
+    # not this one recorded on a neighbouring day: a regular payee is paid the same amount again and again.
+    proven = set(s.scalars(select(BankStatementLine.ledger_id).join(BankStatementBatch,
+        BankStatementBatch.id == BankStatementLine.batch_id).where(BankStatementBatch.status == 'committed',
+        BankStatementLine.account_id == account.id, BankStatementLine.id != line.id,
+        BankStatementLine.amount == line.amount, BankStatementLine.ledger_id.is_not(None))))
     if any(entry.account_id == account.id and (entry.reference in (line.document_number, 'BANK-' + line.fingerprint)
             or (entry.date == line.date and entry.amount == line.amount and entry.kind in (line.direction, 'transfer'))
-            or (entry.kind == line.direction and entry.amount == line.amount
+            or (entry.kind == line.direction and entry.amount == line.amount and entry.id not in proven
                 and abs((entry.date-line.date).days) <= 7
                 and entry.counterparty.strip().casefold() == line.correspondent_name.strip().casefold()))
             or entry.to_account_id == account.id and entry.kind == 'transfer' and entry.date == line.date and entry.amount == line.amount

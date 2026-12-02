@@ -67,7 +67,9 @@ def classify_incoming(s, batch, lines, account, user, income_category_id=None, u
     bank_rows = list(s.scalars(select(BankStatementLine).join(BankStatementBatch,
         BankStatementBatch.id == BankStatementLine.batch_id).where(
             BankStatementBatch.status == 'committed', BankStatementLine.account_id == account.id,
-            BankStatementLine.direction == 'in')))
+            BankStatementLine.batch_id != batch.id, BankStatementLine.direction == 'in')))
+    # The other lines of THIS statement are read below (`rest`), the same way for the first confirmation and for a
+    # recheck of a confirmed statement: its still open lines are never «prior» ones.
     prior_bank_rows = ([line for line in bank_rows if line.id not in current_ids]
                        + [line for line in lines if line.direction == 'in' and line.id not in candidate_ids])
     relevant_bank_rows = rows + prior_bank_rows

@@ -502,6 +502,64 @@ class SuspenseTests(PartialPostingTests):
         done = self.reprocess(checked['id'], self.recheck(checked['id']))
         self.assertEqual((done.json()['posted'], done.json()['review']), (1, 0))
 
+    def test_recheck_of_a_confirmed_statement_posts_exactly_what_its_check_showed(self):
+        # Three equal own debits wait in a statement confirmed earlier; one operation is recorded by hand later.
+        # The recheck holds only the nearest line, and its confirmation posts the other two: the still open lines of
+        # the same (already confirmed) statement are not «prior» lines.
+        own = dict(acc='20200000000000000099', name='Synthetic Company', inn='300000001', debit='50.00')
+        rows = [dict(own, doc='OWN1', day=self.day(-3)), dict(own, doc='OWN2', day=self.day(-2)), dict(own, doc='OWN3', day=self.day(-1))]
+        checked = self.partial_preview(self.built(rows, day_from=self.day(-3), day_to=self.day(-1)), actor=self.accountant)
+        legacy = self.confirmed(checked, None, *self.accountant, token=False)
+        self.assertEqual(legacy.status_code, 200, legacy.text)
+        with unit(True) as s:
+            user = s.scalar(select(User).where(User.username == 'admin'))
+            cash = Account(company_id=self.company, name='Synthetic cash desk', kind='cash', currency='UZS',
+                           opening=0, opening_date=self.day(-9), created_by=user.id)
+            s.add(cash);s.flush()
+            s.add(Ledger(account_id=self.acc, to_account_id=cash.id, category_id=None, kind='transfer', amount=5000,
+                         date=self.day(), counterparty='', reference='TR-1', note='Synthetic transfer recorded by hand',
+                         creator_id=user.id))
+        again = self.recheck(checked['id'], actor=self.accountant)
+        self.assertEqual([(row['document_number'], row['posting_state']) for row in again['rows']],
+                         [('OWN1', 'ready'), ('OWN2', 'ready'), ('OWN3', 'pending')])
+        done = self.reprocess(checked['id'], again, actor=self.accountant)
+        self.assertEqual(done.status_code, 200, done.text)
+        self.assertEqual((done.json()['posted'], done.json()['review']), (2, 1))
+        with unit() as s:
+            self.assertEqual({line.document_number: (line.status, line.reason) for line in s.scalars(select(BankStatementLine))},
+                             {'OWN1': ('auto_outgoing_posted', OWN_OUT), 'OWN2': ('auto_outgoing_posted', OWN_OUT),
+                              'OWN3': ('review', TWIN_OUT)})
+        self.assertEqual(self.recheck(checked['id'], actor=self.accountant)['posting_summary']['ready']['count'], 0)
+
+    def test_early_debit_of_a_regular_payee_is_matched_after_the_return(self):
+        # The supplier is paid the same amount regularly. The previous request is paid and proven by its own bank
+        # line five days ago; the bank pays the next delivery before its request is approved.
+        old = self.approved()
+        with unit(True) as s:
+            req = s.get(PaymentRequest, old)
+            req.approved_at = req.approved_at - timedelta(days=6); req.due_date = self.day(-5)
+        pay = dict(name='Supplier', inn='300000002', debit='600.00')
+        first = self.loaded(self.built([dict(pay, doc='PAY-OLD')], day_from=self.day(-5)), actor=self.accountant)
+        self.assertEqual(first['result']['auto_paid'], 1)
+        second = self.loaded(self.built([dict(pay, doc='PAY-NEW')], opening='999400.00', day_from=self.day(-2)),
+                             actor=self.accountant)
+        self.assertEqual(second['result']['auto_outgoing'], 1)
+        new = self.approved()  # approved today, after the bank date
+        cl, h = self.accountant
+        item, = cl.get('/api/bank-statements/outgoing-unallocated', headers=h).json()['items']
+        self.assertEqual(self.release(item, actor=self.accountant).status_code, 200)
+        with unit() as s:
+            version = s.get(PaymentRequest, new).version
+        matched = cl.post(f"/api/bank-statements/lines/{item['id']}/match", headers=h, json={
+            'request_id': new, 'request_version': version, 'payment_date': str(self.day(-2)), 'confirm': True,
+            'note': 'Synthetic: the bank paid before the approval'})
+        self.assertEqual(matched.status_code, 200, matched.text)
+        with unit() as s:
+            s.info['company_id'] = self.company
+            self.assertEqual([s.get(PaymentRequest, key).status for key in (old, new)], ['paid', 'paid'])
+            self.assertEqual(account_balance(s, s.get(Account, self.acc)), 99880000)  # two payments, two bank debits
+            self.assertEqual(unreconciled_statements(s, s.get(Account, self.acc)), [])
+
     def test_credit_without_inn_waits_for_a_plan_without_inn_and_the_plan_fact_is_guarded(self):
         from app.db import Receipt
         with unit(True) as s:

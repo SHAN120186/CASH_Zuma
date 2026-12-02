@@ -81,7 +81,9 @@ def classify_unallocated_out(s, batch, lines, account, user, outgoing_category_i
     previous = list(s.scalars(select(BankStatementLine).join(BankStatementBatch,
         BankStatementBatch.id == BankStatementLine.batch_id).where(
             BankStatementBatch.status == 'committed', BankStatementLine.account_id == account.id,
-            BankStatementLine.direction == 'out')))
+            BankStatementLine.batch_id != batch.id, BankStatementLine.direction == 'out')))
+    # The other lines of THIS statement are read below (`rest`), the same way for the first confirmation and for a
+    # recheck of a confirmed statement: its still open lines are never «prior» ones.
     prior_rows = ([line for line in previous if line.id not in current_ids]
                   + [line for line in lines if line.direction == 'out' and line.id not in candidate_ids])
     bank_rows = rows + prior_rows
