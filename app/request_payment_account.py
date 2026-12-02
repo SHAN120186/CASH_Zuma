@@ -229,12 +229,19 @@ def request_problems(s, requests, source, target, hints=None):
             reasons.append('Заявка связана с частичной оплатой: банк не меняется.')
         since = local_date(r.approved_at) if r.approved_at else None
         for line, entry in posted:
-            if not (line.amount == r.amount and (since is None or line.date >= since) and _same_payee(r, line)
-                    and linkable_debit(r, line, entry)):
+            if not (line.amount == r.amount and _same_payee(r, line) and linkable_debit(r, line, entry)):
+                continue
+            early = since is not None and line.date < since
+            # 2.44.0: списание, которое банк провёл раньше утверждения, теперь тоже учтено выпиской («На разбор»).
+            # На старом банке оно держит заявку так же, как раньше её держала строка на проверке.
+            if early and not (entry.account_id == source.id and entry._unclassified):
                 continue
             if entry.account_id == source.id:
-                reasons.append(f'Списание по заявке уже учтено выпиской старого банка (операция #{entry.id}): привяжите '
-                               'его к заявке в этой выписке («Заявки, уже оплаченные банком»), а не меняйте банк.')
+                reasons.append(
+                    f'Банк списал эту сумму со старого банка раньше утверждения заявки (операция #{entry.id}, «На разбор»): '
+                    'верните строку на проверку и сопоставьте её с заявкой на старом банке, а не меняйте банк.' if early else
+                    f'Списание по заявке уже учтено выпиской старого банка (операция #{entry.id}): привяжите '
+                    'его к заявке в этой выписке («Заявки, уже оплаченные банком»), а не меняйте банк.')
                 break
             if hints is not None:
                 hints.setdefault(r.id, []).append(entry.id)

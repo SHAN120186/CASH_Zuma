@@ -44,9 +44,11 @@ REQUEST_OTHER_BANK = 'На разбор: похоже на оплату заяв
 REQUEST_EARLY = 'На разбор: банк списал раньше утверждения заявки. Верните строку на проверку и сопоставьте с заявкой.'
 NO_INN = 'На разбор: в строке нет ИНН. Укажите статью.'
 DOCUMENT = 'На разбор: номер документа повторяется или не заполнен. Укажите статью.'
-PLAN = 'На разбор: похоже на ожидаемое поступление. Проверьте план и укажите статью.'
-REVIEWED = 'На разбор: назначение отмечено сотрудником. Укажите статью или свяжите с операцией.'
-HINTS = frozenset({OWN_OUT, OWN_IN, FEE, REQUEST, REQUEST_OTHER_BANK, REQUEST_EARLY, NO_INN, DOCUMENT, PLAN, REVIEWED})
+HINTS = frozenset({OWN_OUT, OWN_IN, FEE, REQUEST, REQUEST_OTHER_BANK, REQUEST_EARLY, NO_INN, DOCUMENT})
+# Doubts of double counting that only a line the program cannot name has: the same amount on a neighbouring day.
+TWIN_OUT = 'Операция на ту же сумму записана вручную в соседние дни. Свяжите строку с ней, чтобы не учесть дважды.'
+TWIN_IN = 'Поступление на ту же сумму записано вручную в соседние дни. Свяжите строку с ним, чтобы не учесть дважды.'
+PLAN_NEAR = 'Есть план поступления с тем же ИНН и суммой: сверьте строку с планом.'
 # A category rule never chooses the article of a line posted «На разбор» (2.34.21: rules do not unlock own transfers,
 # possible fees, requests and plans). The line goes to «Не распределено»; a person or «Применить правила» names it.
 NO_RULE_HINTS = HINTS
@@ -201,6 +203,6 @@ def release(id: int, data: ReleaseInput, request: Request):
         blocked = release_blocks(s, [(line, entry)]).get(line.id)
         if blocked:
             raise HTTPException(409, blocked)
-        inverse = reverse_ledger_entry(s, user, entry, data.reason)
+        inverse = reverse_ledger_entry(s, user, entry, data.reason, skip_reservations=True)
         returned(s, user, line, entry, inverse, data.reason)
         return {'id': line.id, 'status': line.status, 'reversal_id': inverse.id}

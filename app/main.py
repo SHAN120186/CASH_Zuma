@@ -989,7 +989,7 @@ def edit_ledger(id:int,data:LedgerEditIn,request:Request):
         log(s,u,'Исправлена операция','ledger',id,json.dumps({'before':before,'replacement_id':replacement.id,'reason':data.reason},ensure_ascii=False))
         return {'id':replacement.id}
 
-def reverse_ledger_entry(s,u,t,reason,allow_archived=False,*,defer_balance_checks=False):
+def reverse_ledger_entry(s,u,t,reason,allow_archived=False,*,defer_balance_checks=False,skip_reservations=False):
     id=t.id
     from .cash_funding import require_independent_ledger
     require_independent_ledger(s,t)
@@ -1017,7 +1017,9 @@ def reverse_ledger_entry(s,u,t,reason,allow_archived=False,*,defer_balance_check
         refresh_reconciliation_after_reversal(s,u,t)
     # The inverse entry is already included in the actual balance. Check
     # only the account losing money, with required=0, to avoid a second debit.
-    if not defer_balance_checks and t.kind in ('in','transfer'):
+    # skip_reservations (2.44.0): возврат на проверку автоматического поступления выписки — оно снова «ждёт», как
+    # до проведения, и резервы утверждённых заявок этому не мешают.
+    if not defer_balance_checks and not skip_reservations and t.kind in ('in','transfer'):
         reduced_account=t.to_account_id if t.kind=='transfer' else t.account_id
         enforce_reservations_after_correction(s,get(s,Account,reduced_account))
     log(s,u,'Сторно операции (исходная дата)','ledger',id,reason)

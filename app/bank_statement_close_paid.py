@@ -384,7 +384,8 @@ def _rows(s, user, eligible, approved, visible, accounts, categories):
     unclassified = {c.id for c in categories if c.activity == 'unclassified'}
     for row in ready:
         line = row['_line']
-        if elsewhere[(row['currency'], line.amount, line.correspondent_inn)] - {row['account_id']}:
+        # 2.44.0: a payment through the treasury is addressed to the payee named in its purpose.
+        if any(elsewhere[(row['currency'], line.amount, inn)] - {row['account_id']} for inn in payee_inns(line)):
             row['status'], row['reason'] = 'blocked', OTHER_BANK
         elif row['kind'] == 'link' and row['from_category_id'] not in unclassified and str(row['ledger_id']) in allocated:
             # A person allocated this debit to the article as a separate expense (as in payment_guards).
@@ -415,7 +416,8 @@ def _rows(s, user, eligible, approved, visible, accounts, categories):
             group['_rows'][row['request_id']] = row
             if row['reason'] == OTHER_BANK:
                 # The request of another bank that made the choice manual is an alternative for the journal.
-                group['_others'].update(rid for account_id, rid in twins[(row['currency'], line.amount, line.correspondent_inn)]
+                group['_others'].update(rid for inn in sorted(payee_inns(line))
+                                        for account_id, rid in twins[(row['currency'], line.amount, inn)]
                                         if account_id != row['account_id'])
         else:
             if row['reason'] in MANUAL_REASONS:

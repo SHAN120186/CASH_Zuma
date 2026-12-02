@@ -10,7 +10,7 @@ from tests.test_bank_partial_posting import PartialPostingTests
 from app.bank_statement_guard import unreconciled_statements
 from app.bank_statement_line_group import payee_inns, pays_inn
 from app.bank_statement_models import BankStatementLine
-from app.bank_statement_suspense import OWN_OUT, RELEASE_ACTION, REQUEST, REQUEST_EARLY, RETURNED
+from app.bank_statement_suspense import OWN_OUT, RELEASE_ACTION, REQUEST, REQUEST_EARLY, RETURNED, TWIN_OUT
 from app.db import Account, Audit, Category, Ledger, PaymentRequest, User, unit
 from app.services import account_balance, post_ledger
 
@@ -334,6 +334,74 @@ class SuspenseTests(PartialPostingTests):
         self.assertEqual((row['status'], row['suspense_hint']), ('outgoing_candidate', OWN_OUT))
         done = self.reprocess(checked['id'], again)
         self.assertEqual((done.json()['posted'], done.json()['full_reconciliation']), (1, True))
+
+    def test_own_debit_waits_when_the_same_amount_is_recorded_by_hand_on_a_neighbouring_day(self):
+        # The transfer was recorded by hand dated today; the statement of yesterday shows the bank debit.
+        with unit(True) as s:
+            user = s.scalar(select(User).where(User.username == 'admin'))
+            cash = Account(company_id=self.company, name='Synthetic cash desk', kind='cash', currency='UZS',
+                           opening=0, opening_date=self.day(-5), created_by=user.id)
+            s.add(cash);s.flush()
+            s.add(Ledger(account_id=self.acc, to_account_id=cash.id, category_id=None, kind='transfer', amount=5000,
+                         date=self.day(), counterparty='', reference='TR-1', note='Synthetic transfer recorded by hand',
+                         creator_id=user.id))
+        own = dict(doc='TR77', acc='20200000000000000099', name='Synthetic Company', inn='300000001', debit='50.00')
+        checked = self.loaded(self.built([own], day_from=self.day(-1)))
+        self.assertEqual((checked['rows'][0]['status'], checked['rows'][0]['reason']), ('review', TWIN_OUT))
+        self.assertEqual(checked['result']['auto_outgoing'], 0)
+        with unit() as s:
+            s.info['company_id'] = self.company
+            self.assertEqual(account_balance(s, s.get(Account, self.acc)), 99995000)  # one debit of 50.00, not two
+
+    def test_refused_request_payment_is_still_recorded_to_sort(self):
+        # The confirming payer is the author of the request: the payment is refused, the bank fact is not lost.
+        self.budget('100000')
+        created = self.request('600', client=self.accountant[0], headers=self.accountant[1])
+        self.assertEqual(created.status_code, 200, created.text)
+        rid = created.json()['id']
+        with unit(True) as s:
+            s.get(PaymentRequest, rid).counterparty_inn = '300000002'
+        self.assertEqual(self.approve(rid).status_code, 200)
+        response = self.payment_preview(self.statement(), self.cat)
+        self.assertEqual(response.status_code, 200, response.text)
+        checked = response.json()
+        self.assertIn('auto_pay_candidate', [row['status'] for row in checked['rows']])
+        done = self.payment_confirmed(checked, self.cat)
+        self.assertEqual(done.status_code, 200, done.text)
+        data = done.json()
+        self.assertEqual((data['auto_paid'], data['auto_outgoing'], data['review'], data['full_reconciliation']), (0, 1, 0, True))
+        with unit() as s:
+            s.info['company_id'] = self.company
+            line = s.scalar(select(BankStatementLine).where(BankStatementLine.document_number == 'PAY001'))
+            self.assertEqual((line.status, line.reason, s.get(PaymentRequest, rid).status), ('auto_outgoing_posted', REQUEST, 'approved'))
+            self.assertEqual(account_balance(s, s.get(Account, self.acc)), 99958000)
+            self.assertIsNotNone(s.scalar(select(Audit.id).where(Audit.entity_id == str(line.id),
+                Audit.action == 'Оплата заявки по выписке не проведена: списание учтено «На разбор»')))
+
+    def test_manual_fact_of_a_request_without_inn_is_refused_while_the_debit_is_to_sort(self):
+        checked = self.loaded(self.built([dict(doc='PAY-X', name='Foreign Supplier', inn='300000009', debit='600.00')]))
+        self.assertTrue(checked['result']['full_reconciliation'])
+        self.budget('100000')
+        created = self.request('600', client=self.requester[0], headers=self.requester[1])
+        rid = created.json()['id']
+        with unit(True) as s:
+            s.get(PaymentRequest, rid).counterparty_inn = ''
+        self.assertEqual(self.approve(rid).status_code, 200)
+        cl, h = self.accountant
+        fact = cl.post('/api/ledger', headers=h, json={'account_id': self.acc, 'category_id': self.cat, 'kind': 'out',
+            'amount': '600', 'date': self.date, 'reference': 'MANUAL-600', 'note': 'Оплата по заявке', 'request_id': rid})
+        self.assertEqual(fact.status_code, 409, fact.text)
+        self.assertIn('уже учтено выпиской', fact.json()['detail'])
+        with unit() as s:
+            self.assertEqual(len(list(s.scalars(select(Ledger)))), 1)
+
+    def test_confirmation_posts_what_the_check_showed_when_a_payment_and_a_fee_share_a_document(self):
+        rows = [dict(doc='777', name='Synthetic supplier', inn='300000005', purpose='Synthetic goods', debit='75.00'),
+                dict(doc='777', name='Synthetic bank fee', inn='300000001', purpose='00011 Погаш. ком. SWIFT - synthetic', debit='20.00')]
+        checked = self.loaded(self.built(rows))
+        self.assertTrue(checked['full_reconciliation'])
+        self.assertEqual((checked['result']['auto_fee'], checked['result']['auto_outgoing'], checked['result']['review'],
+                          checked['result']['full_reconciliation']), (1, 1, 0, True))
 
     def test_approved_requests_reservation_does_not_veto_a_bank_debit(self):
         # Almost all money is reserved by an approved request: the debit of the bank is a fact and is still recorded.

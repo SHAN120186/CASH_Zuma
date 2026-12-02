@@ -18,22 +18,22 @@ from .services import deleted_ledger_ids, get, local_date
 
 def posted_statement_debit(s, req):
     """Первое такое списание или None."""
-    if req.status != 'approved' or not req.counterparty_inn or not req.approved_at:
+    if req.status != 'approved' or not req.approved_at:
         return None
     account = get(s, Account, req.account_id)
     if account.kind != 'bank':
         return None
-    # 2.44.0: a payment through the State Treasury names the payee in its purpose, not as the correspondent.
-    from .bank_statement_line_group import TREASURY_INN, pays_inn
+    # 2.44.0: «похожее» списание — в том же смысле, в каком выписка проводит его «На разбор»: тот же получатель
+    # (платёж через казначейство называет его в назначении), заявка или строка без ИНН, либо номер этой заявки
+    # в назначении. Проверка получателя — в Python, отбор по сумме — в запросе.
+    from .bank_statement_line_group import pays_inn
+    from .bank_statement_request_number import request_numbers
     rows = s.execute(select(Ledger, Account.name, BankStatementLine).join(BankStatementLine, BankStatementLine.ledger_id == Ledger.id)
                      .join(BankStatementBatch, BankStatementBatch.id == BankStatementLine.batch_id)
                      .join(Account, Account.id == Ledger.account_id)
                      .join(Category, Category.id == Ledger.category_id)
                      .where(BankStatementBatch.status == 'committed', BankStatementLine.status == 'auto_outgoing_posted',
                             BankStatementLine.direction == 'out',
-                            or_(BankStatementLine.correspondent_inn == req.counterparty_inn,
-                                BankStatementLine.correspondent_inn == TREASURY_INN,
-                                BankStatementLine.correspondent_account.like('23402%')),
                             Account.company_id == account.company_id, Account.kind == 'bank',
                             Account.currency == account.currency, Ledger.kind == 'out', Ledger.amount == req.amount,
                             Ledger.request_id.is_(None), Ledger.receipt_id.is_(None), Ledger.reversal_of.is_(None),
@@ -50,16 +50,23 @@ def posted_statement_debit(s, req):
     allocated = set(s.scalars(select(Audit.entity_id).where(Audit.entity == 'ledger', Audit.entity_id.in_([str(i) for i in ids]),
                                                             Audit.action == 'Распределено банковское списание')))
     unclassified = {cid for cid in s.scalars(select(Category.id).where(Category.activity == 'unclassified'))}
+    approved = local_date(req.approved_at)
     for entry, name, line in rows:
-        if entry.id in gone or entry.id in reversed_ids or not pays_inn(line, req.counterparty_inn):
+        if entry.id in gone or entry.id in reversed_ids:
             continue
-        if entry.category_id not in unclassified and str(entry.id) in allocated:
-            continue
-        # A debit before the approval with the request's own article (a rule put it there) is another payment.
-        # 2.44.0: one still waiting in «Не распределено» may be this very payment — the bank paid first, the request
-        # was approved later; recording the fact by hand would count the money twice.
-        if entry.date < local_date(req.approved_at) and entry.category_id not in unclassified:
-            continue
+        numbers = request_numbers(line.purpose)
+        if entry.category_id in unclassified:
+            # Ещё «На разбор»: может быть оплатой этой заявки и тогда, когда банк списал раньше утверждения.
+            if numbers and req.id not in numbers:
+                continue
+            if not (req.id in numbers or not req.counterparty_inn or not (line.correspondent_inn or '').strip()
+                    or pays_inn(line, req.counterparty_inn)):
+                continue
+        else:
+            # Статья заявки по правилу: только тот же получатель и дата не раньше утверждения.
+            if (str(entry.id) in allocated or not pays_inn(line, req.counterparty_inn) or entry.date < approved
+                    or (numbers and req.id not in numbers)):
+                continue
         return entry, name
     return None
 
@@ -77,4 +84,6 @@ def refuse_posted_statement_debit(s, req):
                                  'укажите ему статью.')
     raise HTTPException(409, f'Это списание уже учтено выпиской: операция № {entry.id} от {entry.date.strftime("%d.%m.%Y")} '
                              f'на счёте «{name}». Чтобы не записать расход второй раз, привяжите его к заявке: «Операции» → '
-                             'выписка → «Заявки, уже оплаченные банком». Если это другой расход, сначала укажите ему статью.')
+                             'выписка → «Заявки, уже оплаченные банком». Если привязка недоступна (валютная заявка, '
+                             'конвертация, заявка без ИНН), верните строку на проверку («Списания без статьи» → «Вернуть на '
+                             'проверку») и сопоставьте её с заявкой. Если это другой расход, сначала укажите ему статью.')

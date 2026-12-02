@@ -95,8 +95,10 @@ class UnallocatedOutTests(IncomingTests):
                             'Расчетно-кассовое обслуживание'):
                 line.purpose=purpose
                 self.assertEqual(self.decided(s,batch,lines,account,user,cat),('outgoing_candidate',FEE,cat.id),purpose)
+            # A request number the program cannot find (or cannot link) still waits for a person.
             line.purpose='Test CF-00005'
-            self.assertEqual(self.decided(s,batch,lines,account,user,cat),('outgoing_candidate',REQUEST,cat.id))
+            decision=classify_unallocated_out(s,batch,lines,account,user,cat.id)[line.id]
+            self.assertEqual((decision['status'],decision['reason']),('review','Возможно списание по заявке: требуется проверка.'))
             self.assertIsNone(s.scalar(select(Ledger.id)))
 
     def test_possible_open_request_is_posted_to_sort_and_a_paid_one_stays_review(self):
@@ -106,10 +108,18 @@ class UnallocatedOutTests(IncomingTests):
                 counterparty=lines[0].correspondent_name,counterparty_inn='',amount=lines[0].amount,
                 due_date=lines[0].date+timedelta(days=1),purpose='Synthetic request',status='draft')
             s.add(req);s.flush()
-            # An open request of the same amount: the debit is posted «На разбор» and may be linked to it later.
+            # A request without an INN cannot be linked to a posted debit afterwards: the pair waits for a person.
+            decision=classify_unallocated_out(s,batch,lines,account,user,cat.id)[lines[0].id]
+            self.assertEqual((decision['status'],decision['reason']),('review','Похожая заявка требует проверки перед списанием.'))
+            # An open request of the same payee and amount: the debit is posted «На разбор» and linked to it later.
+            req.counterparty_inn=lines[0].correspondent_inn;s.flush()
             self.assertEqual(self.decided(s,batch,lines,account,user,cat),('outgoing_candidate',REQUEST,cat.id))
             req.due_date-=timedelta(days=90);req.status='approved';s.flush()
             self.assertEqual(self.decided(s,batch,lines,account,user,cat),('outgoing_candidate',REQUEST,cat.id))
+            # A debit without an INN and a request of the same amount: the same wait.
+            inn=lines[0].correspondent_inn;lines[0].correspondent_inn='';s.flush()
+            self.assertEqual(classify_unallocated_out(s,batch,lines,account,user,cat.id)[lines[0].id]['status'],'review')
+            lines[0].correspondent_inn=inn;s.flush()
             # A paid request whose payment no bank line proves may be this debit recorded by hand: never twice.
             req.status='paid';s.flush()
             self.assertEqual(classify_unallocated_out(s,batch,lines,account,user,cat.id)[lines[0].id]['status'],'review')

@@ -745,4 +745,7 @@ export default {
   'Из них «На разбор»: {count}. Программа не знает, что это, и проведёт их в «Не распределено»: остаток по учёту сойдётся с банком, а указать, что это, можно после.': 'Ulardan «Aniqlash uchun»: {count}. Dastur ular nima ekanini bilmaydi va «Taqsimlanmagan»ga o‘tkazadi: hisobdagi qoldiq bank bilan mos keladi, nima ekanini esa keyin ko‘rsatish mumkin.',
   'Подтвердить возврат на проверку': 'Tekshiruvga qaytarishni tasdiqlash',
   'У этой строки есть повтор в другой подтверждённой выписке, поэтому вернуть её на проверку нельзя. Укажите статью или привяжите заявку.': 'Bu satrning boshqa tasdiqlangan ko‘chirmada takrori bor, shuning uchun uni tekshiruvga qaytarib bo‘lmaydi. Moddani ko‘rsating yoki arizani bog‘lang.',
+  'Операция на ту же сумму записана вручную в соседние дни. Свяжите строку с ней, чтобы не учесть дважды.': 'Xuddi shu summadagi operatsiya qo‘shni kunlarda qo‘lda kiritilgan. Ikki marta hisobga olmaslik uchun satrni u bilan bog‘lang.',
+  'Поступление на ту же сумму записано вручную в соседние дни. Свяжите строку с ним, чтобы не учесть дважды.': 'Xuddi shu summadagi tushum qo‘shni kunlarda qo‘lda kiritilgan. Ikki marta hisobga olmaslik uchun satrni u bilan bog‘lang.',
+  'Есть план поступления с тем же ИНН и суммой: сверьте строку с планом.': 'Xuddi shu STIR va summaga tushum rejasi bor: satrni reja bilan solishtiring.',
 };

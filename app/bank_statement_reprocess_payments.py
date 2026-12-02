@@ -18,7 +18,7 @@ from .db import Ledger, PaymentRequest
 from .requests_api import can_view_request
 from .section_access import can_edit_section
 from .security import perms_of
-from .services import effective_cashflows, get, money, post_ledger
+from .services import effective_cashflows, get, local_date, money, post_ledger
 
 
 def classify_reprocess_payments(s, batch, lines, account, user, context=None):
@@ -96,6 +96,11 @@ def classify_reprocess_payments(s, batch, lines, account, user, context=None):
         bank_ids = {int(value) for value in REQUEST_ID.findall(line.purpose or '')}
         if (len(bank_ids) > 1 or bank_ids and req.id not in bank_ids or req.status != 'approved' or
                 req.id in old_request_ids or not can_view_request(s, user, req)):
+            continue
+        # 2.44.0: the bank paid before the approval — never a payment the program makes by itself (the payment
+        # would be refused); the debit is posted «На разбор» and a person matches it with the evidence.
+        if line.date < local_date(req.approved_at or req.created_at):
+            result[line.id] = {'status': 'review', 'reason': PREDATES_APPROVAL}
             continue
         result[line.id] = {'status': 'auto_pay_candidate', 'reason': '',
                            'request_id': req.id, 'request_version': req.version}
