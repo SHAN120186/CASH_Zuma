@@ -149,15 +149,18 @@ class ReprocessPaymentTests(AutoBankIntegrationTests):
         self.assertEqual(p.status_code,200,p.text)
         done=client.post(f'/api/bank-statements/{self.batch_id}/reprocess/commit',headers=headers,
             json={'fee_category_id':self.cat,'preview_token':p.json()['preview_token'],'confirm':True})
-        self.assertEqual(done.status_code,200,done.text);self.assertFalse(done.json()['full_reconciliation'])
-        self.assertEqual(done.json()['posted'],2)
+        # 2.44.0: the payment is still refused (the request stays approved and unpaid), but the debit of the bank
+        # is a fact: it is recorded «На разбор» in the same confirmation and the book equals the bank.
+        self.assertEqual(done.status_code,200,done.text);self.assertTrue(done.json()['full_reconciliation'])
+        self.assertEqual(done.json()['posted'],3)
         self.assertEqual(done.json()['posting_summary']['pending'],
-                         {'count':1,'credit_total':'0.00','debit_total':'600.00'})
-        self.assertEqual(done.json()['posting_summary']['conservative_closing'],'80.00')
+                         {'count':0,'credit_total':'0.00','debit_total':'0.00'})
         with unit() as s:
             self.assertEqual(s.get(PaymentRequest,self.rid).status,'approved')
             self.assertIsNone(s.scalar(select(Ledger.id).where(Ledger.request_id==self.rid)))
-            self.assertEqual(sorted(entry.kind for entry in s.scalars(select(Ledger))),['in','out'])
+            self.assertEqual(sorted(entry.kind for entry in s.scalars(select(Ledger))),['in','out','out'])
+            unpaid=s.scalar(select(Ledger).where(Ledger.kind=='out',Ledger.amount==60000))
+            self.assertEqual((unpaid.request_id,s.get(Category,unpaid.category_id).activity),(None,'unclassified'))
 
     def test_http_reprocess_rejects_changed_request_after_preview(self):
         client,headers=self.accountant
@@ -193,15 +196,18 @@ class ReprocessPaymentTests(AutoBankIntegrationTests):
         self.assertEqual(p.status_code,200,p.text)
         done=client.post(f'/api/bank-statements/{self.batch_id}/reprocess/commit',headers=headers,
             json={'fee_category_id':self.cat,'preview_token':p.json()['preview_token'],'confirm':True})
-        self.assertEqual(done.status_code,200,done.text);self.assertFalse(done.json()['full_reconciliation'])
-        self.assertEqual(done.json()['posted'],2)
+        # 2.44.0: the payment is still refused (the request stays approved and unpaid), but the debit of the bank
+        # is a fact: it is recorded «На разбор» in the same confirmation and the book equals the bank.
+        self.assertEqual(done.status_code,200,done.text);self.assertTrue(done.json()['full_reconciliation'])
+        self.assertEqual(done.json()['posted'],3)
         self.assertEqual(done.json()['posting_summary']['pending'],
-                         {'count':1,'credit_total':'0.00','debit_total':'600.00'})
-        self.assertEqual(done.json()['posting_summary']['conservative_closing'],'80.00')
+                         {'count':0,'credit_total':'0.00','debit_total':'0.00'})
         with unit() as s:
             self.assertEqual(s.get(PaymentRequest,self.rid).status,'approved')
             self.assertIsNone(s.scalar(select(Ledger.id).where(Ledger.request_id==self.rid)))
-            self.assertEqual(sorted(entry.kind for entry in s.scalars(select(Ledger))),['in','out'])
+            self.assertEqual(sorted(entry.kind for entry in s.scalars(select(Ledger))),['in','out','out'])
+            unpaid=s.scalar(select(Ledger).where(Ledger.kind=='out',Ledger.amount==60000))
+            self.assertEqual((unpaid.request_id,s.get(Category,unpaid.category_id).activity),(None,'unclassified'))
 
 
 def load_tests(loader, tests, pattern):

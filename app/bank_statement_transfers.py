@@ -153,7 +153,7 @@ def transfer_link(id: int, data: TransferLink, request: Request):
                         'account_confirmed': confirmed, 'reason': data.reason}, ensure_ascii=False))
         # 2.44.0: the line is accounted for again: the marks «ожидает сверки» of this and of the later statements
         # of the account are recomputed at once (a line returned to review had raised them).
-        from .bank_statement_guard import refresh_batches
+        from .bank_statement_guard import settle_marks
         s.flush()
-        refresh_batches(s, user, {account.id}, line.date)
+        settle_marks(s, user, account.id, line.date)
         return {'status': line.status, 'line_id': line.id, 'ledger_id': entry.id}

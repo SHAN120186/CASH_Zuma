@@ -914,7 +914,15 @@ def post_ledger(s,u,data,*,bank_statement_fact=False,bank_statement_import=False
         # Расход без заявки не забирает ни наступившие, ни будущие резервы.
         # 2.44.0: списание подтверждённой выписки уже ушло из банка. Резервы утверждённых заявок не могут запретить
         # записать этот факт: иначе строка останется непроведённой и остаток по учёту разойдётся с банком.
-        if not bank_statement_import:
+        if bank_statement_import:
+            # Фактические деньги счёта по учёту по-прежнему обязательны (на дату списания и на сегодня).
+            for day in sorted({data.date,today()}):
+                actual=account_balance(s,a,day)
+                if actual<n:
+                    raise HTTPException(409,
+                        f'Недостаточно фактических средств на счёте «{a.name}» на {day}: '
+                        f'{money(actual)} {a.currency}. Требуется {money(n)} {a.currency}.')
+        else:
             enforce_reserved_funds(s,a,data.date,n,include_bank_hold=not bank_statement_fact)
         if len(data.note.strip())<10:raise HTTPException(422,'Для расхода без заявки укажите основание не короче 10 символов.')
     elif kind=='transfer':

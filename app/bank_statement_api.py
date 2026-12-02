@@ -37,7 +37,7 @@ from .bank_statement_existing import classify_existing, process_existing
 from .bank_statement_unallocated_out import classify_unallocated_out, process_unallocated_out
 from .bank_statement_unallocated import category_id as unallocated_category_id, ensure_category
 from .category_catalog import catalog
-from .bank_statement_guard import (matching_payment_date, accounted_line_ids, refresh_batches, set_statement_reconciliation,
+from .bank_statement_guard import (matching_payment_date, accounted_line_ids, settle_marks, set_statement_reconciliation,
     unreconciled_batch_ids, CREATED_BANK_STATUSES, REQUEST_PAID_BANK_STATUSES)
 from .bank_statement_interest import classify_interest, post_interest
 from .bank_statement_reprocess_payments import classify_reprocess_payments, process_reprocess_payments
@@ -1139,7 +1139,7 @@ def reprocess_commit(id: int, data: ReprocessConfirm, request: Request):
         # 2.44.0: a line returned to review marks every later statement of the account as waiting; once this
         # statement is settled again, their marks are recomputed too (no empty rechecks one by one).
         s.flush()
-        refresh_batches(s, user, {account.id}, batch.period_to + timedelta(days=1))
+        settle_marks(s, user, account.id, batch.period_to + timedelta(days=1))
         counts = Counter(line.status for line in lines)
         _remember_fee_category(s, data.fee_category_id, user)
         log(s, user, 'Повторно проверена банковская выписка', 'bank_statement', batch.id,
@@ -1463,7 +1463,7 @@ def match(id: int, data: MatchInput, request: Request, draft: bool = False):
             # 2.44.0: the line is accounted for again: the marks «ожидает сверки» of this and of the later
             # statements of the account are recomputed at once (a line returned to review had raised them).
             s.flush()
-            refresh_batches(s, user, {line.account_id}, line.date)
+            settle_marks(s, user, line.account_id, line.date)
         return {'status': line.status, 'request_id': req.id, 'ledger_id': entry.id, 'payment_date': str(entry.date)}
 
 
