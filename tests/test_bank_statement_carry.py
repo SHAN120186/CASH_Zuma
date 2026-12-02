@@ -334,6 +334,90 @@ class CarryTests(SuspenseTests):
         self.assertEqual((checked['opening_matches'], checked['earlier_waiting']['count']), (False, 0))
         self.assertEqual(first['result']['review'], 1)
 
+    # ---------------------------------------------------------------- found by the independent review
+    def identical_rows(self, clicked):
+        # E1 holds the debit X once (posted); E2 covers the same day and holds X twice: the bank debited it twice.
+        # Whichever of the two identical rows the person resolves as the repeat, one movement still waits.
+        x = dict(SUPPLIER, doc='OUTX', debit='40.00', day=self.day(-2))
+        first = self.loaded(self.built([x], day_from=self.day(-3), day_to=self.day(-2)))
+        self.assertEqual(first['result']['auto_outgoing'], 1)
+        twice = self.loaded(self.built([x, dict(x)], day_from=self.day(-2), day_to=self.day(-2)))
+        second = self.second(opening='999920.00')                      # book 999 960.00 − the second X
+        self.assertEqual((second['opening_matches'], second['result']['auto_income']), (True, 1))
+        with unit() as s:
+            rows = [line.id for line in s.scalars(select(BankStatementLine).where(
+                BankStatementLine.batch_id == twice['id']).order_by(BankStatementLine.id))]
+        found = self.client.get(f'/api/bank-statements/lines/{rows[clicked]}/duplicate-candidates', headers=self.h)
+        self.assertEqual(found.status_code, 200, found.text)
+        item = found.json()['items'][0]
+        done = self.client.post(f'/api/bank-statements/lines/{rows[clicked]}/duplicate-resolve', headers=self.h,
+            json={'prior_line_id': item['line_id'], 'token': item['token'],
+                  'reason': 'Synthetic: the same bank row', 'confirm': True})
+        self.assertEqual(done.status_code, 200, done.text)
+        third = self.loaded(self.built([dict(BUYER, doc='INC3', credit='100.00')], opening='1000220.00',
+                                       day_from=self.day()), commit=False)
+        self.assertEqual((third['opening_matches'], third['earlier_waiting']['count'],
+                          third['earlier_waiting']['debit_total']), (True, 1, '40.00'))
+        with unit() as s:
+            kept = sorted((line.status, line.include_in_daily) for line in s.scalars(select(BankStatementLine).where(
+                BankStatementLine.batch_id == twice['id'])))
+        self.assertEqual(kept, [('ambiguous_duplicate', True), ('duplicate', False)])
+        self.assert_hold(4000)
+
+    def test_first_of_two_identical_rows_resolved_as_the_repeat(self):
+        self.identical_rows(0)
+
+    def test_second_of_two_identical_rows_resolved_as_the_repeat(self):
+        self.identical_rows(1)
+
+    def test_company_tool_and_the_recheck_use_one_rule(self):
+        # The line that waits sits in a statement no request could claim; a later statement posted over it holds
+        # a debit an approved request pays. «Закрыть оплаченные по выпискам» offers what the recheck would pay.
+        self.loaded(self.built([dict(OWN, doc='WAIT1', debit='50.00'), dict(BUYER, doc='INC1', credit='200.00')],
+                               day_from=self.day(-1)))
+        later = self.loaded(self.built([dict(BUYER, doc='INC2', credit='1000.00'),
+                                        dict(doc='PAY001', name='Supplier', inn='300000002', debit='600.00')],
+                                       opening='1000150.00', day_from=self.day()), actor=self.accountant)
+        self.assertTrue(later['opening_matches'])
+        rid = self.approved()                                            # 600.00 to INN 300000002, approved today
+        cl, h = self.accountant
+        for item in cl.get('/api/bank-statements/outgoing-unallocated', headers=h).json()['items']:
+            if item['document_number'] == 'PAY001':                     # posted «На разбор»: back to review
+                self.assertEqual(self.release(item, actor=self.accountant).status_code, 200)
+        again = self.recheck(later['id'], actor=self.accountant)
+        row = next(r for r in again['rows'] if r['document_number'] == 'PAY001')
+        self.assertEqual((row['status'], row['posting_state'], row.get('request_id')), ('auto_pay_candidate', 'ready', rid))
+        preview = cl.post('/api/bank-statements/request-links/company/preview', headers=h, json={})
+        self.assertEqual(preview.status_code, 200, preview.text)
+        self.assertEqual([(r['kind'], r['document_number']) for r in preview.json()['ready']], [('pay', 'PAY001')])
+
+    def test_fully_posted_statements_of_a_long_chain_are_not_read_again(self):
+        # While one old line waits every later statement keeps the mark. Their lines are all linked to live
+        # operations, so a check reads only the statement that holds the waiting line — not one per statement.
+        from sqlalchemy import event
+        from app.db import engine
+        self.first()
+        opening = 100015000
+        for index, offset in enumerate((-1, 0)):
+            self.loaded(self.built([dict(BUYER, doc=f'INC-{index}', credit='10.00')], opening=f'{opening / 100:.2f}',
+                                   day_from=self.day(offset)))
+            opening += 1000
+        self.assertEqual(len(self.marked()), 3)
+        seen = []
+        listen = lambda conn, cursor, statement, *rest: seen.append(statement)
+        with unit() as s:
+            s.info['company_id'] = self.company
+            account = s.get(Account, self.acc)
+            last = s.scalar(select(BankStatementBatch).order_by(BankStatementBatch.id.desc()))
+            event.listen(engine, 'before_cursor_execute', listen)
+            try:
+                waiting = earlier_waiting(s, last, account)
+            finally:
+                event.remove(engine, 'before_cursor_execute', listen)
+        self.assertEqual((waiting['count'], waiting['net']), (1, -5000))
+        loads = [text for text in seen if 'FROM bank_statement_lines' in text and 'bank_statement_lines.purpose' in text]
+        self.assertEqual(len(loads), 1, loads)                           # the lines of the first statement only
+
     # ---------------------------------------------------------------- the rule itself
     def test_rule_reads_only_marked_confirmed_statements_before_the_period(self):
         first = self.first()

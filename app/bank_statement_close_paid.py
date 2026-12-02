@@ -253,6 +253,18 @@ def _context(s, user, eligible, approved, visible, names):
     for batch, account in summed:
         if batch.status == 'committed' and batch.source_ready and batch.id in marked:
             waiting.add(account, lines[batch.id], accounted[batch.id])
+    # A line may wait in a statement that holds no debit a request could claim: read those statements too (the
+    # marked ones that can hold an unaccounted line — usually one or two, never one per statement of the card).
+    from .bank_statement_carry import open_batch_ids
+    extra = open_batch_ids(s, marked - {batch.id for batch, _ in summed}) if cards else set()
+    if extra:
+        for other in s.scalars(select(BankStatementBatch).where(
+                BankStatementBatch.id.in_(sorted(extra)), BankStatementBatch.status == 'committed',
+                BankStatementBatch.source_ready.is_(True), BankStatementBatch.account_id.in_(sorted(cards)))
+                .order_by(BankStatementBatch.id)):
+            rows = list(s.scalars(select(BankStatementLine).where(BankStatementLine.batch_id == other.id)
+                                  .order_by(BankStatementLine.id)))
+            waiting.add(cards[other.account_id], rows, accounted_line_ids(s, rows, cards[other.account_id]))
     ctx = {'lines': lines, 'accounted': accounted, 'entries': entries, 'requests': by_account, 'visible': visible,
            'others': others, 'blocked': blocked, 'unknown': unallocated_id(s, 'out'), 'names': names,
            'payer': _payer(s, user, relevant),

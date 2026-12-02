@@ -81,6 +81,26 @@ def marked_batch_ids(s, account):
     return marked
 
 
+def open_batch_ids(s, batch_ids, window=()):
+    """Of these statements — the ones that can hold an unaccounted line (inside ``window``): a line no operation is
+    linked to, or a line whose operation was reversed (a deleted operation is its original plus the reversal).
+
+    A statement posted completely — every line linked to a live operation — holds nothing that waits and is not
+    read at all: while one old line waits, every later statement of the card keeps the mark, and reading each of
+    them on every check would grow with the square of their number. Leaving a statement out can only shrink the
+    waiting set, i.e. refuse."""
+    from sqlalchemy import exists, or_
+    from sqlalchemy.orm import aliased
+    from .db import Ledger
+    if not batch_ids:
+        return set()
+    reversal = aliased(Ledger)
+    return set(s.scalars(select(BankStatementLine.batch_id).where(
+        BankStatementLine.batch_id.in_(sorted(batch_ids)), *window,
+        or_(BankStatementLine.ledger_id.is_(None),
+            exists().where(reversal.reversal_of == BankStatementLine.ledger_id))).distinct()))
+
+
 def earlier_waiting(s, batch, account, *, exclude_line_ids=()):
     """Bank movements dated before this statement's period that the book does not hold yet: lines of OTHER
     confirmed, source-ready statements of this card (see WaitingIndex). Read-only.
@@ -99,9 +119,9 @@ def earlier_waiting(s, batch, account, *, exclude_line_ids=()):
     # Only statements that carry the mark «ожидает сверки»: every path that leaves a line unaccounted marks its
     # statement, and the hold of pending bank debits covers exactly the marked ones — so no debit explains an
     # opening without being held. A missing mark can only shrink the set, i.e. refuse.
-    candidates = marked_batch_ids(s, account) & earlier
     window = (BankStatementLine.account_id == account.id, BankStatementLine.company_id == account.company_id,
               BankStatementLine.date >= account.opening_date, BankStatementLine.date < batch.period_from)
+    candidates = open_batch_ids(s, marked_batch_ids(s, account) & earlier, window)
     index, checked, excluded = WaitingIndex(), set(), set(exclude_line_ids)
     while candidates - checked:
         todo = sorted(candidates - checked)

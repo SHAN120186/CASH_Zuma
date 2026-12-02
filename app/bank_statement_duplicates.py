@@ -176,6 +176,18 @@ def duplicate_resolve(id: int, data: DuplicateResolution, request: Request):
         prior, prior_batch, entry = matches[0]
         if not hmac.compare_digest(data.token, _token(user, target, batch, prior, prior_batch, entry)):
             raise HTTPException(409, 'Данные изменились. Проверьте повтор заново.')
+        if target.include_in_daily:
+            # 2.45.0: the file holds this row more than once and the person picked the copy that carries the file's
+            # extra movement. A resolved repeat must be a row the file did NOT add to the bank turnover: the two
+            # identical rows change places, so one movement still waits whichever row was chosen.
+            sibling = s.scalar(select(BankStatementLine).where(
+                BankStatementLine.batch_id == batch.id, BankStatementLine.id != target.id,
+                BankStatementLine.fingerprint == target.fingerprint, BankStatementLine.include_in_daily.is_(False),
+                BankStatementLine.status == 'ambiguous_duplicate', BankStatementLine.ledger_id.is_(None))
+                .order_by(BankStatementLine.id).limit(1))
+            if sibling is not None:
+                target.occurrence, sibling.occurrence = sibling.occurrence, target.occurrence
+                sibling.include_in_daily = True
         target.ledger_id = entry.id
         target.status = 'duplicate'; target.uncertain = False; target.include_in_daily = False
         target.classification = prior.classification
