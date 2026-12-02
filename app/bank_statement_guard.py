@@ -110,7 +110,34 @@ def refresh_reconciliation_after_reversal(s, user, entry):
     refresh_batches(s, user, {entry.account_id, entry.to_account_id} - {None}, entry.date)
 
 
-def refresh_batches(s, user, account_ids, since, *, balances=None):
+def refresh_after_manual(s, user, accounts, day):
+    """2.44.0: an operation recorded by hand inside (or before the end of) a confirmed statement period changes the
+    book balance at its end; the marks of the bank account's statements ending on or after `day` are recomputed.
+    Nothing is read when no such statement exists (the ordinary case: an operation dated today)."""
+    ids = {account.id for account in accounts if account.kind == 'bank'}
+    if not ids:
+        return
+    touched = set(s.scalars(select(BankStatementBatch.account_id).where(
+        BankStatementBatch.status == 'committed', BankStatementBatch.source_ready.is_(True),
+        BankStatementBatch.account_id.in_(ids), BankStatementBatch.period_to >= day)))
+    if touched:
+        s.flush()
+        refresh_batches(s, user, touched, day)
+
+
+def settle_marks(s, user, account_id, since):
+    """2.44.0: after a line is accounted for again (a recheck, a match, a transfer link), recompute the marks «ожидает
+    сверки» the statements of the account ending on or after `since` ALREADY carry: a return to review raised them on
+    every later statement. A statement without a mark is not touched: this never raises a new one."""
+    marked = unreconciled_batch_ids(s)
+    wanted = [batch_id for batch_id in s.scalars(select(BankStatementBatch.id).where(
+        BankStatementBatch.status == 'committed', BankStatementBatch.source_ready.is_(True),
+        BankStatementBatch.account_id == account_id, BankStatementBatch.period_to >= since)) if batch_id in marked]
+    if wanted:
+        refresh_batches(s, user, {account_id}, since, only=set(wanted))
+
+
+def refresh_batches(s, user, account_ids, since, *, balances=None, only=None):
     """Recompute and store the marker of every committed, source-ready statement of these accounts ending on or
     after `since`. Returns {batch_id: summary}. Callers hold the shared write guard and have flushed their changes.
     `balances` optionally supplies the journal figures of _posting_summary from the same flushed state."""
@@ -124,6 +151,8 @@ def refresh_batches(s, user, account_ids, since, *, balances=None):
             BankStatementBatch.status == 'committed', BankStatementBatch.source_ready.is_(True),
             BankStatementBatch.account_id.in_(ids), BankStatementBatch.period_to >= since)
             .order_by(BankStatementBatch.period_from, BankStatementBatch.id)):
+        if only is not None and batch.id not in only:
+            continue
         account = get(s, Account, batch.account_id)
         lines = list(s.scalars(select(BankStatementLine).where(BankStatementLine.batch_id == batch.id)))
         summary = _posting_summary(s, batch, lines, account, [_line_data(line) for line in lines], scope='result',

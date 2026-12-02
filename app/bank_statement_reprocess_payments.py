@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from fastapi import HTTPException
 from sqlalchemy import select
 
+from .bank_statement_line_group import payee_inns, pays_inn
 from .bank_statement_models import BankStatementBatch, BankStatementLine
 from .bank_statement_request_number import (REQUEST_ID, PREDATES_APPROVAL, named_before_approval,
     number_matches, request_numbers)
@@ -61,14 +62,15 @@ def classify_reprocess_payments(s, batch, lines, account, user, context=None):
     all_lines = list(lines) + previous
 
     def pool(line):
-        return index.get((line.amount, line.correspondent_inn), ())
+        # 2.44.0: a payment through the treasury is addressed to the payee named in its purpose.
+        return [req for inn in sorted(payee_inns(line)) for req in index.get((line.amount, inn), ())]
     # All statuses, including hidden and already associated records, count
     # towards ambiguity, just as on the first statement import. The CF key
     # (2.40.0) adds approved requests named alone in the purpose, paid by the
     # bank not earlier than approval; a debit naming one before its approval
     # is never a candidate but still makes another line for it ambiguous.
-    pairs = {line.id: [req for req in pool(line) if line.direction == 'out' and line.correspondent_inn
-             and req.counterparty_inn == line.correspondent_inn and req.amount == line.amount
+    pairs = {line.id: [req for req in pool(line) if line.direction == 'out'
+             and pays_inn(line, req.counterparty_inn) and req.amount == line.amount
              and (req.due_date == line.date or number_matches(line, req))] for line in all_lines}
     reverse = Counter(req.id for values in pairs.values() for req in values)
     reverse.update(req.id for line in all_lines for req in pool(line) if named_before_approval(line, req))

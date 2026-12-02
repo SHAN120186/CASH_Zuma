@@ -127,7 +127,9 @@ class TransferLinkTests(SiteTests):
         result=self.link(item);self.assertEqual(result.status_code,200,result.text)
         listing=self.client.get('/api/bank-statements/reprocess/batches',headers=self.h)
         self.assertEqual(listing.status_code,200,listing.text)
-        self.assertIn(batch_id,[batch['id'] for batch in listing.json()['items']])
+        # 2.44.0: the link settles the statement's own mark at once (no empty recheck is needed); the mark of the
+        # earlier statement is not touched.
+        self.assertNotIn(batch_id,[batch['id'] for batch in listing.json()['items']])
         p=self.client.post(f'/api/bank-statements/{batch_id}/reprocess/preview',headers=self.h,json={})
         self.assertEqual(p.status_code,200,p.text);self.assertTrue(p.json()['full_reconciliation'],p.text)
         done=self.client.post(f'/api/bank-statements/{batch_id}/reprocess/commit',headers=self.h,

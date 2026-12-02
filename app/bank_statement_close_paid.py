@@ -40,6 +40,7 @@ from sqlalchemy import func, or_, select
 from .bank_account_move import _Journal, _flows
 from .bank_statement_api import _line_data, _posting_summary, _statement, _validate_bank_binding
 from .bank_statement_approved_debit import debit_predates_approval, payee_candidate
+from .bank_statement_line_group import payee_inns, pays_inn
 from .bank_statement_guard import accounted_line_ids, refresh_batches
 from .bank_statement_identity import bank_moves
 from .bank_statement_models import BankStatementBatch, BankStatementLine
@@ -383,7 +384,8 @@ def _rows(s, user, eligible, approved, visible, accounts, categories):
     unclassified = {c.id for c in categories if c.activity == 'unclassified'}
     for row in ready:
         line = row['_line']
-        if elsewhere[(row['currency'], line.amount, line.correspondent_inn)] - {row['account_id']}:
+        # 2.44.0: a payment through the treasury is addressed to the payee named in its purpose.
+        if any(elsewhere[(row['currency'], line.amount, inn)] - {row['account_id']} for inn in payee_inns(line)):
             row['status'], row['reason'] = 'blocked', OTHER_BANK
         elif row['kind'] == 'link' and row['from_category_id'] not in unclassified and str(row['ledger_id']) in allocated:
             # A person allocated this debit to the article as a separate expense (as in payment_guards).
@@ -414,7 +416,8 @@ def _rows(s, user, eligible, approved, visible, accounts, categories):
             group['_rows'][row['request_id']] = row
             if row['reason'] == OTHER_BANK:
                 # The request of another bank that made the choice manual is an alternative for the journal.
-                group['_others'].update(rid for account_id, rid in twins[(row['currency'], line.amount, line.correspondent_inn)]
+                group['_others'].update(rid for inn in sorted(payee_inns(line))
+                                        for account_id, rid in twins[(row['currency'], line.amount, inn)]
                                         if account_id != row['account_id'])
         else:
             if row['reason'] in MANUAL_REASONS:
@@ -505,7 +508,8 @@ def _stuck(s, accounts, hidden, approved, visible, categories, exclude):
                 or theirs.kind != 'bank'):
             continue
         numbers = request_numbers(row.purpose)
-        for req in index.get((entry.amount, row.correspondent_inn), ()):
+        # 2.44.0: a payment through the treasury is addressed to the payee named in its purpose.
+        for req in [req for inn in sorted(payee_inns(row)) for req in index.get((entry.amount, inn), ())]:
             if (req.account_id == entry.account_id or accounts[req.account_id].currency != theirs.currency
                     or entry.date < local_date(req.approved_at) or (numbers and numbers != {req.id})):
                 continue
@@ -520,7 +524,7 @@ def _stuck(s, accounts, hidden, approved, visible, categories, exclude):
         theirs = accounts.get(row.account_id)
         if (req is None or theirs is None or theirs.kind != 'bank' or req.account_id == row.account_id
                 or accounts[req.account_id].currency != theirs.currency or req.amount != row.amount
-                or req.counterparty_inn != row.correspondent_inn or row.date < local_date(req.approved_at)):
+                or not pays_inn(row, req.counterparty_inn) or row.date < local_date(req.approved_at)):
             continue
         add(req, row, None, 'review')
     return sorted(found.values(), key=lambda item: (item['date'], item['request_id']))[:LIMIT]

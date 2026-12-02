@@ -971,6 +971,11 @@ def edit_ledger(id:int,data:LedgerEditIn,request:Request):
             old.reference=data.reference;old.note=data.note
             log(s,u,'Изменены реквизиты операции','ledger',id,json.dumps({'before':before,'reason':data.reason},ensure_ascii=False))
             return {'id':old.id}
+        # 2.44.0: исправление нетронутой автоматической записи выписки «Не распределено» не оставляет её строку
+        # мёртвой: исправленная операция остаётся этим же движением банка (например, перевод на свой счёт) и строка
+        # связывается с ней, иначе строка возвращается на проверку. Строка с повтором в другой выписке — отказ.
+        from .bank_statement_suspense import relinked,suspense_line
+        waiting=suspense_line(s,old)
         if old.request_id or old.receipt_id:raise HTTPException(409,'Связанный платёж исправляется через сторно и исходный документ. Реквизиты можно изменить без изменения суммы.')
         # Correct an independent actual movement atomically: inverse + new movement.
         # The old amount, its attachments and audit trail remain inspectable.
@@ -984,12 +989,13 @@ def edit_ledger(id:int,data:LedgerEditIn,request:Request):
         if data.account_id==old.account_id and data.reference==old.reference:
             replacement_data=data.model_copy(update={'reference':f'CORR-{old.id}-{data.expected[:12]}'})
         replacement=post_ledger(s,u,replacement_data);s.flush()
+        if waiting is not None:relinked(s,u,waiting,old,replacement,inverse,data.reason)
         for account_id in {old.account_id,old.to_account_id,data.account_id,data.to_account_id}-{None}:
             account=get(s,Account,account_id);validate_running_balance(s,account);enforce_reservations_after_correction(s,account)
         log(s,u,'Исправлена операция','ledger',id,json.dumps({'before':before,'replacement_id':replacement.id,'reason':data.reason},ensure_ascii=False))
         return {'id':replacement.id}
 
-def reverse_ledger_entry(s,u,t,reason,allow_archived=False,*,defer_balance_checks=False):
+def reverse_ledger_entry(s,u,t,reason,allow_archived=False,*,defer_balance_checks=False,skip_reservations=False):
     id=t.id
     from .cash_funding import require_independent_ledger
     require_independent_ledger(s,t)
@@ -1017,7 +1023,9 @@ def reverse_ledger_entry(s,u,t,reason,allow_archived=False,*,defer_balance_check
         refresh_reconciliation_after_reversal(s,u,t)
     # The inverse entry is already included in the actual balance. Check
     # only the account losing money, with required=0, to avoid a second debit.
-    if not defer_balance_checks and t.kind in ('in','transfer'):
+    # skip_reservations (2.44.0): возврат на проверку автоматического поступления выписки — оно снова «ждёт», как
+    # до проведения, и резервы утверждённых заявок этому не мешают.
+    if not defer_balance_checks and not skip_reservations and t.kind in ('in','transfer'):
         reduced_account=t.to_account_id if t.kind=='transfer' else t.account_id
         enforce_reservations_after_correction(s,get(s,Account,reduced_account))
     log(s,u,'Сторно операции (исходная дата)','ledger',id,reason)
@@ -1036,7 +1044,12 @@ def reverse(id:int,data:ReverseIn,request:Request):
         conversion=conversion_by_ledger(s,t.id)
         if conversion is not None:
             return {'id':cancel_conversion(s,u,conversion,data.reason,t.id).id}
+        # 2.44.0: сторно нетронутой автоматической записи выписки «Не распределено» возвращает её строку на проверку
+        # (то же, что «Вернуть на проверку»), иначе строка осталась бы и не проведённой, и не видимой в списках.
+        from .bank_statement_suspense import returned,suspense_line
+        waiting=suspense_line(s,t)
         inv=reverse_ledger_entry(s,u,t,data.reason)
+        if waiting is not None:returned(s,u,waiting,t,inv,data.reason)
         return {'id':inv.id}
 
 class LedgerDeleteIn(ReverseIn):
@@ -1058,7 +1071,11 @@ def delete_ledger(id:int,data:LedgerDeleteIn,request:Request):
         if str(t.id) in registry:raise HTTPException(409,'Операция уже удалена.')
         before={k:str(getattr(t,k)) for k in ('account_id','to_account_id','category_id','kind','amount','date','counterparty','reference','note','request_id','receipt_id')}
         inv=s.scalar(select(Ledger).where(Ledger.reversal_of==t.id))
-        if inv is None:inv=reverse_ledger_entry(s,u,t,data.reason,allow_archived=True)
+        if inv is None:
+            from .bank_statement_suspense import returned,suspense_line
+            waiting=suspense_line(s,t)
+            inv=reverse_ledger_entry(s,u,t,data.reason,allow_archived=True)
+            if waiting is not None:returned(s,u,waiting,t,inv,data.reason)
         entry={'ids':[t.id,inv.id],'reason':data.reason,'deleted_by':u.id,'deleted_at':str(now()),'before':before}
         registry[str(t.id)]=entry
         row=get_setting(s,'ledger_deletions')
@@ -1501,6 +1518,8 @@ app.include_router(bank_period_coverage_router)
 app.include_router(bank_statement_router)
 from .bank_statement_rule_allocation import router as bank_statement_rule_allocation_router
 app.include_router(bank_statement_rule_allocation_router)
+from .bank_statement_suspense import router as bank_statement_suspense_router
+app.include_router(bank_statement_suspense_router)
 from .bank_statement_request_links import router as bank_statement_request_links_router
 app.include_router(bank_statement_request_links_router)
 from .bank_statement_close_paid import router as bank_statement_close_paid_router

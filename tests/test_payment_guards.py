@@ -73,10 +73,15 @@ class PaymentGuardTests(UnallocatedOutTests):
             self.assertEqual(refused.exception.status_code, 409)
             self.assertIn(f'операция № {entry.id}', refused.exception.detail)
             self.assertIn('Заявки, уже оплаченные банком', refused.exception.detail)
-            # Утверждена позже списания — это не та оплата.
+            # 2.44.0: утверждена позже списания — списание «На разбор» всё равно может быть этой оплатой
+            # (банк заплатил раньше): ручной факт отклоняется с подсказкой вернуть строку на проверку.
             req.approved_at = datetime.combine(lines[0].date + timedelta(days=1), datetime.min.time())
             s.flush()
-            self.assertIsNone(posted_statement_debit(s, req))
+            self.assertEqual(posted_statement_debit(s, req)[0].id, entry.id)
+            with self.assertRaises(HTTPException) as early:
+                refuse_posted_statement_debit(s, req)
+            self.assertIn('раньше утверждения заявки', early.exception.detail)
+            self.assertIn('Вернуть на проверку', early.exception.detail)
             req.approved_at = datetime.combine(lines[0].date - timedelta(days=1), datetime.min.time())
             # Списанию поставили статью — это другой расход, защита его больше не учитывает.
             ordinary = s.scalar(select(Category).where(Category.company_id == self.company, Category.type == 'outcome',

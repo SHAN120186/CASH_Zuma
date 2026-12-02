@@ -18,7 +18,7 @@ from .db import Category, Ledger, Receipt
 from .bank_statement_permissions import can_post_statement
 from .bank_statement_category_rules import RULE_METADATA, load_rules, resolve_rule
 from .security import perms_of
-from .services import day_start_balance, log, money, post_ledger
+from .services import day_start_balance, deleted_ledger_ids, log, money, post_ledger
 
 
 def opening_matches(s, batch, account):
@@ -67,13 +67,18 @@ def classify_incoming(s, batch, lines, account, user, income_category_id=None, u
     bank_rows = list(s.scalars(select(BankStatementLine).join(BankStatementBatch,
         BankStatementBatch.id == BankStatementLine.batch_id).where(
             BankStatementBatch.status == 'committed', BankStatementLine.account_id == account.id,
-            BankStatementLine.direction == 'in')))
+            BankStatementLine.batch_id != batch.id, BankStatementLine.direction == 'in')))
+    # The other lines of THIS statement are read below (`rest`), the same way for the first confirmation and for a
+    # recheck of a confirmed statement: its still open lines are never «prior» ones.
     prior_bank_rows = ([line for line in bank_rows if line.id not in current_ids]
                        + [line for line in lines if line.direction == 'in' and line.id not in candidate_ids])
     relevant_bank_rows = rows + prior_bank_rows
     bank_counts = Counter(_key(line) for line in relevant_bank_rows if line.correspondent_inn)
     document_counts = Counter((line.account_id, line.date, line.document_number)
                               for line in relevant_bank_rows if line.document_number)
+    # The same document of the same day in ANOTHER statement may be this movement after a bank correction.
+    foreign_documents = {(line.account_id, line.date, line.document_number)
+                         for line in relevant_bank_rows if line.document_number and line.batch_id != batch.id}
     receipts = list(s.scalars(select(Receipt).where(Receipt.account_id == account.id,
                                                    Receipt.status.in_(('expected', 'received')))))
     ledger = list(s.scalars(select(Ledger).where(or_(Ledger.account_id == account.id,
@@ -86,10 +91,47 @@ def classify_incoming(s, batch, lines, account, user, income_category_id=None, u
     # 2.42.0: every operation of a confirmed line group is linked, not only the one its lines point at.
     from .bank_statement_line_group import grouped_operations
     linked_ids |= grouped_operations(s, account.id, 'in')[0]
+    from .bank_statement_suspense import DOCUMENT, NO_INN, OWN_IN, PLAN_NEAR, TWIN_IN, released_ids
+    released = released_ids(ledger)
+    # 2.44.0: the classifier sees every credit of the statement, also when a confirmation passes only the lines it
+    # posts: the same counters and the same proofs as the check the person signed.
+    seen = {line.id for line in relevant_bank_rows}
+    rest = [line for line in s.scalars(select(BankStatementLine).where(
+        BankStatementLine.batch_id == batch.id, BankStatementLine.direction == 'in')) if line.id not in seen] if rows else []
+    # Counters cover the whole statement. A line of the statement that is still open is NOT a «prior» line (in the
+    # full check it is one of `rows`): only the lines already decided or posted are.
+    open_rest = [line for line in rest if line.status in CREDIT_STATUSES and line.ledger_id is None]
+    prior_bank_rows = prior_bank_rows + [line for line in rest if line not in open_rest]
+    bank_counts.update(_key(line) for line in rest if line.correspondent_inn)
+    document_counts.update((line.account_id, line.date, line.document_number) for line in rest if line.document_number)
+    # Receipts of this card no statement line accounts for: for a credit the program cannot name, one of them with
+    # the same amount on a neighbouring day may be this very movement recorded by hand.
+    from .bank_statement_other_card import WINDOW, linked_ledger_sides
+    amounts = {line.amount for line in rows}
+    gone = deleted_ledger_ids(s)
+    loose = [e for e in ledger if e.amount in amounts and e.reversal_of is None and e.id not in reversed_ids
+             and e.id not in released and e.id not in gone
+             and ((e.account_id == account.id and e.kind == 'in') or (e.to_account_id == account.id and e.kind == 'transfer'))]
+    explained = {key for key, side in linked_ledger_sides(s, [e.id for e in loose]) if side == 'in'} if loose else set()
+    explained |= {line.ledger_id for line in list(lines) + rest if line.ledger_id is not None}
+    loose = [e for e in loose if e.id not in explained]
+    # One receipt recorded by hand holds one line: the nearest by date among the open credits of the statement.
+    from .bank_statement_other_card import decided
+    twin_held = set()
+    open_credits = rows + open_rest
+    for e in sorted(loose, key=lambda item: (item.date, item.id)):
+        near = [line for line in open_credits if line.id not in twin_held and line.amount == e.amount
+                and line.date != e.date and abs((e.date - line.date).days) <= WINDOW]
+        if near:
+            twin_held.add(min(near, key=lambda line: (abs((e.date - line.date).days), line.line, line.id)).id)
 
     for line in rows:
         result = {'status': 'review', 'reason': '', 'category_id': None, 'receipt_id': None, 'ledger_id': None}
         decisions[line.id] = result
+        # 2.44.0: a doubt about WHAT the receipt is no longer keeps it on review: the money is in the bank, so it is
+        # posted «На разбор» (the article «Не распределено») with this hint. A doubt of double counting still does,
+        # and so does every doubt about an expected receipt: nothing attaches a plan to a posted line afterwards.
+        hint = ''
         if (not batch.source_ready or line.batch_id != batch.id or line.company_id != batch.company_id
                 or line.account_id != account.id):
             result['reason'] = 'Данные выписки или счёта требуют проверки.'; continue
@@ -103,21 +145,33 @@ def classify_incoming(s, batch, lines, account, user, income_category_id=None, u
             result['reason'] = 'Начальный остаток выписки не совпадает с остатком счёта сайта.'; continue
         if line.date < account.opening_date or line.date > today():
             result['reason'] = 'Дата поступления вне допустимого периода счёта.'; continue
+        if (line.account_id, line.date, line.document_number) in foreign_documents:
+            result['reason'] = 'Номер документа повторяется: нужна проверка поступления.'; continue
         if not batch.owner_inn or not line.correspondent_inn:
-            result['reason'] = 'Для распознавания нужен ИНН владельца и контрагента.'; continue
-        if line.correspondent_inn == batch.owner_inn:
-            result['reason'] = 'Операция со своим ИНН требует проверки перевода.'; continue
+            hint = NO_INN
+        elif line.correspondent_inn == batch.owner_inn:
+            hint = OWN_IN
         # A bank correction may change amount or INN and therefore the full
         # fingerprint. Reusing a document on the same date is ambiguous even
         # where the other fields differ; never assume it is an additional event.
-        if not line.document_number or document_counts[(line.account_id,line.date,line.document_number)] != 1:
-            result['reason'] = 'Номер документа повторяется: нужна проверка поступления.'; continue
+        # Every line of one validated statement is still a separate bank movement: it is posted «На разбор».
+        elif not line.document_number or document_counts[(line.account_id,line.date,line.document_number)] != 1:
+            hint = DOCUMENT
+        # A plan of the same payer and amount, expected or closed within a week: a person compares the line with it.
+        near_plan = any(r.inn == line.correspondent_inn and r.amount == line.amount
+                        and (r.status == 'expected' or abs((r.due_date-line.date).days) <= 7) for r in receipts if r.inn)
+        # A plan or a line without an INN cannot be compared by payer: any expected plan of the same amount (or one
+        # closed within a week) is enough for the wait — the twin of the debit rule about requests without an INN.
+        loose_plan = any(r.amount == line.amount and (not r.inn or not line.correspondent_inn)
+                         and (r.status == 'expected' or abs((r.due_date-line.date).days) <= 7) for r in receipts)
+        if hint and (near_plan or loose_plan):
+            result['reason'] = PLAN_NEAR; continue
 
         plans = [r for r in receipts if r.inn and r.inn == line.correspondent_inn
                  and r.amount == line.amount and r.due_date == line.date]
         if len(plans) > 1:
             result['reason'] = 'Несколько планов поступления совпадают с выпиской.'; continue
-        receipt = plans[0] if plans else None
+        receipt = plans[0] if plans and not hint else None
         # Distinct documents in a validated statement are separate movements,
         # even if the same customer sends equal amounts on the same day. But a
         # single expected plan cannot be assigned to two such movements.
@@ -129,10 +183,10 @@ def classify_incoming(s, batch, lines, account, user, income_category_id=None, u
             result['reason'] = 'Похожее поступление из прошлой выписки требует проверки.'; continue
         # An otherwise matching plan on a different date could be a late or
         # early receipt. Posting as unallocated would leave a false forecast.
-        if not receipt and any(r.inn == line.correspondent_inn and r.amount == line.amount
-                               and (r.status == 'expected' or abs((r.due_date-line.date).days) <= 7)
-                               for r in receipts if r.inn):
+        if not receipt and near_plan:
             result['reason'] = 'Похожий план поступления имеет другую дату: нужна проверка.'; continue
+        if hint and line.id in twin_held and not decided(line):
+            result['reason'] = TWIN_IN; continue
         if any(e.account_id == account.id and e.kind == 'in' and e.reference == line.document_number
                and (e.date != line.date or e.amount != line.amount) for e in ledger):
             result['reason'] = 'Номер документа уже есть в журнале с другими реквизитами.'; continue
@@ -142,7 +196,7 @@ def classify_incoming(s, batch, lines, account, user, income_category_id=None, u
             if other.ledger_id and other.status in ('auto_income_posted', 'income_matched')
             and other.date == line.date and other.amount == line.amount
             and other.document_number != line.document_number}
-        existing = [e for e in ledger if e.id not in linked_to_different_document
+        existing = [e for e in ledger if e.id not in linked_to_different_document and e.id not in released
                     and e.date == line.date and e.amount == line.amount
                     and ((e.account_id == account.id and e.kind == 'in')
                          or (e.to_account_id == account.id and e.kind == 'transfer'))]
@@ -170,7 +224,13 @@ def classify_incoming(s, batch, lines, account, user, income_category_id=None, u
             result['reason'] = 'План уже закрыт или отменён: проверьте операцию.'; continue
         # A manually entered bank transaction can have a mistaken ledger date.
         # Treat the same document or a nearby same-party amount as ambiguous.
+        # An operation another bank line with another document is proved to be (or a cancelled automatic row)
+        # is not this receipt recorded on a mistaken day.
+        proven_other = {other.ledger_id for other in prior_bank_rows
+                        if other.ledger_id and other.status in ('auto_income_posted', 'income_matched')
+                        and other.document_number != line.document_number}
         if any(e.account_id == account.id and e.kind == 'in' and e.amount == line.amount
+               and e.id not in released and e.id not in proven_other
                and e.date != line.date and (e.reference == line.document_number
                     or (abs((e.date-line.date).days) <= 7
                         and _normal_name(e.counterparty) == _normal_name(line.correspondent_name)))
@@ -179,6 +239,17 @@ def classify_incoming(s, batch, lines, account, user, income_category_id=None, u
         if any(e.reference == 'BANK-' + line.fingerprint and e.account_id == account.id for e in ledger):
             result['reason'] = 'Номер банковской операции уже занят и требует проверки.'; continue
         category_id = receipt.category_id if receipt else income_category_id
+        if hint:
+            # «На разбор» is always the technical article: neither a plan nor a rule decides for the person.
+            result['suspense_hint'] = hint
+            placeholder = category_id is not None and active_categories[category_id].activity == 'unclassified'
+            if category_id is None and unallocated:
+                result.update(status='income_candidate', category_source='unclassified')
+            elif placeholder:
+                result.update(status='income_candidate', category_id=category_id)
+            else:
+                result['reason'] = 'Для поступления не выбрана действующая статья.'
+            continue
         if not receipt and (category_id is None or active_categories[category_id].activity == 'unclassified'):
             rule = resolve_rule(rule_context, line, account)
             result.update(rule)
@@ -221,6 +292,8 @@ def approved_decision_matches(decision, approved, candidate_statuses, placeholde
         return False
     if decision.get('status') != approved.get('status'):
         return False
+    # The hint of a «На разбор» posting may change between the check and the confirmation (an earlier line of the
+    # same confirmation paid the request it pointed at): the decision to post is the same, the fresh hint is stored.
     if any(decision.get(key) != approved.get(key) for key in ('ledger_id','receipt_id','attach_receipt')):
         return False
     if decision.get('category_source') == 'bank_rule' or any(key in approved for key in RULE_METADATA):
@@ -278,7 +351,7 @@ def process_incoming(s, batch, lines, account, user, income_category_id=None, ap
                     line.ledger_id = entry.id
                     line.classification = 'receipt'
                     line.status = 'auto_income_posted'
-                    line.reason = ''
+                    line.reason = decision.get('suspense_hint') or ''
                     if decision.get('category_source') == 'bank_rule':
                         log(s, user, 'Применено правило статьи банковской выписки', 'bank_statement_line', line.id,
                             json.dumps({'rule_ids': decision['category_rule_ids'],

@@ -131,6 +131,7 @@ def apply_existing_allocation(id: int, data: AllocationConfirm, request: Request
         for row in ready:
             entry = s.get(Ledger, row['ledger_id'])
             entry.category_id = row['category_id']
+            s.get(BankStatementLine, row['line_id']).reason = ''  # 2.44.0: the article answers the hint of «На разбор»
             log(s, user, 'Назначена статья банковской операции по правилу', 'bank_statement_line', row['line_id'],
                 json.dumps({'ledger_id': entry.id, 'before_category_id': row['from_category_id'],
                     'category_id': entry.category_id, 'rule_ids': row['rule_ids'],

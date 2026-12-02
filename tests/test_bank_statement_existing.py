@@ -43,7 +43,7 @@ class ExistingOperationTests(IncomingTests):
             self.assertEqual(process_existing(s,batch,lines,account,user,True),{})
             self.assertEqual(len(list(s.scalars(select(Ledger)))),1)
 
-    def test_mismatch_reversal_already_linked_and_own_inn_are_not_linked(self):
+    def test_mismatch_reversal_and_missing_inn_are_not_linked_and_own_inn_is(self):
         with unit(True) as s:
             batch,lines,account,user,cat=self.prepared(s,status='committed')
             entry=self.existing(s,lines[0],account,user,cat)
@@ -57,9 +57,13 @@ class ExistingOperationTests(IncomingTests):
             s.add(reverse);s.flush()
             self.assertEqual(classify_existing(s,batch,lines,account,user,True)[lines[0].id]['status'],'review')
             s.delete(reverse);s.flush()
-            lines[0].correspondent_inn=batch.owner_inn
+            lines[0].correspondent_inn=''
             self.assertEqual(classify_existing(s,batch,lines,account,user,True)[lines[0].id]['status'],'review')
             self.assertEqual(process_existing(s,batch,lines,account,user,True),{})
+            # 2.44.0: the company's own INN is no obstacle to an exact link (same document, day, amount, name).
+            lines[0].correspondent_inn=batch.owner_inn
+            decision=classify_existing(s,batch,lines,account,user,True)[lines[0].id]
+            self.assertEqual((decision['status'],decision['ledger_id']),('other_matched_candidate',entry.id))
 
     def test_two_rows_or_previous_link_cannot_claim_same_ledger(self):
         with unit(True) as s:

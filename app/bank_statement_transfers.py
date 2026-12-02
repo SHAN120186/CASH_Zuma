@@ -151,4 +151,9 @@ def transfer_link(id: int, data: TransferLink, request: Request):
         log(s, user, 'Связан банковский перевод', 'bank_statement_line', line.id,
             json.dumps({'ledger_id': entry.id, 'other_account_id': other.id,
                         'account_confirmed': confirmed, 'reason': data.reason}, ensure_ascii=False))
+        # 2.44.0: the line is accounted for again: the marks «ожидает сверки» of this and of the later statements
+        # of the account are recomputed at once (a line returned to review had raised them).
+        from .bank_statement_guard import settle_marks
+        s.flush()
+        settle_marks(s, user, account.id, line.date)
         return {'status': line.status, 'line_id': line.id, 'ledger_id': entry.id}

@@ -84,7 +84,9 @@ def classify_existing(s, batch, lines, account, user, opening_ok):
         if line.request_id or REQUEST_NUMBER.search(line.purpose or '') or (
                 line.direction == 'out' and SWIFT_COMMISSION.search(line.purpose or '')):
             result['reason'] = 'Операция относится к заявке или комиссии.'; continue
-        if not batch.owner_inn or not line.correspondent_inn or line.correspondent_inn == batch.owner_inn:
+        # 2.44.0: the company's own INN is no obstacle to this link. It never creates money: the row must already be
+        # in the journal with this very document, day, amount, direction and name (a transfer is never linked here).
+        if not batch.owner_inn or not line.correspondent_inn:
             result['reason'] = 'Возможный собственный перевод требует проверки.'; continue
         if not line.document_number or not line.correspondent_name or doc_counts[_document_key(line)] != 1:
             result['reason'] = 'Номер документа повторяется или не заполнен.'; continue

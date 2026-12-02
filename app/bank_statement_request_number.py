@@ -24,8 +24,10 @@ def request_numbers(purpose):
 
 def names_request(line, req):
     """The debit names only this approved request and has its payee INN and amount."""
+    # 2.44.0: a payment through the treasury names its payee in the purpose (imported here: no import cycle).
+    from .bank_statement_line_group import pays_inn
     return bool(req.status == 'approved' and req.approved_at is not None and line.direction == 'out'
-                and line.correspondent_inn and req.counterparty_inn == line.correspondent_inn
+                and line.correspondent_inn and pays_inn(line, req.counterparty_inn)
                 and req.amount == line.amount and request_numbers(line.purpose) == {req.id})
 
 

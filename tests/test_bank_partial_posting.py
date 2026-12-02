@@ -13,6 +13,24 @@ from app.services import account_balance, post_ledger
 
 
 class PartialPostingTests(AutoBankIntegrationTests):
+    # 2.44.0: a debit nobody can name is posted «На разбор», so it no longer waits. The line that waits in these tests
+    # is a doubt of double counting: the same amount is already recorded by hand on another bank card of the company.
+    twin = True
+
+    def setUp(self):
+        super().setUp()
+        if not self.twin:
+            return
+        with unit(True) as s:
+            user = s.scalar(select(User).where(User.username == 'admin'))
+            day = date.fromisoformat(self.date)
+            other = Account(company_id=self.company, name='Synthetic other bank card', kind='bank', currency='UZS',
+                            opening=100000000, opening_date=day, created_by=user.id)
+            s.add(other);s.flush()
+            s.add(Ledger(account_id=other.id, category_id=self.cat, kind='out', amount=5000, date=day,
+                         counterparty='Synthetic own uncertain movement', reference='SYNTH-TWIN-OTHER-CARD',
+                         note='Synthetic manual record on another bank card', creator_id=user.id))
+
     def partial_statement(self, include_payment=False):
         raw = self.statement(include_payment)
         day = date.fromisoformat(self.date).strftime('%d.%m.%Y')
@@ -65,7 +83,7 @@ class PartialPostingTests(AutoBankIntegrationTests):
         self.assertEqual(data['posting_summary']['posted'], summary['ready'])
         self.assert_hold(5000)
         with unit() as s:
-            self.assertEqual(len(list(s.scalars(select(Ledger)))), 2)
+            self.assertEqual(len(list(s.scalars(select(Ledger).where(Ledger.account_id == self.acc)))), 2)
             self.assertEqual(account_balance(s, s.get(Account, self.acc)), 100018000)
             pending = s.scalar(select(BankStatementLine).where(BankStatementLine.document_number == 'PENDING-OWN'))
             self.assertEqual((pending.status, pending.ledger_id), ('review', None))
@@ -74,13 +92,13 @@ class PartialPostingTests(AutoBankIntegrationTests):
         self.assertEqual(retry.json()['posted'], 0)
         self.assertFalse(retry.json()['full_reconciliation'])
         self.assert_hold(5000)
-        with unit() as s:self.assertEqual(len(list(s.scalars(select(Ledger)))), 2)
+        with unit() as s:self.assertEqual(len(list(s.scalars(select(Ledger).where(Ledger.account_id == self.acc)))), 2)
 
     def test_legacy_confirmation_does_not_broaden_and_signed_reprocess_posts_verified_subset(self):
         checked = self.partial_preview()
         legacy = self.confirmed(checked, token=False)
         self.assertEqual(legacy.status_code, 200, legacy.text)
-        with unit() as s:self.assertEqual(len(list(s.scalars(select(Ledger)))), 0)
+        with unit() as s:self.assertEqual(len(list(s.scalars(select(Ledger).where(Ledger.account_id == self.acc)))), 0)
         self.assert_hold(7000)
         recheck = self.recheck(checked['id'])
         self.assertTrue(recheck['posting_summary']['partial_allowed'])
@@ -111,7 +129,7 @@ class PartialPostingTests(AutoBankIntegrationTests):
             s.info['company_id'] = self.company
             self.assertEqual(unreconciled_statements(s, s.get(Account, self.acc)), [])
             self.assertEqual(account_balance(s, s.get(Account, self.acc)), 100013000)
-            self.assertEqual(len(list(s.scalars(select(Ledger)))), 3)
+            self.assertEqual(len(list(s.scalars(select(Ledger).where(Ledger.account_id == self.acc)))), 3)
 
     def test_late_budget_rejection_keeps_failed_fee_pending_without_rolling_back_verified_receipt(self):
         self.budget('10', mode='hard')
@@ -123,7 +141,7 @@ class PartialPostingTests(AutoBankIntegrationTests):
         self.assertEqual(data['posting_summary']['pending'], {'count': 2, 'credit_total': '0.00', 'debit_total': '70.00'})
         self.assertEqual(data['posting_summary']['posted']['credit_total'], '200.00')
         self.assert_hold(7000)
-        with unit() as s:self.assertEqual(len(list(s.scalars(select(Ledger)))), 1)
+        with unit() as s:self.assertEqual(len(list(s.scalars(select(Ledger).where(Ledger.account_id == self.acc)))), 1)
 
     def test_unexplained_ledger_difference_blocks_partial_and_a_late_difference_rolls_back_selected_subset(self):
         checked = self.partial_preview()
@@ -141,7 +159,7 @@ class PartialPostingTests(AutoBankIntegrationTests):
         self.assertFalse(result.json()['full_reconciliation'])
         self.assertEqual(result.json()['posting_summary']['posted']['count'], 0)
         with unit() as s:
-            self.assertEqual(len(list(s.scalars(select(Ledger)))), 0)
+            self.assertEqual(len(list(s.scalars(select(Ledger).where(Ledger.account_id == self.acc)))), 0)
             self.assertEqual(len(list(s.scalars(select(Category).where(Category.activity == 'unclassified')))), 0)
         self.assert_hold(7000)
 
@@ -160,7 +178,7 @@ class PartialPostingTests(AutoBankIntegrationTests):
         result = self.confirmed(checked, self.cat)
         self.assertEqual(result.status_code, 200, result.text)
         self.assertEqual(result.json()['posting_summary']['posted']['count'], 0)
-        with unit() as s:self.assertEqual(len(list(s.scalars(select(Ledger)))), 1)
+        with unit() as s:self.assertEqual(len(list(s.scalars(select(Ledger).where(Ledger.account_id == self.acc)))), 1)
         self.assert_hold(7000)
 
     def test_history_counts_only_active_created_rows_and_keeps_reversed_receipt_pending(self):

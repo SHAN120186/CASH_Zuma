@@ -205,8 +205,11 @@ def _classify_charge(s, batch, line, account, category_id, user, opening_ok,
         Ledger.account_id == account.id, Ledger.kind == 'out', Ledger.date == line.date,
         ((Ledger.amount == line.amount) | (Ledger.reference == line.document_number)),
         Ledger.reversal_of.is_(None))
+    # 2.44.0: the automatic «Не распределено» row cancelled by «Вернуть на проверку» is not such an operation.
+    from .bank_statement_suspense import is_released_reference
     possible = [entry for entry in (context['ledger'] if context is not None else s.scalars(ledger_query))
         if entry.date == line.date and (entry.amount == line.amount or entry.reference == line.document_number)
+        if not is_released_reference(entry.reference)
         if entry.id not in linked_other or entry.reference == line.document_number]
     if possible:
         if len(possible) != 1:

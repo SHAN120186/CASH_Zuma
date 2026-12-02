@@ -29,7 +29,16 @@ def treasury_account(line, req):
 
 
 def payee_candidate(line, req, draft):
-    return bool(line.correspondent_inn and (req.counterparty_inn == line.correspondent_inn
+    # 2.44.0: the payee of a treasury payment is the INN named in its purpose (owner decision 01.12.2026).
+    from .bank_statement_line_group import pays_inn
+    if not req.counterparty_inn:
+        # A request without an INN (a foreign payee): a person may choose it only for the very same name — not in a
+        # draft (the link would be dropped at the next check) and not for a debit before the approval (that route
+        # needs the payee's INN).
+        name = ' '.join((req.counterparty or '').casefold().split())
+        return (not draft and not debit_predates_approval(line, req) and bool(name)
+                and name == ' '.join((line.correspondent_name or '').casefold().split()))
+    return bool(line.correspondent_inn and (pays_inn(line, req.counterparty_inn)
                 or (not draft and debit_predates_approval(line, req) and treasury_account(line, req))))
 
 
@@ -86,11 +95,23 @@ def check_early_debit(s, line, req, confirmed_day, *, draft=False):
     markers = {int(value) for value in REQUEST_ID.findall(line.purpose)}
     if markers and markers != {req.id}:
         raise HTTPException(409, 'В платёжке указан другой номер заявки.')
-    if not markers and s.scalar(select(PaymentRequest.id).where(PaymentRequest.id != req.id,
+    if not markers:
+        rivals = list(s.scalars(select(PaymentRequest).where(PaymentRequest.id != req.id,
             PaymentRequest.account_id == account.id, PaymentRequest.amount == req.amount,
             PaymentRequest.counterparty_inn == req.counterparty_inn,
-            PaymentRequest.status.in_(('approved', 'paid'))).limit(1)):
-        raise HTTPException(409, 'По сумме и получателю найдено несколько заявок.')
+            PaymentRequest.status.in_(('approved', 'paid')))))
+        # 2.44.0: a paid request whose payment another bank line (or a confirmed line group) already proves is not a
+        # rival for this debit — a regular payee is paid the same amount again and again.
+        paid = [item.id for item in rivals if item.status == 'paid']
+        proven = set(s.scalars(select(BankStatementLine.request_id).join(BankStatementBatch).where(
+            BankStatementBatch.status == 'committed', BankStatementLine.id != line.id,
+            BankStatementLine.request_id.in_(paid),
+            BankStatementLine.status.in_(('auto_paid', 'paid_match', 'manual_paid', 'manual_match', 'historical_request_paid'))))) if paid else set()
+        if paid:
+            from .bank_statement_line_group import grouped_operations
+            proven |= grouped_operations(s)[1]
+        if any(item.status != 'paid' or item.id not in proven for item in rivals):
+            raise HTTPException(409, 'По сумме и получателю найдено несколько заявок.')
     if s.scalar(select(Ledger.id).where(Ledger.request_id == req.id).limit(1)):
         raise HTTPException(409, 'В журнале уже существует операция этой заявки.')
     collision = s.scalar(select(BankStatementLine.id).join(BankStatementBatch).where(

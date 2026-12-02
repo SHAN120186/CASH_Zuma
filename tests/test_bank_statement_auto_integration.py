@@ -5,6 +5,7 @@ from datetime import date, timedelta
 from sqlalchemy import select
 
 from tests.test_site import SiteTests
+from app.bank_statement_suspense import REQUEST
 from app.db import Account, Audit, Budget, Category, Company, Ledger, PaymentRequest, Setting, User, engine, now, unit
 from app.bank_statement_models import BankStatementBatch
 from app.bank_statement_guard import set_statement_reconciliation, unreconciled_statements
@@ -150,7 +151,7 @@ class AutoBankIntegrationTests(SiteTests):
         self.assertEqual(result.status_code,409,result.text)
         with unit() as s:self.assertEqual(len(list(s.scalars(select(Ledger)))),0)
 
-    def test_unresolved_outgoing_never_inflates_available_cash(self):
+    def test_unclear_outgoing_is_posted_to_sort_and_never_inflates_available_cash(self):
         raw=self.statement(False).replace('00011 Погаш. ком. SWIFT - synthetic'.encode('cp1251'),
                                           b'Synthetic outgoing awaiting verification')
         response=self.preview(raw,self.cat); self.assertEqual(response.status_code,200,response.text)
@@ -159,11 +160,13 @@ class AutoBankIntegrationTests(SiteTests):
         with unit() as s:
             entries=list(s.scalars(select(Ledger)))
             self.assertTrue(any(entry.kind=='in' for entry in entries))
-            # Verified credits post, while the unresolved debit is held back
-            # from spendable funds rather than silently treated as income.
+            # 2.44.0: the debit to the company's own INN is posted «На разбор»: the money left the bank, so it is in
+            # the book at once (nothing waits, nothing is held) and the book equals the bank closing balance.
+            self.assertTrue(any(entry.kind=='out' and entry.amount==2000 for entry in entries))
             state=funds_state(s,s.get(Account,self.acc),date.fromisoformat(self.date))
-            self.assertEqual(state['bank_pending_debits'],2000)
-            self.assertLessEqual(state['available'],100018000)
+            self.assertEqual(state['bank_pending_debits'],0)
+            self.assertEqual(state['available'],100018000)
+            self.assertEqual(account_balance(s,s.get(Account,self.acc)),100018000)
 
     def test_fee_rejected_by_budget_keeps_credit_but_holds_unposted_debit(self):
         self.budget('0',mode='hard')
@@ -194,26 +197,26 @@ class AutoBankIntegrationTests(SiteTests):
             self.assertEqual(entries[0].reference,'SYN-OTHER')
             self.assertEqual(account_balance(s,s.get(Account,self.acc)),99995000)
 
-    def test_exact_approved_payment_posts_once_when_another_debit_needs_review(self):
+    def test_exact_approved_payment_posts_once_next_to_a_debit_posted_to_sort(self):
         rid=self.approved()
-        # The other debit has the company INN and may be an internal transfer.
+        # The other debit has the company INN and may be an internal transfer: since 2.44.0 it is posted «На разбор».
         raw=self.statement(external=True).replace(b'<td>300000005</td>',b'<td>300000001</td>')
         response=self.payment_preview(raw,self.cat);self.assertEqual(response.status_code,200,response.text)
-        p=response.json();self.assertFalse(p['full_reconciliation'])
+        p=response.json();self.assertTrue(p['full_reconciliation'])
         self.assertIn('auto_pay_candidate',[r['status'] for r in p['rows']])
         result=self.payment_confirmed(p,self.cat);self.assertEqual(result.status_code,200,result.text)
-        self.assertFalse(result.json()['full_reconciliation'])
-        self.assertEqual((result.json()['auto_paid'],result.json()['auto_income'],result.json()['auto_fee']),(1,1,1))
+        self.assertTrue(result.json()['full_reconciliation'])
+        self.assertEqual((result.json()['auto_paid'],result.json()['auto_income'],result.json()['auto_fee'],result.json()['auto_outgoing']),(1,1,1,1))
         with unit() as s:
             entries=list(s.scalars(select(Ledger)))
-            self.assertEqual(len(entries),3)
+            self.assertEqual(len(entries),4)
             payment=next(entry for entry in entries if entry.request_id==rid)
             self.assertEqual((payment.kind,payment.amount),('out',60000))
             self.assertEqual(s.get(PaymentRequest,rid).status,'paid')
-            self.assertEqual(account_balance(s,s.get(Account,self.acc)),99958000)
+            self.assertEqual(account_balance(s,s.get(Account,self.acc)),99950500)  # the bank closing balance
             self.assertEqual(funds_state(s,s.get(Account,self.acc),date.fromisoformat(self.date))['available'],99950500)
         self.assertEqual(self.payment_confirmed(p,self.cat).status_code,409)
-        with unit() as s:self.assertEqual(len(list(s.scalars(select(Ledger)))),3)
+        with unit() as s:self.assertEqual(len(list(s.scalars(select(Ledger)))),4)
 
     def test_closing_mismatch_cannot_leak_an_exact_approved_payment(self):
         rid=self.approved()
@@ -246,8 +249,12 @@ class AutoBankIntegrationTests(SiteTests):
         try:
             fin=self.preview(raw,self.cat,client=finance,headers=fh)
             self.assertEqual(fin.status_code,200,fin.text)
-            self.assertFalse(fin.json()['full_reconciliation'])
+            # Without the payer right the request is not paid; since 2.44.0 its bank debit is still recorded
+            # («На разбор», to be linked to the request by the payer), so the statement reconciles.
+            self.assertTrue(fin.json()['full_reconciliation'])
             self.assertNotIn('auto_pay_candidate',[r['status'] for r in fin.json()['rows']])
+            pay_row=next(r for r in fin.json()['rows'] if r['document_number']=='PAY001')
+            self.assertEqual((pay_row['status'],pay_row['suspense_hint'],pay_row.get('request_id')),('outgoing_candidate',REQUEST,None))
             book=self.preview(raw,self.cat,client=accountant,headers=ah)
             self.assertEqual(book.status_code,200,book.text)
             self.assertTrue(book.json()['full_reconciliation'])
@@ -441,7 +448,9 @@ class AutoBankIntegrationTests(SiteTests):
         response=self.preview(self.statement(False,external=True),self.cat)
         self.assertEqual(response.status_code,200,response.text)
         p=response.json(); external=next(r for r in p['rows'] if r['document_number']=='OTH001')
-        self.assertEqual(external['status'],'review')
+        # 2.44.0: a request that is not approved cannot be linked later, so its debit waits as before —
+        # it never gets an article by itself and the approval flow is not bypassed.
+        self.assertEqual((external['status'],external.get('suspense_hint')),('review',None))
         self.assertFalse(p['full_reconciliation'])
         result=self.confirmed(p,self.cat); self.assertEqual(result.status_code,200,result.text)
         self.assertFalse(result.json()['full_reconciliation'])
@@ -489,21 +498,25 @@ class AutoBankIntegrationTests(SiteTests):
             self.assertEqual(len(list(s.scalars(select(Ledger)))),3)
             self.assertEqual(account_balance(s,s.get(Account,self.acc)),100010500)
 
-    def test_accountant_posts_verified_credit_and_holds_unresolved_transfer(self):
+    def test_accountant_posts_verified_credit_and_an_unclear_transfer_to_sort(self):
         client,headers=self.accountant
         raw=self.statement(False,external=True).replace(b'<td>300000005</td>',b'<td>300000001</td>')
         preview=self.preview(raw,self.cat,client,headers)
         self.assertEqual(preview.status_code,200,preview.text)
-        self.assertFalse(preview.json()['full_reconciliation'])
+        self.assertTrue(preview.json()['full_reconciliation'])
         done=self.confirmed(preview.json(),self.cat,client,headers)
         self.assertEqual(done.status_code,200,done.text)
-        self.assertFalse(done.json()['full_reconciliation'])
+        self.assertTrue(done.json()['full_reconciliation'])
         with unit() as s:
+            s.info['company_id']=self.company
             entries=list(s.scalars(select(Ledger)))
             self.assertTrue(any(entry.kind=='in' and entry.amount==20000 for entry in entries))
-            self.assertFalse(any(entry.kind=='out' and entry.amount==7500 for entry in entries))
-            self.assertLessEqual(funds_state(s,s.get(Account,self.acc),date.fromisoformat(self.date))['available'],100010500)
-            self.assertTrue(unreconciled_statements(s,s.get(Account,self.acc)))
+            # 2.44.0: the payer's confirmation records the debit to the company's own INN as an expense
+            # «Не распределено» (never as a transfer): the book equals the bank and nothing waits.
+            own=next(entry for entry in entries if entry.kind=='out' and entry.amount==7500)
+            self.assertEqual((own.to_account_id,s.get(Category,own.category_id).activity),(None,'unclassified'))
+            self.assertEqual(funds_state(s,s.get(Account,self.acc),date.fromisoformat(self.date))['available'],100010500)
+            self.assertEqual(unreconciled_statements(s,s.get(Account,self.acc)),[])
 
     def test_accountant_fee_choice_does_not_replace_company_setting(self):
         client,headers=self.accountant

@@ -61,6 +61,22 @@ def treasury_repeats(line, inn, reference):
     return payee == inn
 
 
+def payee_inns(line):
+    """Every INN a debit may pay (2.44.0, also the ordinary statement import): the correspondent, and for a payment
+    through the State Treasury single account the payee named in its purpose. A placeholder payee names nobody."""
+    result = {(line.correspondent_inn or '').strip()}
+    payee = treasury_payee(line)
+    if payee is not None and payee != PLACEHOLDER_INN:
+        result.add(payee)
+    result.discard('')
+    return result
+
+
+def pays_inn(line, inn):
+    """The debit is addressed to `inn`: by its correspondent or by the payee of its treasury purpose."""
+    return bool(inn) and inn in payee_inns(line)
+
+
 # ---------------------------------------------------------------- group metadata
 
 def _ids(value):

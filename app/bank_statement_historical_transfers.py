@@ -121,11 +121,14 @@ def _no_existing_movement(s, line, source, destination):
     references = {'BANK-' + line.fingerprint}
     if line.document_number:
         references.add(line.document_number)
-    existing = s.scalar(select(Ledger.id).where(Ledger.account_id == source.id,
+    # 2.44.0: the automatic «Не распределено» row cancelled by «Вернуть на проверку» is not such a movement.
+    from .bank_statement_suspense import is_released_reference
+    existing = [reference for reference in s.scalars(select(Ledger.reference).where(Ledger.account_id == source.id,
         or_(Ledger.reference.in_(references),
             (Ledger.kind == 'out') & (Ledger.date == line.date) & (Ledger.amount == line.amount),
             (Ledger.kind == 'transfer') & (Ledger.to_account_id == destination.id) & (Ledger.amount == line.amount)
-            & (Ledger.date >= line.date - timedelta(days=7)) & (Ledger.date <= line.date + timedelta(days=7)))).limit(1))
+            & (Ledger.date >= line.date - timedelta(days=7)) & (Ledger.date <= line.date + timedelta(days=7)))))
+        if not is_released_reference(reference)]
     if existing:
         # Reversed/deleted movements are deliberately included. Recreating an
         # old bank fact after a correction requires a separate reviewed action.
