@@ -622,7 +622,7 @@ test('overview warns on unreconciled accounts in selected currency and links to 
  const api=async url=>url.startsWith('/api/accounts')||url.startsWith('/api/budgets')?[]:url.startsWith('/api/requests')||url.startsWith('/api/ledger')?{items:[],total:0}:{};let destination;
  const view=mount(overview,{api,companyId:1,currency:'UZS',today:'2026-10-30',has:p=>['view','ledger'].includes(p),canDecide:()=>false,onGo:value=>{destination=value}});t.after(view.unmount);await settle();
  view.state.s.activeAccounts=[{id:1,currency:'USD',unreconciled_statements:2},{id:2,currency:'UZS',unreconciled_statements:0}];await settle();assert.doesNotMatch(text(view.container),/Остаток сайта не сверен/);
- view.state.s.activeAccounts[1].unreconciled_statements=1;await settle();assert.match(text(view.container),/Остаток сайта не сверен с банком/);assert.match(text(view.container),/ручные оплаты.*временно заблокированы/);
+ view.state.s.activeAccounts[1].unreconciled_statements=1;await settle();assert.match(text(view.container),/Остаток сайта не сверен с банком/);assert.match(text(view.container),/в выписках этого счёта есть строки на проверке/);
  const button=find(view.container,node=>node.tag==='button'&&text(node).includes('Перейти к операциям'));assert.ok(button);button.props.onClick();assert.equal(destination,'ledger');
  view.state.s.activeAccounts[1].unreconciled_statements=0;await settle();assert.doesNotMatch(text(view.container),/Остаток сайта не сверен/);
 });

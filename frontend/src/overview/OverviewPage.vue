@@ -395,7 +395,7 @@ const signedLedger = t => (t.kind === 'out' ? -1 : t.kind === 'in' ? 1 : 0) * (t
   </section>
 
   <div v-if="!requestsOnly && hasUnreconciledBalance" class="ov-reconciliation-warning" role="alert">
-   <span>{{tx('Остаток сайта не сверен с банком; ручные оплаты по этому счёту временно заблокированы до сверки выписки.')}}</span>
+   <span>{{tx('Остаток сайта не сверен с банком: в выписках этого счёта есть строки на проверке.')}}</span>
    <button v-if="has('ledger')" type="button" class="secondary tiny" @click="emit('go', 'ledger')">{{tx('Перейти к операциям')}}</button>
    <button v-else type="button" class="secondary tiny" @click="emit('go', 'accounts')">{{tx('Перейти к счетам')}}</button>
   </div>

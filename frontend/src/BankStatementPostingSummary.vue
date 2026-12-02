@@ -37,8 +37,9 @@ const carried=computed(()=>typeof props.summary?.carried==='string'?toCents(prop
   </dl>
   <p v-if="pendingDebit!==null && pendingDebit>0" class="posting-hold">{{tx(result?N_('Из доступных средств удерживается {amount} {currency} спорных списаний. Поступления на проверке не дают денег для оплаты.'):N_('После проведения из доступных средств будет удерживаться {amount} {currency} спорных списаний. Поступления на проверке не дают денег для оплаты.'),{amount:money(summary.pending.debit_total),currency})}}</p>
   <p v-if="summary.blocking_reason" class="error" role="alert">{{tx(summary.blocking_reason)}}</p>
-  <p v-if="carried!==null && carried!==0" class="sub" role="status">{{tx('Остаток по учёту отличается от банка на строки прошлых выписок, которые ждут проверки: {amount} {currency}. Счёт сверится с банком, когда их разберут.',{amount:formatCents(Math.abs(carried),currency),currency})}}</p>
-  <p v-if="result && !fullReconciliation && !(summary.pending.count===0 && carried)" class="error" role="alert">{{tx('Счёт остаётся несверенным: в выписке есть строки на проверке.')}}</p>
+  <p v-if="carried!==null && carried!==0" class="sub" role="status">{{summary.partial_allowed===true ? tx('Остаток по учёту отличается от банка на строки прошлых выписок, которые ждут проверки: {amount} {currency}. Счёт сверится с банком, когда их разберут.',{amount:formatCents(Math.abs(carried),currency),currency}) : tx('Остаток по учёту отличается от банка на строки прошлых выписок, которые ждут проверки: {amount} {currency}.',{amount:formatCents(Math.abs(carried),currency),currency})}}</p>
+  <p v-if="result && !fullReconciliation && summary.pending.count>0" class="error" role="alert">{{tx('Счёт остаётся несверенным: в выписке есть строки на проверке.')}}</p>
+  <p v-else-if="result && !fullReconciliation && !(carried && summary.partial_allowed===true)" class="error" role="alert">{{tx('Счёт остаётся несверенным: остаток по учёту не равен банку.')}}</p>
  </section>
 </template>
 
