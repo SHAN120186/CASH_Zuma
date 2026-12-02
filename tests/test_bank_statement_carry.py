@@ -371,6 +371,81 @@ class CarryTests(SuspenseTests):
     def test_second_of_two_identical_rows_resolved_as_the_repeat(self):
         self.identical_rows(1)
 
+    def test_later_statement_is_marked_again_when_the_waiting_lines_stop_netting_to_zero(self):
+        # S1: a debit 50.00 waits and a receipt 50.00 is posted; S2 is posted over the debit (marked, «only waits»).
+        first = self.loaded(self.built([dict(OWN, doc='WAIT1', debit='50.00'), dict(BUYER, doc='INC1', credit='50.00')],
+                                       day_from=self.day(-2)))            # bank closing 1 000 000.00, book 1 000 050.00
+        second = self.second(opening='1000000.00')
+        self.assertEqual((self.marked(), self.waiting_only()), ([first['id'], second['id']], [second['id']]))
+        # The receipt is returned to review: a debit and a receipt of 50.00 wait, S2's book equals the bank again.
+        item = next(i for i in self.client.get('/api/bank-statements/income-unallocated', headers=self.h).json()['items']
+                    if i['document_number'] == 'INC1')
+        self.assertEqual(self.release(item).status_code, 200)
+        self.assertEqual((self.marked(), self.book()), ([first['id']], 100030000))
+        # The recheck of S1 posts the receipt again: S2 differs from the bank by the waiting debit — marked again.
+        done = self.reprocess(first['id'], self.recheck(first['id']))
+        self.assertEqual((done.status_code, done.json()['posted']), (200, 1))
+        self.assertEqual((self.marked(), self.waiting_only()), ([first['id'], second['id']], [second['id']]))
+        self.assert_hold(5000)
+
+    def test_statement_with_half_of_a_net_zero_pair_is_not_deleted_from_under_a_later_one(self):
+        # A receipt of 50.00 waits in E1 and a debit of 50.00 waits in E2: the next statement opens exactly, but
+        # only because BOTH wait. E2 cannot be deleted from under it (the difference would lose its explanation
+        # as soon as the receipt is resolved).
+        with unit(True) as s:
+            user = s.scalar(select(User).where(User.username == 'admin'))
+            income = s.scalar(select(Category.id).where(Category.company_id == self.company, Category.type == 'income'))
+            s.add(Receipt(account_id=self.acc, category_id=income, counterparty='Synthetic Buyer', inn='', amount=5000,
+                          due_date=self.day(-3), status='expected', creator_id=user.id))
+        self.loaded(self.built([dict(doc='C1', name='Synthetic Buyer', inn='', credit='50.00'),
+                                dict(BUYER, doc='INC0', credit='200.00')], day_from=self.day(-3)))   # bank 1 000 250.00
+        middle = self.loaded(self.built([dict(OWN, doc='WAIT1', debit='50.00')], opening='1000250.00',
+                                        day_from=self.day(-2)))                                    # bank 1 000 200.00
+        self.assertEqual((middle['opening_matches'], middle['result']['review'], self.book()), (True, 1, 100020000))
+        later = self.second(opening='1000200.00')
+        self.assertEqual((later['opening_matches'], later['earlier_waiting'], later['result']['auto_income']),
+                         (True, None, 1))
+        refused = self.remove(middle['id'])
+        self.assertEqual(refused.status_code, 409, refused.text)
+        self.assertEqual(self.remove(later['id']).status_code, 200)        # the later one first
+        self.assertEqual(self.remove(middle['id']).status_code, 200)
+
+    def test_statement_whose_waiting_lines_net_to_zero_can_be_deleted(self):
+        # E holds a debit and a receipt of 50.00, both waiting (money sent out and returned the same day). The next
+        # statement opens exactly with or without them: deleting E takes no explanation away.
+        with unit(True) as s:
+            user = s.scalar(select(User).where(User.username == 'admin'))
+            income = s.scalar(select(Category.id).where(Category.company_id == self.company, Category.type == 'income'))
+            s.add(Receipt(account_id=self.acc, category_id=income, counterparty='Synthetic Buyer', inn='', amount=5000,
+                          due_date=self.day(-2), status='expected', creator_id=user.id))
+        first = self.loaded(self.built([dict(OWN, doc='WAIT1', debit='50.00'),
+                                        dict(doc='C1', name='Synthetic Buyer', inn='', credit='50.00')],
+                                       day_from=self.day(-2)))
+        self.assertEqual((first['result']['review'], self.book()), (2, 100000000))
+        later = self.second(opening='1000000.00')
+        self.assertEqual((later['opening_matches'], later['result']['auto_income'], later['result']['full_reconciliation']),
+                         (True, 1, True))
+        self.assertEqual(self.remove(first['id']).status_code, 200)
+        self.assertEqual(self.recheck(later['id'])['opening_matches'], True)
+
+    def test_bot_report_says_reconciled_only_by_the_exact_rule(self):
+        from app.bot_api import statement_report_warnings
+        from app.db import Company
+
+        def report():
+            with unit() as s:
+                companies = {company.id: company for company in s.scalars(select(Company))}
+                accounts = {account.id: account for account in s.scalars(select(Account))}
+                return ' | '.join(item['message'] for item in statement_report_warnings(s, companies, accounts, self.day()))
+
+        first = self.first()
+        second = self.second()                                           # posted over the waiting debit of S1
+        text = report()
+        self.assertIn(f"Сверка выписки №{second['id']}", text)
+        self.assertNotIn('Состояние: сверено', text)                    # the book closing differs from the bank
+        self.resolve(first)
+        self.assertIn('Состояние: сверено', report())
+
     def test_company_tool_and_the_recheck_use_one_rule(self):
         # The line that waits sits in a statement no request could claim; a later statement posted over it holds
         # a debit an approved request pays. «Закрыть оплаченные по выпискам» offers what the recheck would pay.

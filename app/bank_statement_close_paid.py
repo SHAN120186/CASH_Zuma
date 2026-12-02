@@ -653,6 +653,16 @@ def _closing_matches(s, batch, lines, account):
     return _posting_summary(s, batch, lines, account, [_line_data(line) for line in lines], scope='result')['closing_matches']
 
 
+def _short_book(s, batch, account, detail):
+    """2.45.0: a payment refused for book money while a receipt of an earlier statement still waits names that
+    cause (the bank has paid; «пополните счёт» would be wrong)."""
+    from .bank_statement_api import SHORT_BOOK_REASON
+    from .bank_statement_carry import opening_carry
+    if str(detail).startswith('Недостаточно фактических средств') and (opening_carry(s, batch, account) or 0) > 0:
+        return SHORT_BOOK_REASON
+    return detail
+
+
 def _failed(row, reason):
     return {'line_id': row['line_id'], 'request_id': row['request_id'], 'number': row['number'], 'reason': str(reason)}
 
@@ -725,7 +735,7 @@ def commit_company(data: CloseConfirm, request: Request):
                                     raise HTTPException(409, CHANGED)
                             done.append(row)
                         except HTTPException as exc:
-                            lost.append(_failed(row, exc.detail))
+                            lost.append(_failed(row, _short_book(s, batch, account, exc.detail)))
                     if done and not _closing_matches(s, batch, lines, account):
                         raise _Unreconciled()
             except _Unreconciled:

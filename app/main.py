@@ -1194,8 +1194,15 @@ def statement_admin_delete(id:int,data:BankStatementDeleteIn,request:Request):
             account_balance(s,get(s,Account,other.account_id),other.period_to)) for other in later}
         # 2.45.0: a later statement may have been posted because lines of THIS statement, still waiting, explain its
         # opening. Without them its difference with the book would have no explanation: delete the later one first.
-        from .bank_statement_carry import opening_carry
-        explained={other.id:opening_carry(s,other,get(s,Account,other.account_id)) for other in later if other.source_ready}
+        from .bank_statement_carry import earlier_waiting
+        def explained_by_waiting(other):
+            # Does the bank opening of `other` equal the book plus the net of the lines waiting before it? (Also when
+            # a debit and a receipt of the same sum wait and the difference is zero; an empty set has the net zero.)
+            other_account=get(s,Account,other.account_id)
+            if not other.source_ready or other.period_from<other_account.opening_date:return False
+            gap=other.opening-day_start_balance(s,other_account,other.period_from)
+            return gap==earlier_waiting(s,other,other_account)['net']
+        explained={other.id:explained_by_waiting(other) for other in later}
         owned_lines=[line for line in lines if line.status in CREATED_BANK_STATUSES]
         for line in owned_lines:
             entry=ledger.get(line.ledger_id)
@@ -1237,7 +1244,7 @@ def statement_admin_delete(id:int,data:BankStatementDeleteIn,request:Request):
                 other_account=get(s,Account,other.account_id)
                 if other_balances[other.id]!=(day_start_balance(s,other_account,other.period_from),account_balance(s,other_account,other.period_to)):
                     raise HTTPException(409,'Изменится остаток другой подтверждённой выписки. Сначала удалите её или сверьте с бухгалтером.')
-                if explained.get(other.id) is not None and opening_carry(s,other,other_account)!=explained[other.id]:
+                if explained.get(other.id) and not explained_by_waiting(other):
                     raise HTTPException(409,f'Строки этой выписки, ждущие проверки, объясняют начальный остаток выписки № {other.id}. Сначала удалите её.')
         except HTTPException as exc:
             raise HTTPException(409,'Выписка не удалена: после отмены её операций нарушится остаток, резерв или связанная заявка. '+str(exc.detail))

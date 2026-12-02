@@ -9,6 +9,7 @@ adjusts a balance by itself).
 Nothing is stored: every check recomputes the waiting lines from the statements and the journal.
 """
 from collections import Counter, defaultdict
+from contextlib import contextmanager
 
 from sqlalchemy import select
 
@@ -70,6 +71,22 @@ class WaitingIndex:
         return result
 
 
+@contextmanager
+def waiting_memo(s):
+    """Inside one evaluation or one posting of a statement the lines waiting in EARLIER statements cannot change
+    (the statement's own postings are dated inside its period and touch no line of another statement): the waiting
+    figures are read once per statement instead of once per opening check. The book opening is still read each
+    time, so a change of the book is seen at once."""
+    outer = s.info.get('_earlier_waiting')
+    if outer is None:
+        s.info['_earlier_waiting'] = {}
+    try:
+        yield
+    finally:
+        if outer is None:
+            s.info.pop('_earlier_waiting', None)
+
+
 def marked_batch_ids(s, account):
     """The statements of the card that carry the mark «ожидает сверки» (bank_statement_guard)."""
     from .db import Setting
@@ -110,6 +127,17 @@ def earlier_waiting(s, batch, account, *, exclude_line_ids=()):
     from .bank_statement_guard import accounted_line_ids
     if account.id != batch.account_id or batch.period_from <= account.opening_date:
         return _empty()
+    memo, key = s.info.get('_earlier_waiting'), (batch.id, account.id, tuple(sorted(exclude_line_ids)))
+    if memo is not None and key in memo:
+        return dict(memo[key])
+    result = _read_earlier_waiting(s, batch, account, exclude_line_ids)
+    if memo is not None:
+        memo[key] = dict(result)
+    return result
+
+
+def _read_earlier_waiting(s, batch, account, exclude_line_ids):
+    from .bank_statement_guard import accounted_line_ids
     earlier = set(s.scalars(select(BankStatementBatch.id).where(
         BankStatementBatch.status == 'committed', BankStatementBatch.source_ready.is_(True),
         BankStatementBatch.account_id == account.id, BankStatementBatch.company_id == account.company_id,

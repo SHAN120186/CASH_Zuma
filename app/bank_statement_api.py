@@ -442,7 +442,8 @@ def _remember_fee_category(s, category_id, user):
     log(s, user, 'Настроена статья банковских комиссий', 'setting', key, str(category_id))
 
 
-def _posting_summary(s, batch, lines, account, rows, *, posted_ids=(), scope='preview', balances=None, accounted=None):
+def _posting_summary(s, batch, lines, account, rows, *, posted_ids=(), scope='preview', balances=None, accounted=None,
+                     waiting=None):
     """Account for every source movement without making disputed cash spendable.
 
     `balances(batch, account) -> (opening_matches, ledger_closing)` may supply the two journal figures already
@@ -479,7 +480,8 @@ def _posting_summary(s, batch, lines, account, rows, *, posted_ids=(), scope='pr
         carried = (0 if carried else None) if isinstance(carried, bool) else carried
     else:
         from .bank_statement_carry import opening_carry
-        carried, ledger_closing = opening_carry(s, batch, account), account_balance(s, account, batch.period_to)
+        # `waiting`: the figures of the lines waiting before this statement, already read from the same state.
+        carried, ledger_closing = opening_carry(s, batch, account, waiting=waiting), account_balance(s, account, batch.period_to)
     projected = ledger_closing + groups['ready']['credit_total'] - groups['ready']['debit_total']
     expected = batch.closing - groups['pending']['credit_total'] + groups['pending']['debit_total'] - (carried or 0)
     closing_matches = projected == expected
@@ -556,6 +558,13 @@ def _hold_confirmed(lines, rows, held):
 
 def _evaluated(s, batch, lines, account, user, fee_category_id, *, reprocess=False, held=None):
     """Read-only view; never add a category or financial operation in preview."""
+    # 2.45.0: the lines waiting in earlier statements are read once for the whole evaluation.
+    from .bank_statement_carry import waiting_memo
+    with waiting_memo(s):
+        return _evaluate(s, batch, lines, account, user, fee_category_id, reprocess=reprocess, held=held)
+
+
+def _evaluate(s, batch, lines, account, user, fee_category_id, *, reprocess=False, held=None):
     _fee_category(s, fee_category_id)
     opening_ok = opening_matches(s, batch, account)
     rules = load_rules(s, batch.company_id)
@@ -783,6 +792,14 @@ def _apply_reconciled(s, batch, lines, account, user, fee_category_id, evaluated
     Partial accounting must prove L + pending credits - pending debits == bank
     closing. A failed equation rolls back the selected subset as one unit.
     """
+    # 2.45.0: the lines waiting in earlier statements are read once while this statement is posted; the book
+    # opening is read at every check, the final one included.
+    from .bank_statement_carry import waiting_memo
+    with waiting_memo(s):
+        return _apply_signed(s, batch, lines, account, user, fee_category_id, evaluated, pay_requests)
+
+
+def _apply_signed(s, batch, lines, account, user, fee_category_id, evaluated, pay_requests):
     approved = {row['id']: row for row in evaluated['rows']}
     refused = {}
     selected = {row['id'] for row in evaluated['rows'] if row.get('posting_state') in ('ready', 'linked')
