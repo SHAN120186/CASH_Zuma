@@ -8,6 +8,7 @@ import unittest
 from sqlalchemy import select
 
 from tests.test_bank_statement_suspense import SuspenseTests
+from app.bank_statement_api import SHORT_BOOK_REASON
 from app.bank_statement_carry import earlier_waiting, opening_carry
 from app.bank_statement_guard import pending_bank_debit_hold, unreconciled_statements
 from app.bank_statement_models import BankStatementBatch, BankStatementLine
@@ -149,7 +150,7 @@ class CarryTests(SuspenseTests):
         self.assertEqual(done.status_code, 200, done.text)
         # The bank had the money of the waiting receipt, the book has not: the debit above the book waits.
         self.assertEqual((done.json()['auto_income'], done.json()['auto_outgoing'], done.json()['review']), (1, 0, 1))
-        self.assertIn('Недостаточно фактических средств', self.line('BIG')[2])
+        self.assertEqual(self.line('BIG')[1:], ('review', SHORT_BOOK_REASON))    # not «пополните счёт»
         self.assert_hold(100010000)
 
     def test_statement_with_only_a_waiting_line_explains_the_next_day(self):

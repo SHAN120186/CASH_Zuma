@@ -501,6 +501,9 @@ def _posting_summary(s, batch, lines, account, rows, *, posted_ids=(), scope='pr
             'blocking_reason': '' if closing_matches else 'Движения сайта не согласуются с учтённой частью банковской выписки.'}
 
 
+SHORT_BOOK_REASON = 'По учёту не хватает денег: поступление прошлой выписки ещё на проверке. Разберите его и проверьте выписку заново.'
+
+
 def _earlier_waiting_view(s, batch, account, site_opening):
     """2.45.0: the lines still waiting in earlier confirmed statements of the card, when the bank opening differs
     from the book: how many and for how much, and whether they explain the difference. None when the opening equals
@@ -839,6 +842,14 @@ def _apply_reconciled(s, batch, lines, account, user, fee_category_id, evaluated
             process_unallocated_out(s, batch, outgoing, account, user, outgoing_id, approved=approved)
             if refused:
                 _post_refused_payments(s, batch, lines, account, user, refused)
+            carried_in = evaluated['posting_summary']['carried']
+            if carried_in != money(0) and not carried_in.startswith('-'):
+                # 2.45.0: a receipt of an earlier statement still waits, so the book holds less than the bank did.
+                # A debit refused for that reason says so (not «пополните счёт»: the bank has paid).
+                for line in lines:
+                    if (line.id in selected and line.status == 'review' and line.ledger_id is None
+                            and line.reason.startswith('Недостаточно фактических средств')):
+                        line.reason = SHORT_BOOK_REASON
             s.flush()
             final = _posting_summary(s, batch, lines, account, [_line_data(line) for line in lines], scope='result')
             # 2.45.0: the difference carried from earlier statements is the one the person signed.

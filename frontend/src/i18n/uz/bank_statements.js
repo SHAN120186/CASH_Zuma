@@ -753,4 +753,6 @@ export default {
   'Проводить пока нечего. Подтверждённая выписка нужна, чтобы следующая сверилась с банком.': 'Hozircha o‘tkazadigan narsa yo‘q. Keyingi ko‘chirma bank bilan solishtirilishi uchun tasdiqlangan ko‘chirma kerak.',
   'Ещё выписок, которые проведены полностью и ждут только этих строк: {m}. В них делать ничего не нужно.': 'Yana to‘liq o‘tkazilgan va faqat shu satrlarni kutayotgan ko‘chirmalar: {m} ta. Ularda hech narsa qilish shart emas.',
   'Остаток по учёту отличается от банка на строки прошлых выписок, которые ждут проверки: {amount} {currency}. Счёт сверится с банком, когда их разберут.': 'Hisobdagi qoldiq bankdan oldingi ko‘chirmalarning tekshiruvni kutayotgan satrlari miqdoriga farq qiladi: {amount} {currency}. Ular aniqlangach, hisob bank bilan mos keladi.',
+  'По учёту не хватает денег: поступление прошлой выписки ещё на проверке. Разберите его и проверьте выписку заново.': 'Hisobda pul yetmaydi: oldingi ko‘chirmaning tushumi hali tekshiruvda. Uni aniqlang va ko‘chirmani qayta tekshiring.',
+  'По учёту денег меньше, чем в банке: поступления прошлых выписок на {amount} {currency} ещё на проверке. Списание, на которое не хватит денег по учёту, останется на проверке.': 'Hisobda pul bankdagidan kam: oldingi ko‘chirmalarning {amount} {currency} tushumlari hali tekshiruvda. Hisobdagi pul yetmagan chiqim tekshiruvda qoladi.',
 };
