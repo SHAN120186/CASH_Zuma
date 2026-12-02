@@ -1,6 +1,7 @@
 """2.44.0 «На разбор»: a confirmed statement posts every movement; only a doubt of double counting waits (synthetic)."""
 import unittest
 from datetime import date, timedelta
+from decimal import Decimal
 from types import SimpleNamespace
 
 from sqlalchemy import select
@@ -9,7 +10,7 @@ from tests.test_bank_partial_posting import PartialPostingTests
 from app.bank_statement_guard import unreconciled_statements
 from app.bank_statement_line_group import payee_inns, pays_inn
 from app.bank_statement_models import BankStatementLine
-from app.bank_statement_suspense import OWN_OUT, RELEASE_ACTION, REQUEST, RETURNED
+from app.bank_statement_suspense import OWN_OUT, RELEASE_ACTION, REQUEST, REQUEST_EARLY, RETURNED
 from app.db import Account, Audit, Category, Ledger, PaymentRequest, User, unit
 from app.services import account_balance, post_ledger
 
@@ -209,6 +210,130 @@ class SuspenseTests(PartialPostingTests):
             self.assertEqual(len(list(s.scalars(select(Ledger)))), 3)  # no second expense
             self.assertEqual(account_balance(s, s.get(Account, self.acc)), 99958000)
             self.assertEqual(unreconciled_statements(s, s.get(Account, self.acc)), [])
+
+    # ---------------------------------------------------------------- found by the independent review of 2.44.0
+    def day(self, offset=0):
+        return date.fromisoformat(self.date) + timedelta(days=offset)
+
+    def built(self, rows, opening='1000000.00', day_from=None, day_to=None):
+        """A synthetic statement of the test bank: rows are dicts(doc, name, inn, purpose, debit, credit, day)."""
+        day_from = day_from or self.day(); day_to = day_to or day_from
+        text = lambda value: value.strftime('%d.%m.%Y')
+        debit = sum(Decimal(row.get('debit') or '0') for row in rows)
+        credit = sum(Decimal(row.get('credit') or '0') for row in rows)
+        head = f'''<html><body><table>
+        <tr><td>Сведения о работе счета c {text(day_from)} по {text(day_to)}</td></tr>
+        <tr><td>Cчет: 20200000000000000001 Synthetic Company ИНН: 300000001</td></tr>
+        <tr><td>Остаток на начало периода: {Decimal(opening):.2f}</td><td>Остаток на конец периода: {Decimal(opening) + credit - debit:.2f}</td></tr>
+        </table><table><tr><th>Дата</th><th>Номер документа</th><th>МФО корресп.</th>
+        <th>Счет корреспондента</th><th>Наименование корресп.</th><th>ИНН корреспондента</th>
+        <th>Назначение платежа</th><th>Дебет</th><th>Кредит</th></tr>'''
+        body = ''.join(f"<tr><td>{text(row.get('day') or day_from)}</td><td>{row['doc']}</td><td>00014</td>"
+                       f"<td>{row.get('acc', '20200000000000000002')}</td><td>{row['name']}</td><td>{row.get('inn', '')}</td>"
+                       f"<td>{row.get('purpose', 'Synthetic purpose')}</td><td>{row.get('debit', '')}</td><td>{row.get('credit', '')}</td></tr>"
+                       for row in rows)
+        tail = f'<tr><td>Итоговый оборот</td><td>{debit:.2f}</td><td>{credit:.2f}</td></tr></table></body></html>'
+        return (head + body + tail).encode('cp1251')
+
+    def loaded(self, raw, actor=None, commit=True):
+        response = self.preview(raw, self.cat, *(actor or ()))
+        self.assertEqual(response.status_code, 200, response.text)
+        checked = response.json()
+        if commit:
+            done = self.confirmed(checked, self.cat, *(actor or ()))
+            self.assertEqual(done.status_code, 200, done.text)
+            checked['result'] = done.json()
+        return checked
+
+    def marks(self):
+        with unit() as s:
+            s.info['company_id'] = self.company
+            return len(unreconciled_statements(s, s.get(Account, self.acc)))
+
+    def test_bank_paid_before_the_approval_is_matched_after_the_return(self):
+        rid = self.approved()  # 600.00 to INN 300000002, approved today
+        early = self.day(-2)
+        checked = self.loaded(self.built([dict(doc='PAY-EARLY', name='Supplier', inn='300000002', debit='600.00')],
+                                         day_from=early), actor=self.accountant)
+        self.assertEqual(checked['rows'][0]['suspense_hint'], REQUEST_EARLY)
+        self.assertTrue(checked['result']['full_reconciliation'])
+        cl, h = self.accountant
+        fact = cl.post('/api/ledger', headers=h, json={'account_id': self.acc, 'category_id': self.cat, 'kind': 'out',
+            'amount': '600', 'date': self.date, 'reference': 'MANUAL-600', 'note': 'Оплата по заявке', 'request_id': rid})
+        self.assertEqual(fact.status_code, 409, fact.text)
+        self.assertIn('раньше утверждения заявки', fact.json()['detail'])
+        item, = cl.get('/api/bank-statements/outgoing-unallocated', headers=h).json()['items']
+        self.assertEqual(self.release(item, actor=self.accountant).status_code, 200)
+        with unit() as s:
+            version = s.get(PaymentRequest, rid).version
+        matched = cl.post(f"/api/bank-statements/lines/{item['id']}/match", headers=h, json={
+            'request_id': rid, 'request_version': version, 'payment_date': str(early), 'confirm': True,
+            'note': 'Synthetic: the bank paid before the approval'})
+        self.assertEqual(matched.status_code, 200, matched.text)
+        with unit() as s:
+            s.info['company_id'] = self.company
+            payment = s.scalar(select(Ledger).where(Ledger.request_id == rid))
+            self.assertEqual((s.get(PaymentRequest, rid).status, payment.date, payment.amount), ('paid', early, 60000))
+            self.assertEqual(account_balance(s, s.get(Account, self.acc)), 99940000)  # one expense, the bank balance
+            self.assertEqual(s.get(BankStatementLine, item['id']).status, 'manual_paid')
+
+    def test_line_with_a_repeat_in_another_statement_cannot_be_returned(self):
+        own = dict(doc='OWN1', acc='20200000000000000099', name='Synthetic Company', inn='300000001', debit='50.00')
+        first, second = self.day(-1), self.day()
+        self.assertTrue(self.loaded(self.built([dict(own, day=first)], day_from=first))['result']['full_reconciliation'])
+        overlap = self.loaded(self.built([dict(own, day=first), dict(doc='INC2', name='Synthetic Buyer', inn='300000003',
+                                                                     credit='200.00', day=second)], day_from=first, day_to=second))
+        repeat = next(row for row in overlap['rows'] if row['document_number'] == 'OWN1')
+        self.assertEqual(repeat['status'], 'ambiguous_duplicate')
+        item = next(i for i in self.to_sort() if i['id'] != repeat['id'])
+        self.assertFalse(item['can_release'])
+        refused = self.release(item)
+        self.assertEqual(refused.status_code, 409, refused.text)
+        self.assertIn('повтор в другой подтверждённой выписке', refused.json()['detail'])
+        with unit() as s:
+            self.assertEqual(len(list(s.scalars(select(Ledger).where(Ledger.reversal_of.is_not(None))))), 0)
+
+    def test_plain_storno_of_the_automatic_row_returns_the_line_to_review(self):
+        checked, _ = self.posted()
+        item = self.to_sort()[0]
+        storno = self.client.post(f"/api/ledger/{item['ledger_id']}/reverse", headers=self.h,
+                                  json={'reason': 'Это не расход, а перевод на свой счёт'})
+        self.assertEqual(storno.status_code, 200, storno.text)
+        with unit() as s:
+            line = self.own_line(s)
+            self.assertEqual((line.status, line.ledger_id, line.reason), ('review', None, RETURNED))
+            self.assertTrue(s.get(Ledger, item['ledger_id']).reference.endswith(f"~R{item['ledger_id']}"))
+        reviews = self.client.get('/api/bank-statements/reviews', headers=self.h).json()['items']
+        self.assertEqual([row['document_number'] for row in reviews], ['PENDING-OWN'])
+        done = self.reprocess(checked['id'], self.recheck(checked['id']))
+        self.assertEqual((done.json()['posted'], done.json()['full_reconciliation']), (1, True))
+
+    def test_recheck_after_a_return_also_settles_the_later_statements(self):
+        own = dict(acc='20200000000000000099', name='Synthetic Company', inn='300000001')
+        first = self.loaded(self.built([dict(own, doc='OWN1', debit='50.00')], day_from=self.day(-2)))
+        self.loaded(self.built([dict(doc='INC2', name='Synthetic Buyer', inn='300000003', credit='200.00')],
+                               opening='999950.00', day_from=self.day(-1)))
+        self.loaded(self.built([dict(doc='INC3', name='Synthetic Buyer', inn='300000003', credit='300.00')],
+                               opening='1000150.00', day_from=self.day()))
+        self.assertEqual(self.marks(), 0)
+        self.assertEqual(self.release(self.to_sort()[0]).status_code, 200)
+        self.assertEqual(self.marks(), 3)  # the book of every later day differs from the bank again
+        done = self.reprocess(first['id'], self.recheck(first['id']))
+        self.assertEqual((done.json()['posted'], done.json()['full_reconciliation']), (1, True))
+        self.assertEqual(self.marks(), 0)
+
+    def test_returned_line_is_posted_again_next_to_a_similar_debit_of_another_day(self):
+        own = dict(acc='20200000000000000099', name='Synthetic Company', inn='300000001', debit='50.00')
+        checked = self.loaded(self.built([dict(own, doc='OWN1', day=self.day(-1)), dict(own, doc='OWN2', day=self.day())],
+                                         day_from=self.day(-1), day_to=self.day()))
+        self.assertTrue(checked['result']['full_reconciliation'])
+        item = next(i for i in self.to_sort() if i['document_number'] == 'OWN1')
+        self.assertEqual(self.release(item).status_code, 200)
+        again = self.recheck(checked['id'])
+        row = next(r for r in again['rows'] if r['document_number'] == 'OWN1')
+        self.assertEqual((row['status'], row['suspense_hint']), ('outgoing_candidate', OWN_OUT))
+        done = self.reprocess(checked['id'], again)
+        self.assertEqual((done.json()['posted'], done.json()['full_reconciliation']), (1, True))
 
     def test_approved_requests_reservation_does_not_veto_a_bank_debit(self):
         # Almost all money is reserved by an approved request: the debit of the bank is a fact and is still recorded.

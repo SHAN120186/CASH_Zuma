@@ -1036,7 +1036,12 @@ def reverse(id:int,data:ReverseIn,request:Request):
         conversion=conversion_by_ledger(s,t.id)
         if conversion is not None:
             return {'id':cancel_conversion(s,u,conversion,data.reason,t.id).id}
+        # 2.44.0: сторно нетронутой автоматической записи выписки «Не распределено» возвращает её строку на проверку
+        # (то же, что «Вернуть на проверку»), иначе строка осталась бы и не проведённой, и не видимой в списках.
+        from .bank_statement_suspense import returned,suspense_line
+        waiting=suspense_line(s,t)
         inv=reverse_ledger_entry(s,u,t,data.reason)
+        if waiting is not None:returned(s,u,waiting,t,inv,data.reason)
         return {'id':inv.id}
 
 class LedgerDeleteIn(ReverseIn):
@@ -1058,7 +1063,11 @@ def delete_ledger(id:int,data:LedgerDeleteIn,request:Request):
         if str(t.id) in registry:raise HTTPException(409,'Операция уже удалена.')
         before={k:str(getattr(t,k)) for k in ('account_id','to_account_id','category_id','kind','amount','date','counterparty','reference','note','request_id','receipt_id')}
         inv=s.scalar(select(Ledger).where(Ledger.reversal_of==t.id))
-        if inv is None:inv=reverse_ledger_entry(s,u,t,data.reason,allow_archived=True)
+        if inv is None:
+            from .bank_statement_suspense import returned,suspense_line
+            waiting=suspense_line(s,t)
+            inv=reverse_ledger_entry(s,u,t,data.reason,allow_archived=True)
+            if waiting is not None:returned(s,u,waiting,t,inv,data.reason)
         entry={'ids':[t.id,inv.id],'reason':data.reason,'deleted_by':u.id,'deleted_at':str(now()),'before':before}
         registry[str(t.id)]=entry
         row=get_setting(s,'ledger_deletions')

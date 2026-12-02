@@ -56,10 +56,14 @@ SUSPENSE_STATUSES = {'in': 'auto_income_posted', 'out': 'auto_outgoing_posted'}
 _RELEASED = re.compile(r'^BANK-[0-9a-f]{64}~R[0-9]+$')
 
 
+def is_released_reference(reference):
+    return bool(_RELEASED.match(reference or ''))
+
+
 def released_ids(ledger):
     """Ledger ids of automatic rows cancelled by «Вернуть на проверку», with their reversals: they are no evidence
     that the bank movement is recorded, so the line may be linked or posted again."""
-    released = {entry.id for entry in ledger if _RELEASED.match(entry.reference or '')}
+    released = {entry.id for entry in ledger if is_released_reference(entry.reference)}
     return released | {entry.id for entry in ledger if entry.reversal_of in released}
 
 
@@ -100,6 +104,77 @@ def suspense_totals(s, lines):
     return result
 
 
+REPEATED = ('У этой строки есть повтор в другой подтверждённой выписке, поэтому вернуть её на проверку нельзя. '
+            'Укажите статью или привяжите заявку.')
+ARCHIVED = 'Счёт в архиве. Сначала восстановите его.'
+
+
+def release_blocks(s, pairs):
+    """{line id: why the automatic row of the line cannot be returned to review} for [(line, entry)], read at once.
+
+    A line with a repeat in another confirmed statement (the same bank record, the same document of the same day, or a
+    resolved repeat pointing at the same row) would wait for ever after a return: the repeat could no longer be
+    resolved and the line could no longer be posted."""
+    pairs = [(line, entry) for line, entry in pairs if entry is not None]
+    if not pairs:
+        return {}
+    accounts = {account.id: account for account in s.scalars(select(Account).where(
+        Account.id.in_({line.account_id for line, _ in pairs})))}
+    others = list(s.execute(select(BankStatementLine.id, BankStatementLine.batch_id, BankStatementLine.account_id,
+        BankStatementLine.ledger_id, BankStatementLine.fingerprint, BankStatementLine.date,
+        BankStatementLine.document_number).join(BankStatementBatch, BankStatementBatch.id == BankStatementLine.batch_id).where(
+            BankStatementBatch.status == 'committed',
+            BankStatementLine.account_id.in_({line.account_id for line, _ in pairs}),
+            BankStatementLine.date.in_({line.date for line, _ in pairs}))))
+    by_ledger, by_print, by_document = {}, {}, {}
+    for other in others:
+        if other.ledger_id is not None:
+            by_ledger.setdefault(other.ledger_id, set()).add(other.id)
+        by_print.setdefault((other.account_id, other.fingerprint), set()).add(other.id)
+        if other.document_number:
+            by_document.setdefault((other.account_id, other.date, other.document_number), set()).add((other.id, other.batch_id))
+    result = {}
+    for line, entry in pairs:
+        if accounts[line.account_id].archived:
+            result[line.id] = ARCHIVED
+        elif (by_ledger.get(entry.id, set()) - {line.id} or by_print.get((line.account_id, line.fingerprint), set()) - {line.id}
+              or any(batch_id != line.batch_id for _, batch_id in
+                     by_document.get((line.account_id, line.date, line.document_number), ()))):
+            result[line.id] = REPEATED
+    return result
+
+
+def suspense_line(s, entry):
+    """The line of a confirmed statement whose untouched automatic «Не распределено» row `entry` is and which may be
+    returned to review, or None. Read BEFORE the row is reversed."""
+    for line in s.scalars(select(BankStatementLine).join(BankStatementBatch,
+            BankStatementBatch.id == BankStatementLine.batch_id).where(
+                BankStatementBatch.status == 'committed', BankStatementLine.ledger_id == entry.id)):
+        found = suspense_entry(s, line)
+        if found is not None and found.id == entry.id and not release_blocks(s, [(line, found)]):
+            return line
+    return None
+
+
+def returned(s, user, line, entry, inverse, reason, action=RELEASE_ACTION):
+    """The automatic row of the line is reversed (`inverse`): free its document number and put the line on review.
+    Shared by «Вернуть на проверку» and by an ordinary «Сторно» or deletion of such a row in the journal."""
+    from .bank_statement_guard import refresh_batches
+    before = {'ledger_id': entry.id, 'reference': entry.reference, 'category_id': entry.category_id,
+              'amount': entry.amount, 'date': str(entry.date), 'status': line.status, 'hint': line.reason}
+    # The document number of the cancelled automatic row is free again: the real operation may carry it.
+    entry.reference = f'{entry.reference}~R{entry.id}'
+    line.status = 'review'
+    line.ledger_id = None
+    line.request_id = None
+    line.classification = ''
+    line.reason = RETURNED
+    s.flush()
+    refresh_batches(s, user, {line.account_id}, line.date)
+    log(s, user, action, 'bank_statement_line', line.id,
+        json.dumps({**before, 'reversal_id': inverse.id, 'reason': reason}, ensure_ascii=False))
+
+
 class ReleaseInput(BaseModel):
     model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
     edit_token: str = Field(pattern=r'^[0-9a-f]{64}$')
@@ -117,28 +192,15 @@ def release(id: int, data: ReleaseInput, request: Request):
         if not can_edit_section(user, 'ledger'):
             raise HTTPException(403, 'Для возврата строки на проверку нужен доступ к изменению операций.')
         from .bank_statement_api import _ledger_edit_token
-        from .bank_statement_guard import refresh_batches
         from .main import reverse_ledger_entry
         line = get(s, BankStatementLine, id)
         batch = get(s, BankStatementBatch, line.batch_id)
-        account = get(s, Account, line.account_id)
         entry = suspense_entry(s, line) if batch.status == 'committed' else None
         if entry is None or _ledger_edit_token(entry) != data.edit_token:
             raise HTTPException(409, 'Строка уже разобрана или изменилась. Обновите список.')
-        if account.archived:
-            raise HTTPException(409, 'Счёт в архиве. Сначала восстановите его.')
-        before = {'ledger_id': entry.id, 'reference': entry.reference, 'category_id': entry.category_id,
-                  'amount': entry.amount, 'date': str(entry.date), 'status': line.status, 'hint': line.reason}
+        blocked = release_blocks(s, [(line, entry)]).get(line.id)
+        if blocked:
+            raise HTTPException(409, blocked)
         inverse = reverse_ledger_entry(s, user, entry, data.reason)
-        # The document number of the cancelled automatic row is free again: the real operation may carry it.
-        entry.reference = f'{entry.reference}~R{entry.id}'
-        line.status = 'review'
-        line.ledger_id = None
-        line.request_id = None
-        line.classification = ''
-        line.reason = RETURNED
-        s.flush()
-        refresh_batches(s, user, {account.id}, line.date)
-        log(s, user, RELEASE_ACTION, 'bank_statement_line', line.id,
-            json.dumps({**before, 'reversal_id': inverse.id, 'reason': data.reason}, ensure_ascii=False))
+        returned(s, user, line, entry, inverse, data.reason)
         return {'id': line.id, 'status': line.status, 'reversal_id': inverse.id}

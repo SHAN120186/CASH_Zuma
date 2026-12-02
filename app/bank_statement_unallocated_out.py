@@ -232,7 +232,12 @@ def classify_unallocated_out(s, batch, lines, account, user, outgoing_category_i
                     and entry.amount == line.amount and entry.kind in ('out','transfer')]
         if existing:
             result['reason'] = 'Похожая операция уже есть в журнале или была отменена.'; continue
+        # An operation another bank line with another document is proved to be (or a cancelled automatic row)
+        # is not this movement recorded on a mistaken day.
+        proven_other = {other.ledger_id for other in prior_rows if proven_prior(other)
+                        and other.document_number != line.document_number}
         if any(entry.account_id == account.id and entry.kind in ('out','transfer')
+               and entry.id not in released and entry.id not in proven_other
                and entry.amount == line.amount and entry.date != line.date
                and (entry.reference == line.document_number or
                     (abs((entry.date-line.date).days) <= 7

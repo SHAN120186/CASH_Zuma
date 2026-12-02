@@ -180,7 +180,13 @@ def classify_incoming(s, batch, lines, account, user, income_category_id=None, u
             result['reason'] = 'План уже закрыт или отменён: проверьте операцию.'; continue
         # A manually entered bank transaction can have a mistaken ledger date.
         # Treat the same document or a nearby same-party amount as ambiguous.
+        # An operation another bank line with another document is proved to be (or a cancelled automatic row)
+        # is not this receipt recorded on a mistaken day.
+        proven_other = {other.ledger_id for other in prior_bank_rows
+                        if other.ledger_id and other.status in ('auto_income_posted', 'income_matched')
+                        and other.document_number != line.document_number}
         if any(e.account_id == account.id and e.kind == 'in' and e.amount == line.amount
+               and e.id not in released and e.id not in proven_other
                and e.date != line.date and (e.reference == line.document_number
                     or (abs((e.date-line.date).days) <= 7
                         and _normal_name(e.counterparty) == _normal_name(line.correspondent_name)))

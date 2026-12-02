@@ -743,4 +743,6 @@ export default {
   'Для возврата строки на проверку нужен доступ к изменению операций.': 'Satrni tekshiruvga qaytarish uchun operatsiyalarni o‘zgartirish huquqi kerak.',
   'Строка уже разобрана или изменилась. Обновите список.': 'Satr allaqachon aniqlangan yoki o‘zgargan. Ro‘yxatni yangilang.',
   'Из них «На разбор»: {count}. Программа не знает, что это, и проведёт их в «Не распределено»: остаток по учёту сойдётся с банком, а указать, что это, можно после.': 'Ulardan «Aniqlash uchun»: {count}. Dastur ular nima ekanini bilmaydi va «Taqsimlanmagan»ga o‘tkazadi: hisobdagi qoldiq bank bilan mos keladi, nima ekanini esa keyin ko‘rsatish mumkin.',
+  'Подтвердить возврат на проверку': 'Tekshiruvga qaytarishni tasdiqlash',
+  'У этой строки есть повтор в другой подтверждённой выписке, поэтому вернуть её на проверку нельзя. Укажите статью или привяжите заявку.': 'Bu satrning boshqa tasdiqlangan ko‘chirmada takrori bor, shuning uchun uni tekshiruvga qaytarib bo‘lmaydi. Moddani ko‘rsating yoki arizani bog‘lang.',
 };

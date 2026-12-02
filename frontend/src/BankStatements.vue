@@ -347,12 +347,16 @@ async function assignOutgoing(row) {
 
 // 2.44.0: the automatic «Не распределено» row is cancelled and the line waits on review again, so that the existing
 // tools can link it to the operation a person recorded by hand (a transfer, a conversion, a payment).
+const releaseArmed = ref(null);
 async function releaseLine(row, kind) {
   const incoming = kind === 'in';
   const actions = incoming ? allocationActions : outgoingActions, busyRef = incoming ? allocationBusy : outgoingBusy;
   const errorRef = incoming ? allocationError : outgoingError;
   const reason = (actions.value[row.id]?.reason || '').trim();
   if (!props.canAllocate || busyRef.value !== null || !row.edit_token || !row.can_release || reason.length < 10) return;
+  // The return cancels a posted row: the first press only asks, the second one on the same line confirms.
+  if (releaseArmed.value !== row.id) { releaseArmed.value = row.id; return; }
+  releaseArmed.value = null;
   const company = props.companyId;
   busyRef.value = row.id; errorRef.value = '';
   try {
@@ -978,7 +982,7 @@ async function confirmAndPost(event) {
             <label>{{tx('Статья поступления')}}<select :value="allocationActions[row.id]?.categoryId || ''" :disabled="allocationBusy !== null" @change="allocationActions[row.id] = {...allocationActions[row.id], categoryId: $event.target.value}"><option value="">{{tx('Выберите статью')}}</option><option v-for="c in incomeCategories" :key="c.id" :value="String(c.id)" :disabled="String(c.id) === String(row.category_id)">{{c.name}}</option></select></label>
             <label>{{tx('Основание (не менее 10 символов)')}}<input :value="allocationActions[row.id]?.reason || ''" :disabled="allocationBusy !== null" @input="allocationActions[row.id] = {...allocationActions[row.id], reason: $event.target.value}"></label>
             <button type="button" :disabled="allocationBusy !== null || !row.edit_token || !allocationActions[row.id]?.categoryId || String(allocationActions[row.id]?.categoryId) === String(row.category_id) || (allocationActions[row.id]?.reason || '').trim().length < 10" @click="assignIncome(row)">{{tx('Назначить статью')}}</button>
-            <button v-if="row.can_release" type="button" class="secondary" :title="tx('Отменяет автоматическую запись и возвращает строку на проверку, чтобы связать её с операцией, записанной вручную.')" :disabled="allocationBusy !== null || !row.edit_token || (allocationActions[row.id]?.reason || '').trim().length < 10" @click="releaseLine(row,'in')">{{tx('Вернуть на проверку')}}</button>
+            <button v-if="row.can_release" type="button" class="secondary" :title="tx('Отменяет автоматическую запись и возвращает строку на проверку, чтобы связать её с операцией, записанной вручную.')" :disabled="allocationBusy !== null || !row.edit_token || (allocationActions[row.id]?.reason || '').trim().length < 10" @click="releaseLine(row,'in')">{{releaseArmed === row.id ? tx('Подтвердить возврат на проверку') : tx('Вернуть на проверку')}}</button>
           </div></td></tr>
         </tbody></table></div>
       </div>
@@ -994,7 +998,7 @@ async function confirmAndPost(event) {
             <label>{{tx('Статья списания')}}<select :value="outgoingActions[row.id]?.categoryId || ''" :disabled="outgoingBusy !== null" @change="outgoingActions[row.id] = {...outgoingActions[row.id], categoryId: $event.target.value}"><option value="">{{tx('Выберите статью')}}</option><option v-for="c in feeCategories" :key="c.id" :value="String(c.id)" :disabled="String(c.id) === String(row.category_id)">{{c.name}}</option></select></label>
             <label>{{tx('Основание (не менее 10 символов)')}}<input :value="outgoingActions[row.id]?.reason || ''" :disabled="outgoingBusy !== null" @input="outgoingActions[row.id] = {...outgoingActions[row.id], reason: $event.target.value}"></label>
             <button type="button" :disabled="outgoingBusy !== null || !row.edit_token || !outgoingActions[row.id]?.categoryId || String(outgoingActions[row.id]?.categoryId) === String(row.category_id) || (outgoingActions[row.id]?.reason || '').trim().length < 10" @click="assignOutgoing(row)">{{tx('Назначить статью')}}</button>
-            <button v-if="row.can_release" type="button" class="secondary" :title="tx('Отменяет автоматическую запись и возвращает строку на проверку, чтобы связать её с операцией, записанной вручную.')" :disabled="outgoingBusy !== null || !row.edit_token || (outgoingActions[row.id]?.reason || '').trim().length < 10" @click="releaseLine(row,'out')">{{tx('Вернуть на проверку')}}</button>
+            <button v-if="row.can_release" type="button" class="secondary" :title="tx('Отменяет автоматическую запись и возвращает строку на проверку, чтобы связать её с операцией, записанной вручную.')" :disabled="outgoingBusy !== null || !row.edit_token || (outgoingActions[row.id]?.reason || '').trim().length < 10" @click="releaseLine(row,'out')">{{releaseArmed === row.id ? tx('Подтвердить возврат на проверку') : tx('Вернуть на проверку')}}</button>
           </div></td></tr>
         </tbody></table></div>
       </div>

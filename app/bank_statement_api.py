@@ -6,7 +6,7 @@ posted during preview. Every commit rechecks the statement, the currently
 visible company and all candidate requests under the shared write guard.
 """
 from collections import Counter
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from hashlib import sha256
 import hmac
@@ -37,7 +37,7 @@ from .bank_statement_existing import classify_existing, process_existing
 from .bank_statement_unallocated_out import classify_unallocated_out, process_unallocated_out
 from .bank_statement_unallocated import category_id as unallocated_category_id, ensure_category
 from .category_catalog import catalog
-from .bank_statement_guard import (matching_payment_date, accounted_line_ids, set_statement_reconciliation,
+from .bank_statement_guard import (matching_payment_date, accounted_line_ids, refresh_batches, set_statement_reconciliation,
     unreconciled_batch_ids, CREATED_BANK_STATUSES, REQUEST_PAID_BANK_STATUSES)
 from .bank_statement_interest import classify_interest, post_interest
 from .bank_statement_reprocess_payments import classify_reprocess_payments, process_reprocess_payments
@@ -1105,6 +1105,10 @@ def reprocess_commit(id: int, data: ReprocessConfirm, request: Request):
         fully_reconciled = _apply_reconciled(s, batch, lines, account, user, data.fee_category_id,
                                             evaluated, pay_requests=False)
         set_statement_reconciliation(s, batch, fully_reconciled, user)
+        # 2.44.0: a line returned to review marks every later statement of the account as waiting; once this
+        # statement is settled again, their marks are recomputed too (no empty rechecks one by one).
+        s.flush()
+        refresh_batches(s, user, {account.id}, batch.period_to + timedelta(days=1))
         counts = Counter(line.status for line in lines)
         _remember_fee_category(s, data.fee_category_id, user)
         log(s, user, 'Повторно проверена банковская выписка', 'bank_statement', batch.id,
@@ -1140,14 +1144,18 @@ def _list_unallocated(s, kind):
         Ledger.id == BankStatementLine.ledger_id).join(Account, Account.id == BankStatementLine.account_id).where(
         BankStatementBatch.status == 'committed', BankStatementLine.direction == kind,
         Ledger.category_id == unallocated_id, Ledger.kind == kind, Ledger.reversal_of.is_(None),
-        Ledger.id.not_in(reversed_ids), Ledger.id.not_in(deleted_ledger_ids(s))))
+        Ledger.id.not_in(reversed_ids), Ledger.id.not_in(deleted_ledger_ids(s)))).all()
+    # 2.44.0: «Вернуть на проверку» is offered exactly where the server accepts it.
+    from .bank_statement_suspense import SUSPENSE_STATUSES, release_blocks
+    blocked = release_blocks(s, [(line, entry) for line, entry, _ in rows])
     return {'items': [{'id': line.id, 'date': str(line.date), 'amount': money(line.amount),
                        'currency': account.currency, 'account_name': account.name,
                        'correspondent_name': line.correspondent_name, 'correspondent_inn': line.correspondent_inn,
                        'document_number': line.document_number, 'category_id': entry.category_id,
                        # 2.44.0: why the line is «На разбор», and its purpose: a person decides from the bank text.
                        'hint': line.reason, 'purpose': line.purpose, 'ledger_id': entry.id,
-                       'can_release': entry.to_account_id is None and entry.request_id is None
+                       'can_release': line.status == SUSPENSE_STATUSES[kind] and line.id not in blocked
+                           and entry.to_account_id is None and entry.request_id is None
                            and entry.receipt_id is None and entry.reference == 'BANK-' + line.fingerprint
                            and entry.amount == line.amount and entry.date == line.date and not line.uncertain,
                        'edit_token': _ledger_edit_token(entry)} for line, entry, account in rows]}
