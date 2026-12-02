@@ -40,11 +40,9 @@ OWN_OUT = 'На разбор: списание на свой счёт или с�
 OWN_IN = 'На разбор: поступление со своего счёта или своего ИНН. Укажите, что это.'
 FEE = 'На разбор: похоже на комиссию или проценты банка. Укажите статью.'
 REQUEST = 'На разбор: похоже на оплату заявки. Привяжите списание к заявке или укажите статью.'
-REQUEST_OTHER_BANK = 'На разбор: похоже на оплату заявки другого банка компании. Смените банк заявки и привяжите списание.'
-REQUEST_EARLY = 'На разбор: банк списал раньше утверждения заявки. Верните строку на проверку и сопоставьте с заявкой.'
 NO_INN = 'На разбор: в строке нет ИНН. Укажите статью.'
 DOCUMENT = 'На разбор: номер документа повторяется или не заполнен. Укажите статью.'
-HINTS = frozenset({OWN_OUT, OWN_IN, FEE, REQUEST, REQUEST_OTHER_BANK, REQUEST_EARLY, NO_INN, DOCUMENT})
+HINTS = frozenset({OWN_OUT, OWN_IN, FEE, REQUEST, NO_INN, DOCUMENT})
 # Doubts of double counting that only a line the program cannot name has: the same amount on a neighbouring day.
 TWIN_OUT = 'Операция на ту же сумму записана вручную в соседние дни. Свяжите строку с ней, чтобы не учесть дважды.'
 TWIN_IN = 'Поступление на ту же сумму записано вручную в соседние дни. Свяжите строку с ним, чтобы не учесть дважды.'
@@ -107,7 +105,8 @@ def suspense_totals(s, lines):
 
 
 REPEATED = ('У этой строки есть повтор в другой подтверждённой выписке, поэтому вернуть её на проверку нельзя. '
-            'Укажите статью или привяжите заявку.')
+            'Если это оплата заявки — привяжите её («Заявки, уже оплаченные банком»); если это другой расход — '
+            'укажите статью.')
 ARCHIVED = 'Счёт в архиве. Сначала восстановите его.'
 
 
@@ -147,15 +146,47 @@ def release_blocks(s, pairs):
 
 
 def suspense_line(s, entry):
-    """The line of a confirmed statement whose untouched automatic «Не распределено» row `entry` is and which may be
-    returned to review, or None. Read BEFORE the row is reversed."""
+    """The line of a confirmed statement whose untouched automatic «Не распределено» row `entry` is, or None.
+    Read BEFORE the row is reversed. Raises 409 when the row is such a row but its line cannot be returned to review
+    (a repeat in another statement): a storno or an edit in the journal would leave the line dead."""
     for line in s.scalars(select(BankStatementLine).join(BankStatementBatch,
             BankStatementBatch.id == BankStatementLine.batch_id).where(
                 BankStatementBatch.status == 'committed', BankStatementLine.ledger_id == entry.id)):
         found = suspense_entry(s, line)
-        if found is not None and found.id == entry.id and not release_blocks(s, [(line, found)]):
+        if found is not None and found.id == entry.id:
+            blocked = release_blocks(s, [(line, found)]).get(line.id)
+            if blocked:
+                raise HTTPException(409, blocked)
             return line
     return None
+
+
+RELINK_ACTION = 'Строка выписки связана с исправленной операцией'
+
+
+def relinked(s, user, line, old, replacement, inverse, reason):
+    """The administrator corrected the automatic row of the line in the journal («Исправить»): when the corrected
+    operation is still this bank movement (the same card side, amount and day) the line is linked to it — the way to
+    say «this debit is a transfer to our own account»; otherwise the line goes back to review."""
+    from .bank_statement_guard import refresh_batches
+    same = replacement.amount == line.amount and replacement.date == line.date and (
+        (line.direction == 'out' and replacement.account_id == line.account_id and replacement.kind in ('out', 'transfer'))
+        or (line.direction == 'in' and ((replacement.kind == 'in' and replacement.account_id == line.account_id)
+                                        or (replacement.kind == 'transfer' and replacement.to_account_id == line.account_id))))
+    if not same:
+        returned(s, user, line, old, inverse, reason)
+        return
+    old.reference = f'{old.reference}~R{old.id}'
+    line.ledger_id = replacement.id
+    line.status = 'manual_transfer_match' if replacement.kind == 'transfer' else 'other_matched'
+    if replacement.kind == 'transfer':
+        line.classification = 'internal_transfer'
+    line.reason = ''
+    s.flush()
+    refresh_batches(s, user, {replacement.account_id, replacement.to_account_id, line.account_id} - {None}, line.date)
+    log(s, user, RELINK_ACTION, 'bank_statement_line', line.id,
+        json.dumps({'ledger_id': replacement.id, 'previous_ledger_id': old.id, 'kind': replacement.kind,
+                    'reason': reason}, ensure_ascii=False))
 
 
 def returned(s, user, line, entry, inverse, reason, action=RELEASE_ACTION):

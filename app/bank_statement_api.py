@@ -719,6 +719,16 @@ class _Unreconciled(Exception):
     pass
 
 
+# Reasons of the unallocated classifiers that name no request and are safe to keep on the line for every reader.
+from .bank_statement_suspense import PLAN_NEAR as _PLAN_NEAR, TWIN_IN as _TWIN_IN, TWIN_OUT as _TWIN_OUT
+STORED_REVIEW_REASONS = frozenset({_TWIN_OUT, _TWIN_IN, _PLAN_NEAR,
+    'Похожая заявка требует проверки перед списанием.', 'Возможно списание по заявке: требуется проверка.',
+    'Выбранное назначение операции требует проверки.', 'Ранее выбрана другая классификация операции.',
+    'Похожая операция уже есть в журнале или была отменена.', 'Похожая операция на другую дату требует проверки.',
+    'Номер документа повторяется или не заполнен.', 'Номер документа повторяется: нужна проверка поступления.',
+    'Похожий план поступления имеет другую дату: нужна проверка.'})
+
+
 def _post_refused_payments(s, batch, lines, account, user, refused):
     """2.44.0: the bank debit of a request whose payment was refused at confirmation (the payer is its author, a hard
     budget, a route not complete…) is still a fact of the bank: it is posted «На разбор» in the same confirmation so
@@ -758,6 +768,12 @@ def _apply_reconciled(s, batch, lines, account, user, fee_category_id, evaluated
         if approved[line.id].get('other_card') and line.status == 'review' and line.ledger_id is None:
             line.reason = (approved[line.id].get('other_card_reason')
                            or REQUEST_LABEL.sub('', approved[line.id]['reason']))[:160]
+        elif (approved[line.id]['status'] == 'review' and line.status == 'review' and line.ledger_id is None
+                and approved[line.id].get('reason') and line.direction in ('in', 'out')
+                and approved[line.id]['reason'] in STORED_REVIEW_REASONS):
+            # 2.44.0: the accountant sees why the line still waits («записана вручную в соседние дни», a plan…),
+            # not only the general reason of the first matching.
+            line.reason = approved[line.id]['reason'][:160]
     if not evaluated['posting_summary']['partial_allowed']:
         for line in lines:
             if approved[line.id]['status'] in NEW_POSTING_STATUSES | LINK_POSTING_STATUSES:

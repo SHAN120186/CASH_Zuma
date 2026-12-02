@@ -971,6 +971,11 @@ def edit_ledger(id:int,data:LedgerEditIn,request:Request):
             old.reference=data.reference;old.note=data.note
             log(s,u,'Изменены реквизиты операции','ledger',id,json.dumps({'before':before,'reason':data.reason},ensure_ascii=False))
             return {'id':old.id}
+        # 2.44.0: исправление нетронутой автоматической записи выписки «Не распределено» не оставляет её строку
+        # мёртвой: исправленная операция остаётся этим же движением банка (например, перевод на свой счёт) и строка
+        # связывается с ней, иначе строка возвращается на проверку. Строка с повтором в другой выписке — отказ.
+        from .bank_statement_suspense import relinked,suspense_line
+        waiting=suspense_line(s,old)
         if old.request_id or old.receipt_id:raise HTTPException(409,'Связанный платёж исправляется через сторно и исходный документ. Реквизиты можно изменить без изменения суммы.')
         # Correct an independent actual movement atomically: inverse + new movement.
         # The old amount, its attachments and audit trail remain inspectable.
@@ -984,6 +989,7 @@ def edit_ledger(id:int,data:LedgerEditIn,request:Request):
         if data.account_id==old.account_id and data.reference==old.reference:
             replacement_data=data.model_copy(update={'reference':f'CORR-{old.id}-{data.expected[:12]}'})
         replacement=post_ledger(s,u,replacement_data);s.flush()
+        if waiting is not None:relinked(s,u,waiting,old,replacement,inverse,data.reason)
         for account_id in {old.account_id,old.to_account_id,data.account_id,data.to_account_id}-{None}:
             account=get(s,Account,account_id);validate_running_balance(s,account);enforce_reservations_after_correction(s,account)
         log(s,u,'Исправлена операция','ledger',id,json.dumps({'before':before,'replacement_id':replacement.id,'reason':data.reason},ensure_ascii=False))

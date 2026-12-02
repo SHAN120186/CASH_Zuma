@@ -96,7 +96,10 @@ def classify_incoming(s, batch, lines, account, user, income_category_id=None, u
     seen = {line.id for line in relevant_bank_rows}
     rest = [line for line in s.scalars(select(BankStatementLine).where(
         BankStatementLine.batch_id == batch.id, BankStatementLine.direction == 'in')) if line.id not in seen] if rows else []
-    prior_bank_rows = prior_bank_rows + rest
+    # Counters cover the whole statement. A line of the statement that is still open is NOT a «prior» line (in the
+    # full check it is one of `rows`): only the lines already decided or posted are.
+    open_rest = [line for line in rest if line.status in CREDIT_STATUSES and line.ledger_id is None]
+    prior_bank_rows = prior_bank_rows + [line for line in rest if line not in open_rest]
     bank_counts.update(_key(line) for line in rest if line.correspondent_inn)
     document_counts.update((line.account_id, line.date, line.document_number) for line in rest if line.document_number)
     # Receipts of this card no statement line accounts for: for a credit the program cannot name, one of them with
@@ -110,6 +113,15 @@ def classify_incoming(s, batch, lines, account, user, income_category_id=None, u
     explained = {key for key, side in linked_ledger_sides(s, [e.id for e in loose]) if side == 'in'} if loose else set()
     explained |= {line.ledger_id for line in list(lines) + rest if line.ledger_id is not None}
     loose = [e for e in loose if e.id not in explained]
+    # One receipt recorded by hand holds one line: the nearest by date among the open credits of the statement.
+    from .bank_statement_other_card import decided
+    twin_held = set()
+    open_credits = rows + open_rest
+    for e in sorted(loose, key=lambda item: (item.date, item.id)):
+        near = [line for line in open_credits if line.id not in twin_held and line.amount == e.amount
+                and line.date != e.date and abs((e.date - line.date).days) <= WINDOW]
+        if near:
+            twin_held.add(min(near, key=lambda line: (abs((e.date - line.date).days), line.line, line.id)).id)
 
     for line in rows:
         result = {'status': 'review', 'reason': '', 'category_id': None, 'receipt_id': None, 'ledger_id': None}
@@ -146,7 +158,11 @@ def classify_incoming(s, batch, lines, account, user, income_category_id=None, u
         # A plan of the same payer and amount, expected or closed within a week: a person compares the line with it.
         near_plan = any(r.inn == line.correspondent_inn and r.amount == line.amount
                         and (r.status == 'expected' or abs((r.due_date-line.date).days) <= 7) for r in receipts if r.inn)
-        if hint and near_plan:
+        # A plan or a line without an INN cannot be compared by payer: any expected plan of the same amount (or one
+        # closed within a week) is enough for the wait — the twin of the debit rule about requests without an INN.
+        loose_plan = any(r.amount == line.amount and (not r.inn or not line.correspondent_inn)
+                         and (r.status == 'expected' or abs((r.due_date-line.date).days) <= 7) for r in receipts)
+        if hint and (near_plan or loose_plan):
             result['reason'] = PLAN_NEAR; continue
 
         plans = [r for r in receipts if r.inn and r.inn == line.correspondent_inn
@@ -167,8 +183,7 @@ def classify_incoming(s, batch, lines, account, user, income_category_id=None, u
         # early receipt. Posting as unallocated would leave a false forecast.
         if not receipt and near_plan:
             result['reason'] = 'Похожий план поступления имеет другую дату: нужна проверка.'; continue
-        if hint and any(e.date != line.date and e.amount == line.amount and abs((e.date - line.date).days) <= WINDOW
-                        for e in loose):
+        if hint and line.id in twin_held and not decided(line):
             result['reason'] = TWIN_IN; continue
         if any(e.account_id == account.id and e.kind == 'in' and e.reference == line.document_number
                and (e.date != line.date or e.amount != line.amount) for e in ledger):

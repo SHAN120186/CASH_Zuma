@@ -748,4 +748,5 @@ export default {
   'Операция на ту же сумму записана вручную в соседние дни. Свяжите строку с ней, чтобы не учесть дважды.': 'Xuddi shu summadagi operatsiya qo‘shni kunlarda qo‘lda kiritilgan. Ikki marta hisobga olmaslik uchun satrni u bilan bog‘lang.',
   'Поступление на ту же сумму записано вручную в соседние дни. Свяжите строку с ним, чтобы не учесть дважды.': 'Xuddi shu summadagi tushum qo‘shni kunlarda qo‘lda kiritilgan. Ikki marta hisobga olmaslik uchun satrni u bilan bog‘lang.',
   'Есть план поступления с тем же ИНН и суммой: сверьте строку с планом.': 'Xuddi shu STIR va summaga tushum rejasi bor: satrni reja bilan solishtiring.',
+  'У этой строки есть повтор в другой подтверждённой выписке, поэтому вернуть её на проверку нельзя. Если это оплата заявки — привяжите её («Заявки, уже оплаченные банком»); если это другой расход — укажите статью.': 'Bu satrning boshqa tasdiqlangan ko‘chirmada takrori bor, shuning uchun uni tekshiruvga qaytarib bo‘lmaydi. Agar bu ariza to‘lovi bo‘lsa — uni bog‘lang («Bank allaqachon to‘lagan arizalar»); boshqa chiqim bo‘lsa — moddani ko‘rsating.',
 };

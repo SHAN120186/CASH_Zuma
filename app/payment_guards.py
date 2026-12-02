@@ -87,3 +87,53 @@ def refuse_posted_statement_debit(s, req):
                              'выписка → «Заявки, уже оплаченные банком». Если привязка недоступна (валютная заявка, '
                              'конвертация, заявка без ИНН), верните строку на проверку («Списания без статьи» → «Вернуть на '
                              'проверку») и сопоставьте её с заявкой. Если это другой расход, сначала укажите ему статью.')
+
+
+# ---------------------------------------------------------------- 2.44.0: ручная операция против строки «На разбор»
+
+TWIN_OUT_REFUSAL = ('Списание на эту сумму за этот день уже учтено выпиской «На разбор» (операция № {id} на счёте «{name}»). '
+                    'Если это оно — сначала верните строку на проверку («Списания без статьи» → «Вернуть на проверку»), затем '
+                    'запишите операцию и свяжите строку с ней. Если это другая операция — сначала укажите той строке статью.')
+TWIN_IN_REFUSAL = ('Поступление на эту сумму за этот день уже учтено выпиской «На разбор» (операция № {id} на счёте «{name}»). '
+                   'Если это оно — сначала верните строку на проверку («Поступления без статьи» → «Вернуть на проверку»), затем '
+                   'запишите операцию и свяжите строку с ней. Если это другое поступление — сначала укажите той строке статью.')
+PLAN_REFUSAL = ('Это поступление уже учтено выпиской «На разбор»: операция № {id} от {date} на счёте «{name}». Чтобы не записать '
+                'его второй раз, верните строку на проверку («Поступления без статьи» → «Вернуть на проверку»), затем отметьте '
+                'план полученным датой и номером документа банка: повторная проверка свяжет строку с этой операцией. Если это '
+                'другое поступление, сначала укажите той строке статью.')
+
+
+def _untouched(s, account, side, amount, day=None):
+    """Нетронутые автоматические записи «Не распределено» строк подтверждённых выписок этого счёта на эту сумму."""
+    from .bank_statement_suspense import SUSPENSE_STATUSES, suspense_entry
+    query = select(BankStatementLine).join(BankStatementBatch, BankStatementBatch.id == BankStatementLine.batch_id).where(
+        BankStatementBatch.status == 'committed', BankStatementLine.account_id == account.id,
+        BankStatementLine.direction == side, BankStatementLine.status == SUSPENSE_STATUSES[side],
+        BankStatementLine.amount == amount, BankStatementLine.ledger_id.is_not(None))
+    if day is not None:
+        query = query.where(BankStatementLine.date == day)
+    for line in s.scalars(query.order_by(BankStatementLine.date, BankStatementLine.id)):
+        entry = suspense_entry(s, line)
+        if entry is not None:
+            yield line, entry
+
+
+def refuse_statement_twin(s, account, side, amount, day):
+    """Ручная операция на ту же сумму и день, что и движение банка, уже учтённое выпиской «На разбор», записала бы
+    деньги второй раз незаметно (обе выписки сверены): сначала разбирают строку. side: 'out' или 'in'."""
+    if account.kind != 'bank':
+        return
+    for line, entry in _untouched(s, account, side, amount, day):
+        raise HTTPException(409, (TWIN_OUT_REFUSAL if side == 'out' else TWIN_IN_REFUSAL).format(id=entry.id, name=account.name))
+
+
+def refuse_posted_statement_credit(s, receipt):
+    """Ручной факт плана поступления не проводится, пока похожее поступление выписки лежит «На разбор» на его счёте:
+    та же сумма и тот же плательщик (или у плана либо у строки нет ИНН)."""
+    account = get(s, Account, receipt.account_id)
+    if account.kind != 'bank':
+        return
+    for line, entry in _untouched(s, account, 'in', receipt.amount):
+        if not receipt.inn or not (line.correspondent_inn or '').strip() or receipt.inn == line.correspondent_inn:
+            raise HTTPException(409, PLAN_REFUSAL.format(id=entry.id, date=entry.date.strftime('%d.%m.%Y'), name=account.name))
+

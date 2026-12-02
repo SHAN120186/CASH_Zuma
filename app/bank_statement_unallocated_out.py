@@ -23,8 +23,7 @@ from .security import perms_of
 from .services import budget_state, deleted_ledger_ids, local_date, log, money, post_ledger
 from .bank_statement_unallocated import ensure_category
 from .bank_statement_line_group import pays_inn
-from .bank_statement_suspense import (DOCUMENT, FEE, NO_INN, NO_RULE_HINTS, OWN_OUT, REQUEST, REQUEST_EARLY,
-    REQUEST_OTHER_BANK, TWIN_OUT, released_ids)
+from .bank_statement_suspense import DOCUMENT, FEE, NO_INN, NO_RULE_HINTS, OWN_OUT, REQUEST, TWIN_OUT, released_ids
 
 
 REQUEST_NUMBER = re.compile(r'(?<![A-Za-z0-9])CF-0*[1-9][0-9]*(?![A-Za-z0-9])', re.I)
@@ -156,16 +155,25 @@ def classify_unallocated_out(s, batch, lines, account, user, outgoing_category_i
     seen = {line.id for line in bank_rows}
     rest = [line for line in s.scalars(select(BankStatementLine).where(
         BankStatementLine.batch_id == batch.id, BankStatementLine.direction == 'out')) if line.id not in seen] if rows else []
-    prior_rows = prior_rows + rest
+    # Document numbers are counted over the whole statement. A line of the statement that is still open is NOT a
+    # «prior» line (in the full check it is one of `rows`): only the lines already decided or posted are.
+    open_rest = [line for line in rest if line.status in DEBIT_STATUSES and line.ledger_id is None]
+    prior_rows = prior_rows + [line for line in rest if line not in open_rest]
     documents.update((line.account_id, line.date, line.document_number) for line in rest if line.document_number)
     # A paid request is proved by the bank also when a confirmed line group accounts for its payment (2.42.0).
     from .bank_statement_line_group import grouped_operations
     grouped_requests = grouped_operations(s)[1]
     # Requests the purposes name by number, whatever their account, payee and amount.
-    named_ids = {int(value[3:]) for line in rows for value in REQUEST_NUMBER.findall(line.purpose or '')}
+    # request_numbers() trims a long digit series to 0: such a «number» names no request and never reaches the query
+    # (PostgreSQL refuses an integer above 2**31-1).
+    from .bank_statement_request_number import request_numbers
+    named_ids = {key for line in rows for key in request_numbers(line.purpose) if 0 < key < 2**31}
     named_requests = {req.id: req for req in s.scalars(select(PaymentRequest).join(
         Account, Account.id == PaymentRequest.account_id).where(
             Account.company_id == account.company_id, PaymentRequest.id.in_(sorted(named_ids))))} if named_ids else {}
+    # Requests the link «Заявки, уже оплаченные банком» refuses (currency plan, conversion, split, cash funding…).
+    from .bank_statement_request_links import _blocked_requests
+    unlinkable = _blocked_requests(s, sorted({req.id for req in requests} | set(named_requests)))
     named_paid = [key for key, req in named_requests.items() if req.status == 'paid']
     named_proven = set(s.scalars(select(BankStatementLine.request_id).join(
         BankStatementBatch, BankStatementBatch.id == BankStatementLine.batch_id).where(
@@ -184,6 +192,35 @@ def classify_unallocated_out(s, batch, lines, account, user, outgoing_category_i
     explained = {key for key, side in linked_ledger_sides(s, [entry.id for entry in loose]) if side == 'out'} if loose else set()
     explained |= {line.ledger_id for line in list(lines) + rest if line.ledger_id is not None}
     loose = [entry for entry in loose if entry.id not in explained]
+    # One operation recorded by hand holds one line: the nearest by date among the open debits of the statement.
+    from .bank_statement_other_card import decided
+    twin_held = set()
+    open_debits = rows + open_rest
+    for entry in sorted(loose, key=lambda item: (item.date, item.id)):
+        near = [line for line in open_debits if line.id not in twin_held and line.amount == entry.amount
+                and line.date != entry.date and abs((entry.date - line.date).days) <= WINDOW]
+        if near:
+            twin_held.add(min(near, key=lambda line: (abs((entry.date - line.date).days), line.line, line.id)).id)
+    # «Наличные через банк» recorded on a neighbouring day: the bank may show the withdrawal and its fee as ONE debit.
+    from .db import CashFunding
+    funded = [item for item in s.scalars(select(CashFunding).where(CashFunding.bank_account_id == account.id,
+              CashFunding.withdraw_date.is_not(None)))] if rows else []
+    # Only a withdrawal whose bank leg no statement line accounts for yet can be this debit.
+    legs = {item.id: next((entry for entry in ledger if entry.account_id == account.id and entry.kind == 'transfer'
+                           and entry.date == item.withdraw_date and entry.amount == item.net_amount
+                           and entry.reversal_of is None and entry.id not in reversed_ids and entry.id not in deleted_ids), None)
+            for item in funded}
+    leg_links = {key for key, side in linked_ledger_sides(s, [leg.id for leg in legs.values() if leg is not None])
+                 if side == 'out'} if any(leg is not None for leg in legs.values()) else set()
+    funded = [item for item in funded if legs[item.id] is not None and legs[item.id].id not in leg_links]
+
+    def linkable(req, line):
+        """The request can be closed with this debit later by «Заявки, уже оплаченные банком»: approved not later
+        than the bank date, on this account, the same payee and amount, nothing the link refuses."""
+        return (req.status == 'approved' and req.approved_at is not None and local_date(req.approved_at) <= line.date
+                and req.account_id == account.id and req.amount == line.amount and bool(req.counterparty_inn)
+                and pays_inn(line, req.counterparty_inn) and req.id not in unlinkable)
+
     for line in rows:
         result = {'status':'review','reason':'','category_id':None,'ledger_id':None}
         decisions[line.id] = result
@@ -222,12 +259,11 @@ def classify_unallocated_out(s, batch, lines, account, user, outgoing_category_i
             # Every line of one validated statement is a separate bank movement, whatever its document number.
             hint = DOCUMENT
         # Requests the purpose names by number. A named request that is paid without a bank line proving it may be
-        # this very debit; one that the link could not accept (another payee, amount or bank) waits for a person.
-        named = [named_requests.get(int(value[3:])) for value in REQUEST_NUMBER.findall(line.purpose or '')]
+        # this very debit; one the link could not accept afterwards waits for a person, as before 2.44.0.
+        numbers = request_numbers(line.purpose)
+        named = [named_requests.get(key) for key in sorted(numbers)]
         if line.request_id or any(req is None or (req.status == 'paid' and req.id not in named_proven)
-                                  or (req.status != 'paid' and (req.account_id != account.id or req.amount != line.amount
-                                                                or not pays_inn(line, req.counterparty_inn)))
-                                  for req in named):
+                                  or (req.status != 'paid' and not linkable(req, line)) for req in named):
             result['reason'] = 'Возможно списание по заявке: требуется проверка.'; continue
         if any(req.status != 'paid' for req in named):
             hint = REQUEST
@@ -237,27 +273,27 @@ def classify_unallocated_out(s, batch, lines, account, user, outgoing_category_i
         similar = [req for req in requests if req.amount == line.amount
                    and (not req.counterparty_inn or not line.correspondent_inn or pays_inn(line, req.counterparty_inn))
                    and req.id not in grouped_requests and not already_paid_by_another_bank_document(req,line)]
-        # A paid request whose payment no bank document proves may be this very debit, recorded by hand on another
-        # day: posting the line would count the payment twice. A request without an INN (or a line without one)
-        # cannot be linked to a posted debit afterwards, so such a pair waits for «Найти заявку для сопоставления».
-        if any(req.status == 'paid' or not req.counterparty_inn or not line.correspondent_inn for req in similar):
+        # A similar request keeps the line on review, as before 2.44.0, whenever the debit could not be linked to it
+        # afterwards without a second expense: it is paid without a bank line proving the payment (this debit may be
+        # that payment), not approved yet or approved after the bank date (the link refuses an earlier debit), has
+        # no INN, or is one the link refuses (currency plan, conversion, split, cash funding).
+        if any(not linkable(req, line) for req in similar):
             result['reason'] = 'Похожая заявка требует проверки перед списанием.'; continue
         if similar:
             hint = REQUEST
-        # The bank paid before the approval: linking needs the evidence of «Найти заявку для сопоставления».
-        if any(req.status == 'approved' and req.approved_at and line.date < local_date(req.approved_at)
-               for req in similar + [req for req in named if req is not None]):
-            hint = REQUEST_EARLY
-        others = [req for req in other_bank_requests if req.amount == line.amount
-                  and pays_inn(line, req.counterparty_inn)]
-        paid_other = next((req for req in others if req.status == 'paid'), None)
-        if paid_other is not None:
-            result['reason'] = other_bank_reason(paid_other); continue
-        if others and hint not in (REQUEST, REQUEST_EARLY):
-            hint = REQUEST_OTHER_BANK
-        if hint and any(entry.date != line.date and entry.amount == line.amount
-                        and abs((entry.date - line.date).days) <= WINDOW for entry in loose):
-            result['reason'] = TWIN_OUT; continue
+        # A request of another bank of the company with the same payee and amount: a person decides which bank paid.
+        other = next((req for req in other_bank_requests if req.amount == line.amount
+                      and pays_inn(line, req.counterparty_inn) and req.status == 'paid'), None) \
+            or next((req for req in other_bank_requests if req.amount == line.amount
+                     and pays_inn(line, req.counterparty_inn)), None)
+        if other is not None:
+            result['reason'] = other_bank_reason(other); continue
+        if hint and not decided(line):
+            if line.id in twin_held:
+                result['reason'] = TWIN_OUT; continue
+            if any(abs((item.withdraw_date - line.date).days) <= WINDOW and item.withdraw_date != line.date
+                   and line.amount in (item.gross_amount, item.net_amount, item.fee_amount) for item in funded):
+                result['reason'] = TWIN_OUT; continue
         similar = [other for other in prior_rows if _key(other) == _key(line)]
         def proven_prior(other):
             entry=ledger_by_id.get(other.ledger_id)

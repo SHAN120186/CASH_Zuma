@@ -1,6 +1,6 @@
 """Synthetic bank-debit tests; no real files or production data."""
 import unittest
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from fastapi import HTTPException
 from sqlalchemy import select
 
@@ -111,10 +111,16 @@ class UnallocatedOutTests(IncomingTests):
             # A request without an INN cannot be linked to a posted debit afterwards: the pair waits for a person.
             decision=classify_unallocated_out(s,batch,lines,account,user,cat.id)[lines[0].id]
             self.assertEqual((decision['status'],decision['reason']),('review','Похожая заявка требует проверки перед списанием.'))
-            # An open request of the same payee and amount: the debit is posted «На разбор» and linked to it later.
+            # A request that is not approved yet could not be linked afterwards (the bank paid before the approval).
             req.counterparty_inn=lines[0].correspondent_inn;s.flush()
-            self.assertEqual(self.decided(s,batch,lines,account,user,cat),('outgoing_candidate',REQUEST,cat.id))
-            req.due_date-=timedelta(days=90);req.status='approved';s.flush()
+            self.assertEqual(classify_unallocated_out(s,batch,lines,account,user,cat.id)[lines[0].id]['status'],'review')
+            # Approved after the bank date: the same wait.
+            req.due_date-=timedelta(days=90);req.status='approved'
+            req.approved_at=datetime.combine(lines[0].date+timedelta(days=1),datetime.min.time());s.flush()
+            self.assertEqual(classify_unallocated_out(s,batch,lines,account,user,cat.id)[lines[0].id]['status'],'review')
+            # Approved not later than the bank date, the same payee and amount: the debit is posted «На разбор»
+            # and linked to the request afterwards without a second expense.
+            req.approved_at=datetime.combine(lines[0].date-timedelta(days=1),datetime.min.time());s.flush()
             self.assertEqual(self.decided(s,batch,lines,account,user,cat),('outgoing_candidate',REQUEST,cat.id))
             # A debit without an INN and a request of the same amount: the same wait.
             inn=lines[0].correspondent_inn;lines[0].correspondent_inn='';s.flush()

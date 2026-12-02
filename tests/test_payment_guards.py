@@ -11,7 +11,6 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from tests.test_bank_statement_unallocated_out import UnallocatedOutTests
-from app.bank_statement_suspense import REQUEST_OTHER_BANK
 from app.bank_statement_unallocated_out import classify_unallocated_out, process_unallocated_out
 from app.db import Account, Category, Ledger, PaymentRequest
 from app.db import unit
@@ -34,16 +33,15 @@ class PaymentGuardTests(UnallocatedOutTests):
         s.flush()
         return req
 
-    def test_open_request_on_another_bank_posts_the_debit_to_sort_and_a_paid_one_keeps_it_in_review(self):
+    def test_open_request_on_another_bank_keeps_the_debit_in_review(self):
         with unit(True) as s:
             batch, lines, account, user, cat = self.prepare_out(s)
             line = lines[0]
             old = self.other_bank(s, account)
             req = self.request_on(s, user, old, cat)
-            # 2.44.0: the money left this bank, so the debit is posted «На разбор»; the request is linked after its bank is changed.
             decision = classify_unallocated_out(s, batch, lines, account, user, cat.id)[line.id]
-            self.assertEqual((decision['status'], decision['suspense_hint'], decision['category_id']),
-                             ('outgoing_candidate', REQUEST_OTHER_BANK, cat.id))
+            self.assertEqual(decision['status'], 'review')
+            self.assertIn(f'CF-{req.id:05d} на другом банковском счёте', decision['reason'])
             # Оплаченная без подтверждения выпиской своего банка — по-прежнему держит строку на проверке.
             req.status = 'paid'
             s.flush()

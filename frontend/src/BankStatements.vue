@@ -747,9 +747,10 @@ async function confirmAndPost(event) {
     notice.value += ' ' + tx('Поступлений проведено: {income}, связано: {incomeLinked}; комиссий проведено: {fee}, связано: {feeLinked}.',
       {income: result.auto_income ?? 0, incomeLinked: result.income_linked ?? 0, fee: result.auto_fee ?? 0, feeLinked: result.fee_linked ?? 0});
     notice.value += ' ' + tx('Внешних списаний проведено: {outgoing}.', {outgoing: result.auto_outgoing ?? 0});
-    if (result.suspense?.count > 0) notice.value += ' ' + tx('Из них «На разбор»: {count}. Укажите, что это, в списках «Поступления без статьи» и «Списания без статьи».', {count: result.suspense.count});
     notice.value += ' ' + tx('Других существующих операций связано: {other}.', {other: result.other_linked ?? 0});
     notice.value += ' ' + tx('Процентов по кредитам проведено: {interest}; связано: {linked}.',{interest:result.auto_interest ?? result.posted_interest ?? 0,linked:result.interest_linked ?? 0});
+    // «На разбор» counts receipts and debits of the statement that lie in «Не распределено»: a sentence of its own.
+    if (result.suspense?.count > 0) notice.value += ' ' + tx('В выписке «На разбор»: {count}. Укажите, что это, в списках «Поступления без статьи» и «Списания без статьи».', {count: result.suspense.count});
     if (result.full_reconciliation === false) notice.value += ' ' + tx('Проверенные строки обработаны. Спорные строки остаются на проверке; полная сверка счёта не завершена.');
     else if (result.full_reconciliation !== true) notice.value += ' ' + tx('Результат полной сверки не подтверждён. Обновите данные перед повторной обработкой.');
     holdResult();

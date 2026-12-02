@@ -767,6 +767,10 @@ def create_conversion(id: int, data: ConversionIn, request: Request):
         base = f'CONV-{conversion.id}'
         label = (f'Конвертация UZS → {target.currency} по курсу {rate_shown} под {number(req.id)}'
                  + (f'; документ банка {reference}' if reference else '') + (f'. {conversion.note}' if conversion.note else ''))
+        # 2.44.0: суммы, уже учтённые выпиской «На разбор» за этот день, не записываются конвертацией второй раз.
+        from .payment_guards import refuse_statement_twin
+        refuse_statement_twin(s, source, 'out', uzs_minor, day)
+        refuse_statement_twin(s, target, 'in', currency_minor, day)
         sell = Ledger(account_id=source.id, category_id=conversion_category(s, 'out'), kind='out', amount=uzs_minor, date=day,
                       counterparty='Конвертация валюты', reference=_free_reference(s, source.id, f'{base}-UZS'), note=label,
                       creator_id=user.id)

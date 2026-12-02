@@ -110,6 +110,21 @@ def refresh_reconciliation_after_reversal(s, user, entry):
     refresh_batches(s, user, {entry.account_id, entry.to_account_id} - {None}, entry.date)
 
 
+def refresh_after_manual(s, user, accounts, day):
+    """2.44.0: an operation recorded by hand inside (or before the end of) a confirmed statement period changes the
+    book balance at its end; the marks of the bank account's statements ending on or after `day` are recomputed.
+    Nothing is read when no such statement exists (the ordinary case: an operation dated today)."""
+    ids = {account.id for account in accounts if account.kind == 'bank'}
+    if not ids:
+        return
+    touched = set(s.scalars(select(BankStatementBatch.account_id).where(
+        BankStatementBatch.status == 'committed', BankStatementBatch.source_ready.is_(True),
+        BankStatementBatch.account_id.in_(ids), BankStatementBatch.period_to >= day)))
+    if touched:
+        s.flush()
+        refresh_batches(s, user, touched, day)
+
+
 def settle_marks(s, user, account_id, since):
     """2.44.0: after a line is accounted for again (a recheck, a match, a transfer link), recompute the marks «ожидает
     сверки» the statements of the account ending on or after `since` ALREADY carry: a return to review raised them on

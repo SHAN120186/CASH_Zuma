@@ -931,6 +931,14 @@ def post_ledger(s,u,data,*,bank_statement_fact=False,bank_statement_import=False
         # its pending hold must not be charged a second time. Public/manual
         # routes never receive this server-only capability.
         enforce_reserved_funds(s,a,data.date,n,include_bank_hold=not bank_statement_fact)
+    manual=not (bank_statement_fact or bank_statement_import or executed_draft)
+    if manual:
+        # 2.44.0: движение банка, уже учтённое выпиской «На разбор», не записывается вручную второй раз незаметно.
+        from .payment_guards import refuse_posted_statement_credit,refuse_statement_twin
+        if rec:refuse_posted_statement_credit(s,rec)
+        if not req:
+            refuse_statement_twin(s,a,'in' if kind=='in' else 'out',n,data.date)
+            if target is not None:refuse_statement_twin(s,target,'in',n,data.date)
     t=Ledger(account_id=a.id,to_account_id=target.id if target else None,category_id=data.category_id if kind!='transfer' else None,
              kind=kind,amount=n,date=data.date,counterparty=req.counterparty if req else data.counterparty,reference=data.reference.strip(),
              note=data.note,request_id=req.id if req else None,receipt_id=rec.id if rec else None,creator_id=u.id)
@@ -942,6 +950,11 @@ def post_ledger(s,u,data,*,bank_statement_fact=False,bank_statement_import=False
     if rec:rec.status='received'
     log(s,u,'Фактическая операция','ledger',t.id,f'{kind}: {money(n)} {a.currency}; документ: {data.reference}'+(f'; заявка CF-{req.id:05d}' if req else ''))
     if req:log(s,u,'Оплата заявки','request',req.id,f'операция {t.id}; {money(n)} {a.currency}; документ: {data.reference}')
+    if manual:
+        # 2.44.0: ручная операция внутри периода подтверждённой выписки меняет остаток по учёту на её конец: отметка
+        # «ожидает сверки» этой и следующих выписок счёта пересчитывается сразу, а не при следующей загрузке.
+        from .bank_statement_guard import refresh_after_manual
+        refresh_after_manual(s,u,[x for x in (a,target) if x is not None],data.date)
     return t
 
 def dashboard(s,currency,horizon=30):

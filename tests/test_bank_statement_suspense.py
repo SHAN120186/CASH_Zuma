@@ -4,13 +4,14 @@ from datetime import date, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 
+from fastapi import HTTPException
 from sqlalchemy import select
 
 from tests.test_bank_partial_posting import PartialPostingTests
 from app.bank_statement_guard import unreconciled_statements
 from app.bank_statement_line_group import payee_inns, pays_inn
 from app.bank_statement_models import BankStatementLine
-from app.bank_statement_suspense import OWN_OUT, RELEASE_ACTION, REQUEST, REQUEST_EARLY, RETURNED, TWIN_OUT
+from app.bank_statement_suspense import OWN_OUT, PLAN_NEAR, RELEASE_ACTION, REQUEST, RETURNED, TWIN_OUT
 from app.db import Account, Audit, Category, Ledger, PaymentRequest, User, unit
 from app.services import account_balance, post_ledger
 
@@ -123,20 +124,25 @@ class SuspenseTests(PartialPostingTests):
 
     def test_operation_recorded_by_hand_later_is_linked_after_release_without_a_second_expense(self):
         checked, _ = self.posted()
+        day = date.fromisoformat(self.date)
+        manual = SimpleNamespace(account_id=self.acc, to_account_id=None, category_id=self.cat,
+            kind='out', amount='50.00', date=day, counterparty='Synthetic own uncertain movement',
+            reference='PENDING-OWN', note='Synthetic manual record made after the statement',
+            request_id=None, request_version=None, receipt_id=None)
+        # While the debit lies «На разбор», the same operation by hand would count the money twice: it is refused.
         with unit(True) as s:
             s.info['company_id'] = self.company
             user = s.scalar(select(User).where(User.role == 'admin'))
-            day = date.fromisoformat(self.date)
-            # The real operation, recorded by hand after the statement: the same day, amount, document and payee.
-            manual = post_ledger(s, user, SimpleNamespace(account_id=self.acc, to_account_id=None, category_id=self.cat,
-                kind='out', amount='50.00', date=day, counterparty='Synthetic own uncertain movement',
-                reference='PENDING-OWN', note='Synthetic manual record made after the statement',
-                request_id=None, request_version=None, receipt_id=None))
-            manual_id = manual.id
-            # The book is now below the bank by the double: exactly what a person must repair.
-            self.assertEqual(account_balance(s, s.get(Account, self.acc)), 100008000)
+            with self.assertRaises(HTTPException) as refused:
+                post_ledger(s, user, manual)
+            self.assertIn('уже учтено выпиской «На разбор»', refused.exception.detail)
+        # The way: return the line to review, record the real operation, recheck — the line is linked to it.
         result = self.release(self.to_sort()[0])
         self.assertEqual(result.status_code, 200, result.text)
+        with unit(True) as s:
+            s.info['company_id'] = self.company
+            user = s.scalar(select(User).where(User.role == 'admin'))
+            manual_id = post_ledger(s, user, manual).id
         again = self.recheck(checked['id'])
         row = next(r for r in again['rows'] if r['document_number'] == 'PENDING-OWN')
         self.assertEqual((row['status'], row['ledger_id']), ('other_matched_candidate', manual_id))
@@ -250,13 +256,13 @@ class SuspenseTests(PartialPostingTests):
             s.info['company_id'] = self.company
             return len(unreconciled_statements(s, s.get(Account, self.acc)))
 
-    def test_bank_paid_before_the_approval_is_matched_after_the_return(self):
-        rid = self.approved()  # 600.00 to INN 300000002, approved today
+    def test_bank_paid_before_the_request_existed_is_matched_after_the_return(self):
+        # The bank paid first; the statement posts the debit (nobody can name it yet). The request comes later.
         early = self.day(-2)
         checked = self.loaded(self.built([dict(doc='PAY-EARLY', name='Supplier', inn='300000002', debit='600.00')],
                                          day_from=early), actor=self.accountant)
-        self.assertEqual(checked['rows'][0]['suspense_hint'], REQUEST_EARLY)
         self.assertTrue(checked['result']['full_reconciliation'])
+        rid = self.approved()  # 600.00 to INN 300000002, approved today
         cl, h = self.accountant
         fact = cl.post('/api/ledger', headers=h, json={'account_id': self.acc, 'category_id': self.cat, 'kind': 'out',
             'amount': '600', 'date': self.date, 'reference': 'MANUAL-600', 'note': 'Оплата по заявке', 'request_id': rid})
@@ -276,6 +282,16 @@ class SuspenseTests(PartialPostingTests):
             self.assertEqual((s.get(PaymentRequest, rid).status, payment.date, payment.amount), ('paid', early, 60000))
             self.assertEqual(account_balance(s, s.get(Account, self.acc)), 99940000)  # one expense, the bank balance
             self.assertEqual(s.get(BankStatementLine, item['id']).status, 'manual_paid')
+            self.assertEqual(unreconciled_statements(s, s.get(Account, self.acc)), [])
+
+    def test_debit_of_a_request_approved_after_the_bank_date_waits_as_before(self):
+        rid = self.approved()  # approved today
+        checked = self.loaded(self.built([dict(doc='PAY-EARLY', name='Supplier', inn='300000002', debit='600.00')],
+                                         day_from=self.day(-2)), actor=self.accountant)
+        self.assertEqual((checked['rows'][0]['status'], checked['result']['auto_outgoing'], checked['result']['review']),
+                         ('review', 0, 1))
+        with unit() as s:
+            self.assertEqual((s.get(PaymentRequest, rid).status, len(list(s.scalars(select(Ledger))))), ('approved', 0))
 
     def test_line_with_a_repeat_in_another_statement_cannot_be_returned(self):
         own = dict(doc='OWN1', acc='20200000000000000099', name='Synthetic Company', inn='300000001', debit='50.00')
@@ -426,6 +442,132 @@ class SuspenseTests(PartialPostingTests):
             self.assertEqual(account_balance(s, account), 100013000)
             self.assertEqual(unreconciled_statements(s, account), [])
             self.assertEqual({entry.to_account_id for entry in s.scalars(select(Ledger))}, {None})  # never a transfer
+
+    # ---------------------------------------------------------------- found by the second independent pass
+    def test_gross_cash_withdrawal_recorded_on_a_neighbouring_day_holds_the_debit(self):
+        # «Наличные через банк» is recorded by hand today; the bank debited the gross sum yesterday in ONE line.
+        from app.db import CashFunding
+        with unit(True) as s:
+            s.info['company_id'] = self.company
+            bank = s.get(Account, self.acc)
+            user = s.scalar(select(User).where(User.username == 'admin'))
+            cash = Account(company_id=self.company, name='Synthetic cash', kind='cash', currency='UZS',
+                           opening=0, opening_date=bank.opening_date, created_by=user.id)
+            transit = Account(company_id=self.company, name='Synthetic transit', kind='transit', currency='UZS',
+                              opening=0, opening_date=bank.opening_date, created_by=user.id)
+            fee_cat = Category(company_id=self.company, name='Synthetic withdrawal fee', type='outcome', activity='operating')
+            s.add_all([cash, transit, fee_cat]);s.flush()
+            req = PaymentRequest(creator_id=user.id, last_editor_id=user.id, category_id=self.cat, account_id=cash.id,
+                counterparty='Synthetic payee', amount=9900000, due_date=self.day(), purpose='Synthetic cash request',
+                status='approved', priority='urgent')
+            s.add(req);s.flush()
+            funding = CashFunding(company_id=self.company, request_id=req.id, bank_account_id=bank.id,
+                cash_account_id=cash.id, transit_account_id=transit.id, gross_amount=10000000, fee_percent='1',
+                fee_amount=100000, net_amount=9900000, fee_category_id=fee_cat.id, state='in_transit',
+                withdraw_date=self.day(), withdraw_reference='WITHDRAW-001', created_by=user.id)
+            s.add(funding);s.flush()
+            s.add_all([Ledger(account_id=bank.id, to_account_id=transit.id, kind='transfer', amount=9900000,
+                              date=self.day(), reference=f'CF-CASH-{funding.id}-WITHDRAW', creator_id=user.id),
+                       Ledger(account_id=bank.id, category_id=fee_cat.id, kind='out', amount=100000,
+                              date=self.day(), reference=f'CF-CASH-{funding.id}-FEE', creator_id=user.id)])
+        gross = dict(doc='WITHDRAW-001', acc='20200000000000000099', name='Synthetic Company', inn='300000001', debit='100000.00')
+        checked = self.loaded(self.built([gross], day_from=self.day(-1)))
+        self.assertEqual((checked['rows'][0]['status'], checked['rows'][0]['reason']), ('review', TWIN_OUT))
+        self.assertEqual(checked['result']['auto_outgoing'], 0)
+
+    def test_one_operation_by_hand_holds_one_line_and_a_persons_decision_lifts_the_hold(self):
+        with unit(True) as s:
+            user = s.scalar(select(User).where(User.username == 'admin'))
+            cash = Account(company_id=self.company, name='Synthetic cash desk', kind='cash', currency='UZS',
+                           opening=0, opening_date=self.day(-9), created_by=user.id)
+            s.add(cash);s.flush()
+            s.add(Ledger(account_id=self.acc, to_account_id=cash.id, category_id=None, kind='transfer', amount=5000,
+                         date=self.day(), counterparty='', reference='TR-1', note='Synthetic transfer recorded by hand',
+                         creator_id=user.id))
+        own = dict(acc='20200000000000000099', name='Synthetic Company', inn='300000001', debit='50.00')
+        rows = [dict(own, doc='OWN1', day=self.day(-3)), dict(own, doc='OWN2', day=self.day(-2)), dict(own, doc='OWN3', day=self.day(-1))]
+        checked = self.loaded(self.built(rows, day_from=self.day(-3), day_to=self.day(-1)))
+        # Only the nearest line waits for the operation recorded by hand; the other two are posted.
+        self.assertEqual([(row['document_number'], row['status']) for row in checked['rows']],
+                         [('OWN1', 'outgoing_candidate'), ('OWN2', 'outgoing_candidate'), ('OWN3', 'review')])
+        self.assertEqual((checked['result']['auto_outgoing'], checked['result']['review']), (2, 1))
+        with unit() as s:
+            held = s.scalar(select(BankStatementLine).where(BankStatementLine.document_number == 'OWN3'))
+            self.assertEqual(held.reason, TWIN_OUT)  # the real reason is kept for the accountant
+            held_id = held.id
+        # The accountant says it is another movement: the hold is lifted and the next recheck posts the line.
+        reviewed = self.accountant[0].post(f'/api/bank-statements/lines/{held_id}/review', headers=self.accountant[1],
+            json={'classification': 'other', 'note': 'Это другое списание, не перевод от сегодняшнего дня'})
+        self.assertEqual(reviewed.status_code, 200, reviewed.text)
+        done = self.reprocess(checked['id'], self.recheck(checked['id']))
+        self.assertEqual((done.json()['posted'], done.json()['review']), (1, 0))
+
+    def test_credit_without_inn_waits_for_a_plan_without_inn_and_the_plan_fact_is_guarded(self):
+        from app.db import Receipt
+        with unit(True) as s:
+            user = s.scalar(select(User).where(User.username == 'admin'))
+            income = s.scalar(select(Category.id).where(Category.company_id == self.company, Category.type == 'income'))
+            plan = Receipt(account_id=self.acc, category_id=income, counterparty='Synthetic Buyer', inn='', amount=25000,
+                           due_date=self.day(), status='expected', creator_id=user.id)
+            s.add(plan);s.flush();plan_id = plan.id
+        checked = self.loaded(self.built([dict(doc='C1', name='Synthetic Buyer', inn='', credit='250.00')]))
+        self.assertEqual((checked['rows'][0]['status'], checked['rows'][0]['reason']), ('review', PLAN_NEAR))
+        self.assertEqual(checked['result']['auto_income'], 0)
+        # A credit posted «На разбор» before the plan existed: the plan's fact by hand would count it twice.
+        with unit(True) as s:
+            s.delete(s.get(Receipt, plan_id))
+        done = self.reprocess(checked['id'], self.recheck(checked['id']))
+        self.assertEqual((done.json()['posted'], done.json()['full_reconciliation']), (1, True))
+        with unit(True) as s:
+            user = s.scalar(select(User).where(User.username == 'admin'))
+            income = s.scalar(select(Category.id).where(Category.company_id == self.company, Category.type == 'income'))
+            plan = Receipt(account_id=self.acc, category_id=income, counterparty='Synthetic Buyer', inn='', amount=25000,
+                           due_date=self.day(), status='expected', creator_id=user.id)
+            s.add(plan);s.flush();plan_id = plan.id;category = plan.category_id
+        fact = self.client.post('/api/ledger', headers=self.h, json={'account_id': self.acc, 'category_id': category, 'kind': 'in',
+            'amount': '250', 'date': self.date, 'reference': 'PLAN-IN-1', 'note': 'Поступление по плану', 'receipt_id': plan_id})
+        self.assertEqual(fact.status_code, 409, fact.text)
+        self.assertIn('уже учтено выпиской «На разбор»', fact.json()['detail'])
+
+    def test_manual_operation_of_the_same_day_and_amount_is_refused_while_the_line_is_to_sort(self):
+        self.posted()
+        fact = self.client.post('/api/ledger', headers=self.h, json={'account_id': self.acc, 'category_id': self.cat, 'kind': 'out',
+            'amount': '50', 'date': self.date, 'reference': 'MANUAL-50', 'note': 'Ручной расход на ту же сумму'})
+        self.assertEqual(fact.status_code, 409, fact.text)
+        self.assertIn('уже учтено выпиской «На разбор»', fact.json()['detail'])
+        with unit() as s:
+            self.assertEqual(len(list(s.scalars(select(Ledger)))), 3)
+
+    def test_admin_edit_of_the_automatic_row_into_a_transfer_keeps_the_line_accounted(self):
+        from app.main import ledger_edit_token
+        self.posted()
+        item = self.to_sort()[0]
+        cash = self.post('/api/accounts', {'name': 'Synthetic cash desk', 'kind': 'cash', 'currency': 'UZS', 'opening': '0',
+                                           'opening_date': str(self.day(-5))})
+        self.assertEqual(cash.status_code, 200, cash.text)
+        with unit() as s:
+            entry = s.get(Ledger, item['ledger_id'])
+            expected = ledger_edit_token(entry)
+            body = {'account_id': entry.account_id, 'to_account_id': cash.json()['id'], 'category_id': None, 'kind': 'transfer',
+                    'amount': '50.00', 'date': str(entry.date), 'counterparty': '', 'reference': entry.reference,
+                    'note': 'Перевод на свой счёт, исправлено администратором', 'request_id': None, 'receipt_id': None,
+                    'expected': expected, 'reason': 'Это перевод в кассу, а не расход'}
+        edited = self.client.put(f"/api/ledger/{item['ledger_id']}", headers=self.h, json=body)
+        self.assertEqual(edited.status_code, 200, edited.text)
+        with unit() as s:
+            s.info['company_id'] = self.company
+            line = self.own_line(s)
+            self.assertEqual((line.status, line.ledger_id, line.reason), ('manual_transfer_match', edited.json()['id'], ''))
+            account = s.get(Account, self.acc)
+            self.assertEqual(account_balance(s, account), 100013000)  # still the bank balance: one debit
+            self.assertEqual(unreconciled_statements(s, account), [])
+        self.assertEqual(self.to_sort(), [])
+
+    def test_long_digits_after_cf_never_reach_the_request_query(self):
+        row = dict(doc='P1', name='Synthetic supplier', inn='300000005', purpose='Оплата по счёту CF-2026120100123', debit='75.00')
+        checked = self.loaded(self.built([row]))
+        self.assertEqual((checked['rows'][0]['status'], checked['rows'][0]['reason']),
+                         ('review', 'Возможно списание по заявке: требуется проверка.'))
 
     def test_approved_requests_reservation_does_not_veto_a_bank_debit(self):
         # Almost all money is reserved by an approved request: the debit of the bank is a fact and is still recorded.
