@@ -8,10 +8,10 @@ the new days are added to it, and its period, closing and totals become those of
 closed. No operation is created, changed or reversed here: the new lines are posted afterwards by the usual
 «Повторная проверка» of the statement, with every usual check.
 
-Refused unless the new file really is the old one plus later days: same card, account number and currency, the
-same start date and opening balance, the file's totals verified, and the lines of the old period identical one by
-one (fingerprint and occurrence). Any change of a past day by the bank stops the action — then the old statement
-has to be dealt with by a person.
+Refused unless the new file really is the old one plus later movements: same card, account number and currency,
+the same start date and opening balance, the file's totals verified, every old line present (fingerprint and
+occurrence), the days before the old last day identical one by one. The old last day may hold more lines in the new
+file (the old file was taken while that day went on). Any other change of a past day by the bank stops the action.
 """
 import hmac
 import json
