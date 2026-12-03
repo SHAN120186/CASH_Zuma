@@ -4,6 +4,13 @@
 // stages, states, document kinds), audit action names and business-plan diagnostics.
 // Telegram bot messages, Excel/PDF/Word contents and parsing keywords are not translated.
 export default {
+  "Продлить можно только черновиком выписки.": "Faqat ko‘chirma qoralamasi bilan uzaytirish mumkin.",
+  "Продлить выписку может загрузивший файл сотрудник или администратор.": "Ko‘chirmani faylni yuklagan xodim yoki administrator uzaytirishi mumkin.",
+  "Остатки или обороты нового файла не подтверждены. Исправьте файл до загрузки.": "Yangi faylning qoldiqlari yoki aylanmalari tasdiqlanmagan. Yuklashdan oldin faylni tuzating.",
+  "Подтверждённой выписки за эти дни нет: подтвердите файл обычным способом.": "Bu kunlar uchun tasdiqlangan ko‘chirma yo‘q: faylni odatiy usulda tasdiqlang.",
+  "В черновике есть строки, уже связанные с операциями. Обновите черновик и повторите.": "Qoralamada operatsiyalarga bog‘langan satrlar bor. Qoralamani yangilang va takrorlang.",
+  "Выписка или черновик изменились. Проверьте продление заново.": "Ko‘chirma yoki qoralama o‘zgardi. Uzaytirishni qayta tekshiring.",
+  "Подтвердите продление выписки.": "Ko‘chirmani uzaytirishni tasdiqlang.",
   'Изменить видимость можно только у действующего банковского счёта.': 'Faqat faol bank hisobvarag‘i kartochkasini yashirish yoki ko‘rsatish mumkin.',
   'Карточка счёта скрыта': 'Hisobvaraq kartochkasi yashirildi',
   'Карточка счёта снова видна': 'Hisobvaraq kartochkasi yana ko‘rinadi',
@@ -1019,4 +1026,14 @@ export const patterns = [
   // Pydantic checks with a Russian message arrive as «field: Value error, …».
   [/^([\w.]+): Value error, (.+)$/, '$1: $2', [2]],
   [/^(?:: )?Value error, (.+)$/, '$1', [1]],
+  // 2.46.0: «Заменить выписку».
+  [/^Новый файл пересекается с несколькими подтверждёнными выписками \((.+)\)\. Продлить можно только одну\.$/, 'Yangi fayl bir nechta tasdiqlangan ko‘chirma ($1) bilan kesishadi. Faqat bittasini uzaytirish mumkin.'],
+  [/^Итоги выписки № (\d+) не подтверждены: продлить её нельзя\.$/, '№ $1 ko‘chirma yakunlari tasdiqlanmagan: uni uzaytirib bo‘lmaydi.'],
+  [/^Новый файл относится к другому банковскому счёту, чем выписка № (\d+)\.$/, 'Yangi fayl № $1 ko‘chirmadan boshqa bank hisobiga tegishli.'],
+  [/^Новый файл должен начинаться с того же дня и того же остатка, что и выписка № (\d+) \((\S+), (\S+)\)\.$/, 'Yangi fayl № $1 ko‘chirma bilan bir xil kun va qoldiqdan boshlanishi kerak ($2, $3).'],
+  [/^Новый файл не добавляет строк к выписке № (\d+)\.$/, 'Yangi fayl № $1 ko‘chirmaga satr qo‘shmaydi.'],
+  [/^Новый файл короче выписки № (\d+): заменить ею выписку нельзя\.$/, 'Yangi fayl № $1 ko‘chirmadan qisqa: u bilan ko‘chirmani almashtirib bo‘lmaydi.'],
+  [/^Банк изменил строки прошлых дней выписки № (\d+): в новом файле нет (\d+) и есть (\d+) других строк за (\S+)\. Продлить выписку нельзя: проверьте файл с бухгалтером\.$/, 'Bank № $1 ko‘chirmaning o‘tgan kunlari satrlarini o‘zgartirgan: $4 davri uchun yangi faylda $2 ta satr yo‘q va $3 ta boshqa satr bor. Ko‘chirmani uzaytirib bo‘lmaydi: faylni buxgalter bilan tekshiring.'],
+  [/^После выписки № (\d+) уже подтверждена выписка № (\d+)\. Продлить нельзя\.$/, '№ $1 ko‘chirmadan keyin № $2 ko‘chirma allaqachon tasdiqlangan. Uzaytirib bo‘lmaydi.'],
+  [/^(.*)Строки этой выписки, ждущие проверки, объясняют начальный остаток выписки № (\d+)\. Сначала удалите её\.$/, '$1Bu ko‘chirmaning tekshiruvni kutayotgan satrlari № $2 ko‘chirmaning boshlang‘ich qoldig‘ini tushuntiradi. Avval uni o‘chiring.', [1]],
 ];
