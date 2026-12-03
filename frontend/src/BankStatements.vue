@@ -623,6 +623,34 @@ async function openOperationsMove(sourceId, targetId = null) {
 }
 defineExpose({openPaymentSource, openOperationsMove});
 
+// 2.46.0: «Заменить выписку» — the new bank file repeats a confirmed statement and adds later days.
+const extendPlan = ref(null), extendError = ref(''), extendBusy = ref(false);
+const repeatedRows = computed(() => rows.value.filter(row => row.status === 'ambiguous_duplicate').length);
+async function checkExtend() {
+  if (!preview.value?.id || preview.value.status !== 'preview' || extendBusy.value) return;
+  extendBusy.value = true; extendError.value = ''; extendPlan.value = null;
+  try {
+    extendPlan.value = await props.api(`/api/bank-statements/${encodeURIComponent(preview.value.id)}/extend/preview`, {method: 'POST'});
+  } catch (exc) {
+    extendError.value = exc?.message || tx('Не удалось проверить замену выписки.');
+  } finally { extendBusy.value = false; }
+}
+async function commitExtend() {
+  const plan = extendPlan.value;
+  if (!plan?.token || extendBusy.value) return;
+  extendBusy.value = true; extendError.value = '';
+  try {
+    const result = await props.api(`/api/bank-statements/${encodeURIComponent(plan.draft_id)}/extend/commit`, {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({token: plan.token, confirm: true})});
+    invalidate(); extendPlan.value = null; savedRefresh.value += 1;
+    notice.value = tx('Выписка № {id} заменена новым файлом: добавлено строк {count}, период до {date}. Нажмите «Повторная проверка» этой выписки, чтобы провести новые строки.',
+      {id: result.target_id, count: result.added_lines, date: result.period_to});
+    emit('changed');
+  } catch (exc) {
+    extendError.value = exc?.message || tx('Не удалось заменить выписку.');
+  } finally { extendBusy.value = false; }
+}
+
 async function resumeSaved(item) {
   if (!props.canImport || !props.companyId || busy.value || reprocessBusy.value || !item?.id || item.status !== 'preview') return;
   const company = props.companyId, operation = ++resumeGeneration;
@@ -829,6 +857,15 @@ async function confirmAndPost(event) {
         <p v-else-if="ready" class="sub">{{tx('Галочка сразу проводит проверенные строки. Спорные строки останутся бухгалтеру.')}}</p>
         <p v-else-if="canPost && !uncertain && hasSummaryCounts && postingSummary.ready.count === 0 && postingSummary.linked.count === 0 && postingSummary.pending.count > 0" class="sub">{{tx('Черновик сохранён.')}}</p>
         <p v-else-if="canPost && !uncertain" class="sub">{{tx('Черновик сохранён. Для проведения нужна повторная проверка.')}}</p>
+        <div v-if="preview.status === 'preview' && repeatedRows > 0 && canPost" class="bank-preview">
+          <p class="sub">{{tx('В этом файле {count} строк уже есть в подтверждённой выписке. Если банк дал файл за весь период, замените старую выписку этим файлом: разобранные строки и связи сохранятся, добавятся только новые дни.',{count:repeatedRows})}}</p>
+          <button v-if="!extendPlan" type="button" class="secondary" :disabled="extendBusy || busy" @click="checkExtend">{{tx('Заменить выписку этим файлом')}}</button>
+          <template v-if="extendPlan">
+            <p role="status">{{tx('Выписка № {id} ({from} — {to}) будет заменена файлом по {end}. Останутся без изменений строк: {kept}. Добавятся строк: {added} (поступления {credit}, списания {debit} {currency}).',{id:extendPlan.target_id,from:extendPlan.old_period[0],to:extendPlan.old_period[1],end:extendPlan.new_period[1],kept:extendPlan.kept_lines,added:extendPlan.new_lines,credit:money(extendPlan.new_credit_total),debit:money(extendPlan.new_debit_total),currency})}}</p>
+            <button type="button" :disabled="extendBusy" @click="commitExtend">{{tx('Подтвердить замену выписки')}}</button>
+          </template>
+          <p v-if="extendError" class="error" role="alert">{{tx(extendError)}}</p>
+        </div>
         <p v-if="preview.opening_matches === false" class="error" role="alert">{{tx('Начальный остаток не совпадает: на сайте {amount} {currency}. Готовность каждой строки показана ниже; счёт остаётся несверенным.',{amount:preview.site_opening == null ? '—' : money(preview.site_opening),currency})}}</p>
         <p v-if="preview.opening_matches === false && preview.earlier_waiting?.count > 0" class="sub">{{tx('Строки прошлых выписок, которые ждут проверки ({count}), эту разницу не объясняют: часть из них уже записана вручную или разница другая.',{count:preview.earlier_waiting.count})}}</p>
         <p v-if="preview.opening_matches === false && preview.earlier_waiting?.doubtful > 0" class="sub">{{tx('Сначала разберите возможные повторы в прошлых выписках: {count}.',{count:preview.earlier_waiting.doubtful})}}</p>

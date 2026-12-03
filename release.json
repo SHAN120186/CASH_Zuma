@@ -1,7 +1,8 @@
 {
-  "version": "2.45.0",
-  "date": "2026-12-02",
+  "version": "2.46.0",
+  "date": "2026-12-03",
   "changes": [
+    "«Заменить выписку этим файлом». Если банк дал файл за весь период (например, 01.11–02.12), а за его начало выписка уже подтверждена (01.11–26.11), файл не нужно подтверждать второй выпиской: на экране черновика кнопка заменяет старую выписку новым файлом. Всё, что уже разобрано (проведённые строки, связи с оплатами и переводами), остаётся как есть, добавляются только новые дни; затем «Повторная проверка» проводит их. В списке остаётся одна выписка. Если банк изменил строки прошлых дней или файл начинается с другого дня или остатка, замена не выполняется.",
     "Следующая выписка проводится, даже если в прошлой остались строки на проверке. Раньше такая выписка останавливалась целиком: её начальный остаток не совпадал с учётом. Теперь программа сама видит, что разница равна строкам прошлых выписок, которые ждут проверки, и проводит новую выписку. Если разница другая — хоть на тийин — выписка останавливается, как раньше: программа остаток сама не выравнивает.",
     "На карточке банка «Несверенных выписок» теперь показывает только выписки, в которых есть что разбирать. Следующие выписки, проведённые полностью, идут отдельной строкой: «проведены полностью и ждут только этих строк — делать ничего не нужно». Когда ждущие строки разобраны, счёт сходится с банком сам.",
     "Выписку, в которой все строки ждут проверки, теперь можно подтвердить: это нужно, чтобы следующая сверилась с банком. Надпись на карточке банка заменена на точную: «Выписки не сверены с учётом: в них есть строки на проверке» (оплата заявок при этом не останавливается).",
@@ -217,6 +218,7 @@
     "Длинные названия файлов и кнопки выбора шаблона переносятся на узком экране. В ТЭО дата архива отдельно обозначена и не подменяет начало финансового прогноза."
   ],
   "changes_uz": [
+    "«Koʻchirmani shu fayl bilan almashtirish». Agar bank butun davr uchun fayl bergan boʻlsa (masalan, 01.11–02.12), uning boshi uchun esa koʻchirma allaqachon tasdiqlangan boʻlsa (01.11–26.11), faylni ikkinchi koʻchirma sifatida tasdiqlash shart emas: qoralama ekranidagi tugma eski koʻchirmani yangi fayl bilan almashtiradi. Aniqlangan hamma narsa (oʻtkazilgan satrlar, toʻlov va oʻtkazmalar bilan bogʻlanishlar) oʻz joyida qoladi, faqat yangi kunlar qoʻshiladi; soʻng «Qayta tekshirish» ularni oʻtkazadi. Roʻyxatda bitta koʻchirma qoladi. Bank oʻtgan kunlar satrlarini oʻzgartirgan boʻlsa yoki fayl boshqa kun yoki qoldiqdan boshlansa, almashtirish bajarilmaydi.",
     "Oldingi koʻchirmada tekshiruvdagi satrlar qolgan boʻlsa ham, keyingi koʻchirma oʻtkaziladi. Avval bunday koʻchirma toʻliq toʻxtab qolardi: boshlangʻich qoldigʻi hisobga mos kelmasdi. Endi dastur farq oldingi koʻchirmalarning tekshiruvni kutayotgan satrlariga teng ekanini oʻzi koʻradi va yangi koʻchirmani oʻtkazadi. Farq boshqa boʻlsa — bir tiyinga boʻlsa ham — koʻchirma avvalgidek toʻxtaydi: dastur qoldiqni oʻzi tenglashtirmaydi.",
     "Bank kartochkasidagi «Solishtirilmagan koʻchirmalar» endi faqat aniqlanadigan satrlari bor koʻchirmalarni koʻrsatadi. Toʻliq oʻtkazilgan keyingi koʻchirmalar alohida qatorda: «toʻliq oʻtkazilgan va faqat shu satrlarni kutmoqda — hech narsa qilish shart emas». Kutayotgan satrlar aniqlangach, hisob bank bilan oʻzi mos keladi.",
     "Barcha satrlari tekshiruvni kutayotgan koʻchirmani endi tasdiqlash mumkin: bu keyingi koʻchirma bank bilan solishtirilishi uchun kerak. Bank kartochkasidagi yozuv aniqrogʻiga almashtirildi: «Koʻchirmalar hisob bilan solishtirilmagan: ularda tekshiruvdagi satrlar bor» (arizalarni toʻlash toʻxtamaydi).",

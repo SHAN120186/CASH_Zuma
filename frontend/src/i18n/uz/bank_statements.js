@@ -758,4 +758,11 @@ export default {
   'Начальный остаток отличается от учёта ровно на строки прошлых выписок, которые ждут проверки ({count}).': 'Boshlang‘ich qoldiq hisobdan aynan oldingi ko‘chirmalarning tekshiruvni kutayotgan satrlari ({count} ta) miqdoriga farq qiladi.',
   'Счёт остаётся несверенным: остаток по учёту не равен банку.': 'Hisob solishtirilmagan holda qolmoqda: hisobdagi qoldiq bankka teng emas.',
   'Остаток по учёту отличается от банка на строки прошлых выписок, которые ждут проверки: {amount} {currency}.': 'Hisobdagi qoldiq bankdan oldingi ko‘chirmalarning tekshiruvni kutayotgan satrlari miqdoriga farq qiladi: {amount} {currency}.',
+  "Не удалось проверить замену выписки.": "Ko‘chirmani almashtirishni tekshirib bo‘lmadi.",
+  "Не удалось заменить выписку.": "Ko‘chirmani almashtirib bo‘lmadi.",
+  "Выписка № {id} заменена новым файлом: добавлено строк {count}, период до {date}. Нажмите «Повторная проверка» этой выписки, чтобы провести новые строки.": "№ {id} ko‘chirma yangi fayl bilan almashtirildi: {count} ta satr qo‘shildi, davr {date} gacha. Yangi satrlarni o‘tkazish uchun shu ko‘chirmaning «Qayta tekshirish» tugmasini bosing.",
+  "В этом файле {count} строк уже есть в подтверждённой выписке. Если банк дал файл за весь период, замените старую выписку этим файлом: разобранные строки и связи сохранятся, добавятся только новые дни.": "Bu fayldagi {count} ta satr tasdiqlangan ko‘chirmada allaqachon bor. Agar bank butun davr uchun fayl bergan bo‘lsa, eski ko‘chirmani shu fayl bilan almashtiring: aniqlangan satrlar va bog‘lanishlar saqlanadi, faqat yangi kunlar qo‘shiladi.",
+  "Заменить выписку этим файлом": "Ko‘chirmani shu fayl bilan almashtirish",
+  "Выписка № {id} ({from} — {to}) будет заменена файлом по {end}. Останутся без изменений строк: {kept}. Добавятся строк: {added} (поступления {credit}, списания {debit} {currency}).": "№ {id} ko‘chirma ({from} — {to}) {end} gacha bo‘lgan fayl bilan almashtiriladi. O‘zgarishsiz qoladigan satrlar: {kept}. Qo‘shiladigan satrlar: {added} (tushumlar {credit}, chiqimlar {debit} {currency}).",
+  "Подтвердить замену выписки": "Ko‘chirmani almashtirishni tasdiqlash",
 };
