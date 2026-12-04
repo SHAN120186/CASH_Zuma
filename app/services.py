@@ -436,6 +436,11 @@ def route_complete(r):
 def check_payer(s,u,req):
     """Плательщик по каналу; проверка реквизитов не запрещает банковскую оплату."""
     account=get(s,Account,req.account_id)
+    if s.info.get('bank_auto_close')==req.id:
+        # 2.47.0: the approval closes the request with the bank debit a confirmed statement already shows
+        # (request_auto_close sets the flag for this request only, inside that step). It records what the bank
+        # did; no payment decision is taken, so nobody acts as the payer here.
+        return account
     right=pay_right(account)
     if right not in perms_of(u):
         raise HTTPException(403,'Оплату кассовой заявки проводит кассир.' if account.kind=='cash' else 'Оплату банковской заявки проводит расчётный бухгалтер.')
@@ -802,7 +807,7 @@ def require_unused_conversion_document(s, account_ids, reference, day):
 
 
 def post_ledger(s,u,data,*,bank_statement_fact=False,bank_statement_import=False,manual_payment=False,
-                recognized_debit=None, executed_draft=False, bank_auto_close=False):
+                recognized_debit=None, executed_draft=False):
     a=get(s,Account,data.account_id)
     from .cash_funding import require_regular_account,funding_for
     require_regular_account(a)
@@ -818,10 +823,7 @@ def post_ledger(s,u,data,*,bank_statement_fact=False,bank_statement_import=False
     if data.request_id:
         # Право и разделение обязанностей проверяются до любых сведений о заявке.
         req=get(s,PaymentRequest,data.request_id)
-        # 2.47.0: a request closed at its approval from a confirmed bank statement records a bank fact; the
-        # approver is not the payer (request_auto_close). Every other payment keeps the payer rule.
-        if not (bank_auto_close and bank_statement_fact and data.reference.startswith('BANK-')):
-            check_payer(s,u,req)
+        check_payer(s,u,req)
         if manual_payment:
             # 2.40.0: списание по этой заявке уже учтено выпиской — его привязывают, а не платят второй раз.
             # Проверка идёт после прав плательщика: посторонний не узнаёт о журнале банка.

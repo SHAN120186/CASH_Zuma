@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from fastapi import HTTPException
 from sqlalchemy import select
 
+from tests.auto_close_switch import manual_tools_only
 from tests.test_bank_partial_posting import PartialPostingTests
 from app.bank_statement_guard import unreconciled_statements
 from app.bank_statement_line_group import payee_inns, pays_inn
@@ -19,6 +20,13 @@ REASON = 'Перевод оформлен вручную позже выписк
 
 
 class SuspenseTests(PartialPostingTests):
+    auto_close = False
+
+    def setUp(self):
+        super().setUp()
+        if not self.auto_close:
+            manual_tools_only(self)
+
     twin = False  # nothing is recorded by hand elsewhere: the unclear debit is only unclear
 
     def posted(self):
