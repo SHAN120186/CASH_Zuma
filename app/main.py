@@ -816,6 +816,10 @@ def decide(id:int,data:DecisionIn,request:Request):
         if data.action=='submit':detail['route']=route_json(r,a.currency)
         # 2.43.0: перенос даты оплаты согласующим — не правка заявки: отдельная запись журнала (он остаётся согласующим).
         log(s,u,'Действие по заявке: '+action_name,'request',r.id,json.dumps(detail,ensure_ascii=False))
+        if data.action=='approve' and r.status=='approved':
+            # 2.47.0: банк уже оплатил эту заявку по подтверждённой выписке — заявка закрывается сразу, датой банка.
+            from .request_auto_close import auto_close_by_statement
+            if auto_close_by_statement(s,u,r):s.flush()
         return request_view(s,u,r)
 
 @app.get('/api/receipts')

@@ -747,17 +747,13 @@ onMounted(async()=>{const epoch=companyEpoch;try{const r=await api('/api/me');if
         <div class="ac-l">{{tx('По выписке на {date}',{date:formatLongDate(a.statement_balance.date)})}}</div>
         <div class="ac-v num">{{money(a.statement_balance.closing).replace('.',',')}}<small>{{a.currency}}</small></div>
         <div class="ac-x">{{a.statement_balance.status==='preview'?tx('Выписка № {n} · Черновик',{n:a.statement_balance.id}):tx('Выписка № {n} · Проведена',{n:a.statement_balance.id})}}</div>
-        <div v-if="a.statement_balance.book_closing!=null" class="ac-o"><span>{{tx('По учёту на ту же дату')}}</span><b class="num">{{money(a.statement_balance.book_closing).replace('.',',')}} {{a.currency}}</b></div>
-        <div v-if="a.statement_balance.difference!=null" class="ac-o"><span>{{tx('Разница (банк минус учёт)')}}</span><b class="num">{{money(a.statement_balance.difference).replace('.',',')}} {{a.currency}}</b></div>
-        <div v-if="a.balance!==a.statement_balance.book_closing" class="ac-o"><span>{{tx('По учёту сегодня')}}</span><b class="num">{{money(a.balance).replace('.',',')}} {{a.currency}}</b></div>
+        <div v-if="Number(a.bank_pending_debits||0)>0" class="ac-o"><span>{{tx('Ждут разбора (банк уже списал)')}}</span><b class="num">{{money(a.bank_pending_debits).replace('.',',')}} {{a.currency}}</b></div>
       </template>
       <template v-else>
         <div class="ac-l">{{a.kind==='bank'?tx('Остаток по учёту'):tx('Текущий остаток')}}</div><div class="ac-v num" :title="moneyTitle(a.balance,a.currency)">{{moneyShort(a.balance,a.currency)}}<small>{{a.currency}}</small></div><div class="ac-x num">{{money(a.balance)}} {{a.currency}}</div>
       </template>
-      <div v-if="!isSales && has('ledger') && (has('pay_bank') || has('write') || has('import')) && unreconciledAccountCount(a)>0" class="error" role="alert"><p>{{tx('Выписки не сверены с учётом: в них есть строки на проверке. Разберите их, чтобы остаток по учёту сошёлся с банком.')}}</p>
-        <p>{{tx('Несверенных выписок: {n}',{n:unreconciledAccountCount(a)-unreconciledWaitingCount(a)})}}</p>
-        <p v-if="unreconciledWaitingCount(a)>0" class="sub">{{tx('Ещё выписок, которые проведены полностью и ждут только этих строк: {m}. В них делать ничего не нужно.',{m:unreconciledWaitingCount(a)})}}</p>
-        <button type="button" class="secondary tiny" @click="go('ledger')">{{tx('Перейти к операциям')}}</button>
+      <div v-if="!isSales && has('ledger') && (has('pay_bank') || has('write') || has('import')) && unreconciledAccountCount(a)>0" class="ac-o"><span>{{tx('Есть строки выписки на разбор')}}</span>
+        <button type="button" class="secondary tiny" @click="go('ledger')">{{tx('Разобрать')}}</button>
       </div>
       <div class="ac-o"><span>{{tx('Начальный остаток на {date}',{date:a.opening_date})}}</span><b class="num">{{money(a.opening)}} {{a.currency}}</b></div>
       <div class="ac-b"><button v-if="has('write')&&!a.archived&&!['transit','block'].includes(a.kind)" class="secondary tiny" @click="account(a)"><AppIcon name="edit"/> {{tx('Изменить')}}</button><button v-if="has('write')&&!a.archived&&a.kind==='bank'" class="secondary tiny" :disabled="saving" @click="setCardVisibility(a)">{{a.hidden_from_list?tx('Вернуть в активные'):tx('Скрыть карточку')}}</button><button v-if="a.hidden_from_list&&a.kind==='bank'&&!a.archived&&canMoveOperations&&canNavigate('ledger')" class="secondary tiny" :disabled="saving" @click="openOperationsMove(a)">{{tx('Перенести операции на другой банк')}}</button><button v-if="has('users')&&has('write')&&!['transit','block'].includes(a.kind)" class="secondary tiny" @click="archiveAccount(a)"><AppIcon :name="a.archived?'restore':'archive'"/> {{a.archived?tx('Восстановить'):tx('В архив')}}</button></div>

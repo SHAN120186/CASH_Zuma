@@ -802,7 +802,7 @@ def require_unused_conversion_document(s, account_ids, reference, day):
 
 
 def post_ledger(s,u,data,*,bank_statement_fact=False,bank_statement_import=False,manual_payment=False,
-                recognized_debit=None, executed_draft=False):
+                recognized_debit=None, executed_draft=False, bank_auto_close=False):
     a=get(s,Account,data.account_id)
     from .cash_funding import require_regular_account,funding_for
     require_regular_account(a)
@@ -818,7 +818,10 @@ def post_ledger(s,u,data,*,bank_statement_fact=False,bank_statement_import=False
     if data.request_id:
         # Право и разделение обязанностей проверяются до любых сведений о заявке.
         req=get(s,PaymentRequest,data.request_id)
-        check_payer(s,u,req)
+        # 2.47.0: a request closed at its approval from a confirmed bank statement records a bank fact; the
+        # approver is not the payer (request_auto_close). Every other payment keeps the payer rule.
+        if not (bank_auto_close and bank_statement_fact and data.reference.startswith('BANK-')):
+            check_payer(s,u,req)
         if manual_payment:
             # 2.40.0: списание по этой заявке уже учтено выпиской — его привязывают, а не платят второй раз.
             # Проверка идёт после прав плательщика: посторонний не узнаёт о журнале банка.
