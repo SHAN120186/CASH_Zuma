@@ -9,6 +9,7 @@ from datetime import date, timedelta
 
 from sqlalchemy import func, select
 
+from tests.auto_close_switch import manual_tools_only
 from tests.test_bank_statement_auto_integration import AutoBankIntegrationTests
 from app.bank_statement_models import BankStatementBatch, BankStatementLine
 from app.bank_statement_request_links import LINK_ACTION, UNLINK_ACTION
@@ -22,6 +23,13 @@ REASON = 'Банк уже списал оплату по этой заявке'
 
 
 class RequestLinkTests(AutoBankIntegrationTests):
+    auto_close = False
+
+    def setUp(self):
+        super().setUp()
+        if not self.auto_close:
+            manual_tools_only(self)
+
     def posted(self, raw=None):
         """The administrator confirms a statement; the external debit becomes «Не распределено»."""
         response = self.preview(raw or self.statement(False, external=True))

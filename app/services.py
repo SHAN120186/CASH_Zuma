@@ -436,6 +436,11 @@ def route_complete(r):
 def check_payer(s,u,req):
     """Плательщик по каналу; проверка реквизитов не запрещает банковскую оплату."""
     account=get(s,Account,req.account_id)
+    if s.info.get('bank_auto_close')==req.id:
+        # 2.47.0: the approval closes the request with the bank debit a confirmed statement already shows
+        # (request_auto_close sets the flag for this request only, inside that step). It records what the bank
+        # did; no payment decision is taken, so nobody acts as the payer here.
+        return account
     right=pay_right(account)
     if right not in perms_of(u):
         raise HTTPException(403,'Оплату кассовой заявки проводит кассир.' if account.kind=='cash' else 'Оплату банковской заявки проводит расчётный бухгалтер.')

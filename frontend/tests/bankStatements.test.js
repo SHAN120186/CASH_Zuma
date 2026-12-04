@@ -65,7 +65,8 @@ test('the draft opens only pending rows and can restore all rows without posting
   assert.deepEqual(visibleLines(),[2,3]);
   button('Показать все строки').props.onClick();await settle();
   assert.deepEqual(visibleLines(),[1,2,3]);
-  assert.deepEqual(writes,['/api/bank-statements/preview?account_id=21&currency=UZS']);
+  // 2.47.0: a draft that repeats a confirmed statement is checked for replacement at once (read-only).
+  assert.deepEqual(writes.filter(url => !url.endsWith('/extend/preview')),['/api/bank-statements/preview?account_id=21&currency=UZS']);
 });
 
 test('the upload button opens the file picker and previews an XLSX without committing', async t => {
@@ -612,10 +613,10 @@ test('empty transfer candidates remain under review, and stale responses cannot 
 test('unreconciled bank accounts warn authorized staff, and zero or cash accounts do not',async t=>{
  const scoped=[{id:21,name:'Blocked bank',kind:'bank',currency:'UZS',unreconciled_statements:2},{id:22,name:'Cash',kind:'cash',currency:'UZS',unreconciled_statements:1},{id:23,name:'Clear bank',kind:'bank',currency:'UZS',unreconciled_statements:0}];
  const api=async()=>({items:[]});const view=mount(component,{api,companyId:1,accounts:scoped,canReview:true});t.after(view.unmount);await settle();
- const warning=find(view.container,node=>node.props?.role==='alert'&&text(node).includes('Несверенных выписок'));
- assert.ok(warning);assert.match(text(warning),/Выписки не сверены с учётом/);
- assert.deepEqual(all(warning,node=>node.tag==='li').map(node=>text(node).trim()),['Blocked bank · UZS — Несверенных выписок: 2']);
- const readOnly=mount(component,{api,companyId:1,accounts:scoped});t.after(readOnly.unmount);await settle();assert.doesNotMatch(text(readOnly.container),/Несверенных выписок/);
+ const warning=find(view.container,node=>node.props?.role==='status'&&text(node).includes('Выписок с такими строками'));
+ assert.ok(warning);assert.match(text(warning),/Есть строки банка, которые ждут разбора/);
+ assert.deepEqual(all(warning,node=>node.tag==='li').map(node=>text(node).trim()),['Blocked bank · UZS — Выписок с такими строками: 2']);
+ const readOnly=mount(component,{api,companyId:1,accounts:scoped});t.after(readOnly.unmount);await settle();assert.doesNotMatch(text(readOnly.container),/Выписок с такими строками/);
 });
 
 test('overview warns on unreconciled accounts in selected currency and links to operations',async t=>{

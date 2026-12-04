@@ -252,8 +252,8 @@ test('account card warns finance about un reconciled statements but never the sa
  const {view}=await fixture(t,async()=>({ok:true,status:200,json:async()=>([])}));
  const account={id:21,name:'Synthetic bank',kind:'bank',currency:'UZS',opening:'0',balance:'10',opening_date:'2026-10-01',unreconciled_statements:2};
  view.state.user={...user,role:'finance',permissions:['view','ledger','pay_bank']};view.state.boot={...view.state.boot,accounts:[account]};view.state.rows=[account];view.state.currency='UZS';view.state.page='accounts';await settle();
- assert.match(text(view.container),/Несверенных выписок: 2/);assert.match(text(view.container),/Выписки не сверены с учётом/);
- view.state.user={...user,role:'sales',permissions:['view','ledger','pay_bank']};await settle();assert.doesNotMatch(text(view.container),/Выписки не сверены с учётом/);
+ assert.match(text(view.container),/Есть строки выписки на разбор/);assert.match(text(view.container),/Разобрать/);
+ view.state.user={...user,role:'sales',permissions:['view','ledger','pay_bank']};await settle();assert.doesNotMatch(text(view.container),/Есть строки выписки на разбор/);
 });
 
 test('request cards and paginated table retain the server due-date order in each company and explain it in RU and UZ',async t=>{
@@ -649,8 +649,10 @@ test('the bank card headlines the statement and compares accounting at the state
  Object.assign(view.state,{page:'accounts',rows:[bank]});await settle();
  const content=text(view.container);
  assert.match(content,/По выписке на/);assert.match(content,/Выписка № 3 · Черновик/);
- assert.match(content,/По учёту на ту же дату.*25,25/s);assert.match(content,/банк минус учёт.*-25,25/s);
- assert.match(content,/По учёту сегодня.*75,12/s);
+ // 2.47.0: the card shows the bank figure and what waits; no «банк минус учёт».
+ assert.doesNotMatch(content,/банк минус учёт|По учёту на ту же дату/);
+ Object.assign(view.state,{rows:[{...bank,bank_pending_debits:'25.25'}]});await settle();
+ assert.match(text(view.container),/Ждут разбора \(банк уже списал\).*25,25/s);
  assert.equal(text(find(view.container,n=>String(n.props?.class||'').includes('ac-v num'))),'0UZS');
  view.state.rows=[{...bank,statement_balance:null}];await settle();
  assert.match(text(view.container),/Остаток по учёту/);assert.doesNotMatch(text(view.container),/По выписке на/);
