@@ -10,7 +10,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field, ConfigDict
 from sqlalchemy import select
 from .db import *
-from .security import session_user, PERMS, can_attach_document, payment_channels, perms_of, act_with_right, pay_right, require_permission
+from .security import session_user, PERMS, can_attach_document, payment_channels, perms_of, act_with_right, pay_right, require_permission, company_role
 from sqlalchemy.orm.attributes import flag_modified
 from .services import (post_ledger, money, get, log, today, clear_approval, check_request_version,
                        DOCUMENT_KINDS, required_documents)
@@ -163,11 +163,18 @@ def safe_filename(name,suffix=''):
         name=stem[:220-len(ext)]+ext
     return name
 
+def can_download_ledger_document(s, user):
+    if 'download' in perms_of(user):
+        return True
+    return company_role(user) == 'accountant' and s.get(Company, s.info['company_id']).code == 'UZGERMED'
+
+
 @router.get('/api/documents')
 def documents(request:Request,ledger_id:int):
     with unit() as s:
         u,_=session_user(s,request,'ledger');readable_ledger(s,u,get(s,Ledger,ledger_id))
-        return [{'id':d.id,'filename':d.filename,'url':f'/api/documents/{d.id}'} for d in s.scalars(select(Document).where(Document.ledger_id==ledger_id))]
+        allowed = can_download_ledger_document(s, u)
+        return [{'id':d.id,'filename':d.filename,'can_download':allowed,'url':f'/api/documents/{d.id}'} for d in s.scalars(select(Document).where(Document.ledger_id==ledger_id))]
 
 def writable_ledger(s,u,id):
     """Документ прикладывается к проводке выбранной компании.
@@ -199,7 +206,11 @@ async def add_document(id:int,request:Request):
 @router.get('/api/documents/{id}')
 def download_document(id:int,request:Request):
     with unit() as s:
-        u,_=session_user(s,request,'ledger');require_permission(u,'download');d=get(s,Document,id);readable_ledger(s,u,get(s,Ledger,d.ledger_id))
+        u,_=session_user(s,request,'ledger')
+        if not can_download_ledger_document(s, u):
+            raise HTTPException(403,'У вашей роли нет прав на это действие.')
+        d=get(s,Document,id)
+        readable_ledger(s,u,get(s,Ledger,d.ledger_id))
         return Response(d.content,media_type=d.mime,headers={'Content-Disposition':"attachment; filename*=UTF-8''"+quote(d.filename),'Cache-Control':'no-store'})
 
 OPEN_REQUEST_STATUSES=('draft','returned','pending','approved')
