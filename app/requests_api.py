@@ -226,7 +226,7 @@ def request_card(id: int, request: Request):
         r=reference[0]
         docs,rows,names=card_evidence(s,id)
         data = request_view(s, u, r, batch=request_batch(s,[r],documents=docs,journal_rows=rows,references=[reference]))
-        names.update({getattr(r,field):name for field,name in zip(PEOPLE_FIELDS,reference[8:]) if name is not None})
+        names.update({getattr(r,field):name for field,name in zip(PEOPLE_FIELDS,reference[9:]) if name is not None})
         show_ip = 'audit' in perms_of(u)
         data['people'] = {k: names.get(getattr(r, k), '') for k in ('creator_id', 'last_editor_id', 'checked_by', 'finance_approved_by', 'approved_by')}
         data['documents_list'] = [document_json(d, names) for d in docs]

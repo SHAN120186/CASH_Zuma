@@ -666,7 +666,8 @@ def request_reference_query(ids=None, *, department_key=None, hidden_card_key=No
     A missing/foreign category remains an error in request_batch, rather than
     silently removing the request from the list or changing its total.
     With ``hidden_card_key`` (2.40.0) column 7 is the request account's hidden
-    card flag, so lists show «old bank» without one query per request.
+    card flag, so lists show «old bank» without one query per request; column 8
+    (2.48.0) is the same flag of the cash plan's bank («Сменить банк»).
     """
     bank=aliased(Account);fee=aliased(Category)
     query=(select(PaymentRequest,Account,Category,CashFunding,bank,fee).select_from(PaymentRequest)
@@ -680,6 +681,9 @@ def request_reference_query(ids=None, *, department_key=None, hidden_card_key=No
             hidden=aliased(Setting,name='hidden_card')
             query=query.add_columns(hidden.value).outerjoin(hidden,and_(
                 hidden.key==literal(hidden_card_key,String).concat(cast(Account.id,String)),hidden.value=='1'))
+            funding_hidden=aliased(Setting,name='hidden_funding_card')
+            query=query.add_columns(funding_hidden.value).outerjoin(funding_hidden,and_(
+                funding_hidden.key==literal(hidden_card_key,String).concat(cast(bank.id,String)),funding_hidden.value=='1'))
     return query
 
 
@@ -692,7 +696,7 @@ def request_batch(s,requests,*,documents=None,journal_rows=None,references=None)
     from .request_payment_account import HIDDEN_CARD_KEY,hidden_card_ids
     if references is None:references=s.execute(request_reference_query(ids,department_key=setting_key(s,'departments'),
                                                                       hidden_card_key=setting_key(s,HIDDEN_CARD_KEY)))
-    accounts={};categories={};fundings={};departments=None;hidden_accounts=None
+    accounts={};categories={};fundings={};departments=None;hidden_accounts=None;hidden_funding_banks=None
     for reference in references:
         _,account,category,funding,bank_account,fee_category=reference[:6]
         if departments is None and len(reference)>6:
@@ -702,6 +706,10 @@ def request_batch(s,requests,*,documents=None,journal_rows=None,references=None)
             # Старый банк (2.40.0): признак скрытой карточки счёта заявки пришёл тем же запросом.
             if hidden_accounts is None:hidden_accounts=set()
             if account and account.kind=='bank' and reference[7]=='1':hidden_accounts.add(account.id)
+        if len(reference)>8:
+            # 2.48.0: the same flag of the cash plan's bank, for «Сменить банк» without a query per list.
+            if hidden_funding_banks is None:hidden_funding_banks=set()
+            if bank_account and bank_account.kind=='bank' and reference[8]=='1':hidden_funding_banks.add(bank_account.id)
         if account:accounts[account.id]=account
         if category:categories[category.id]=category
         if funding:fundings[funding.request_id]=funding
@@ -730,7 +738,8 @@ def request_batch(s,requests,*,documents=None,journal_rows=None,references=None)
             paid_dates.setdefault(rid,day)
     participant_history,paid_audits=request_participant_history(s,ids,journal_rows=journal_rows)
     # 2.39.0: кто перевёл заявку в валюту на проверке — одним запросом на список, а не по заявке.
-    return {'accounts':accounts,'categories':categories,'fundings':fundings,'hidden_accounts':hidden_accounts,'participant_history':participant_history,'departments':departments if departments is not None else department_catalog(s)['items'],**totals,'documents':docs,'paid_dates':paid_dates,'paid_audits':paid_audits}
+    extra={'hidden_funding_banks':hidden_funding_banks} if hidden_funding_banks is not None else {}
+    return {**extra,'accounts':accounts,'categories':categories,'fundings':fundings,'hidden_accounts':hidden_accounts,'participant_history':participant_history,'departments':departments if departments is not None else department_catalog(s)['items'],**totals,'documents':docs,'paid_dates':paid_dates,'paid_audits':paid_audits}
 
 
 def batch_budget_state(batch,r,account,extra=0,exclude_request=None):
