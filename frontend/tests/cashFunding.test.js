@@ -332,3 +332,22 @@ test('cancel action requires both server permission and in-transit state',()=>{
   assert.equal(fundingActionAvailable({...row,actions:[]},'cancel'),false);
   assert.equal(fundingActionAvailable({...row,cash_funding:{...row.cash_funding,state:'received'}},'cancel'),false);
 });
+
+test('2.48.0: «Сменить банк» offers active banks of the company and currency and keeps the approval',async t=>{
+  const calls=[],events=[];
+  const banks=[...accounts,{id:8,company_id:3,kind:'bank',currency:'UZS',name:'Synthetic new bank'},{id:9,company_id:3,kind:'bank',currency:'UZS',name:'Synthetic closed bank',archived:true}];
+  const api=async(url,options)=>{calls.push({url,data:options?.body?JSON.parse(options.body):null});
+    if(url==='/api/accounts')return banks;
+    if(url.endsWith('/cash-funding/bank'))return {id:42,bank_account_id:8};
+    return request({actions:['cash_withdraw','cash_bank'],cash_funding:funding({bank_account_id:8,bank_account:'Synthetic new bank',version:2})});};
+  const hidden=mountPanel(t,api);await settle();
+  assert.equal(button(hidden,'Сменить банк'),undefined);
+  const view=mountPanel(t,api,{request:request({actions:['cash_withdraw','cash_bank']}),onChanged:row=>events.push(row)});await settle();
+  await button(view,'Сменить банк').props.onClick();await settle();
+  assert.deepEqual(view.state.banks.map(bank=>bank.id),[8]);
+  assert.equal(view.state.bankForm.bank_account_id,8);
+  view.state.bankForm.reason='Старый банк закрыт';await view.state.saveBankChange();await settle();
+  const write=calls.find(call=>call.url==='/api/requests/42/cash-funding/bank');
+  assert.deepEqual(write.data,{version:1,bank_account_id:8,reason:'Старый банк закрыт'});
+  assert.equal(events.length,1);assert.equal(view.state.notice,'Банк изменён. Согласование заявки сохранено.');
+});

@@ -121,6 +121,35 @@ async function commit() {
     }
   } finally { if (alive) working(false); }
 }
+// 2.48.0: «Сменить банк» — the bank the cash will leave from, while no money has moved; the approval stays.
+const bankForm = ref(null), banks = ref([]);
+async function openBankChange() {
+  if (busy.value) return;
+  working(true); error.value = ''; notice.value = '';
+  try {
+    const rows = await props.api('/api/accounts');
+    if (!alive) return;
+    banks.value = (Array.isArray(rows) ? rows : []).filter(row => row.kind === 'bank' && !row.archived
+      && row.currency === props.request.currency && row.company_id === props.request.company_id
+      && row.id !== funding.value.bank_account_id);
+    bankForm.value = {bank_account_id: banks.value.length === 1 ? banks.value[0].id : '', reason: ''};
+  } catch (failure) { if (alive) error.value = failure.message; }
+  finally { if (alive) working(false); }
+}
+async function saveBankChange() {
+  if (busy.value || !bankForm.value?.bank_account_id || bankForm.value.reason.trim().length < 10) return;
+  const id = props.request.id;
+  working(true); error.value = '';
+  try {
+    await props.api(`/api/requests/${id}/cash-funding/bank`, json({version: funding.value.version,
+      bank_account_id: Number(bankForm.value.bank_account_id), reason: bankForm.value.reason.trim()}));
+    const row = await props.api(`/api/requests/${id}`);
+    if (!alive) return;
+    bankForm.value = null; emit('changed', row);
+    notice.value = N_('Банк изменён. Согласование заявки сохранено.');
+  } catch (failure) { if (alive) error.value = failure.message; }
+  finally { if (alive) working(false); }
+}
 onUnmounted(() => { alive = false; generation++; emit('busy', false); });
 </script>
 
@@ -163,9 +192,24 @@ onUnmounted(() => { alive = false; generation++; emit('busy', false); });
         <button v-else type="button" :disabled="busy || !confirmed" @click="commit">{{ busy ? tx('Сохраняем…') : action === 'cancel' ? tx('Подтвердить отмену снятия') : action === 'withdraw' ? tx('Подтвердить списание банка') : tx('Подтвердить получение в кассу') }}</button>
       </div>
     </form>
+    <form v-if="bankForm" class="cash-funding-action" :aria-label="tx('Сменить банк')" @submit.prevent="saveBankChange">
+      <p class="sub">{{ tx('Меняется только банк, с которого уйдут деньги. Сумма, касса и комиссия остаются, согласование заявки сохраняется.') }}</p>
+      <p v-if="!banks.length" class="notice">{{ tx('Другого действующего банка в этой валюте нет.') }}</p>
+      <div v-else class="form-grid">
+        <label>{{ tx('Новый банк') }}<select v-model="bankForm.bank_account_id" :disabled="busy" required>
+          <option value="" disabled>{{ tx('Выберите банк') }}</option>
+          <option v-for="bank in banks" :key="bank.id" :value="bank.id">{{ bank.name }}</option></select></label>
+        <label class="wide">{{ tx('Причина (не менее 10 символов)') }}<textarea v-model="bankForm.reason" minlength="10" maxlength="1000" :disabled="busy" required></textarea></label>
+      </div>
+      <div class="form-actions">
+        <button type="button" class="secondary" :disabled="busy" @click="bankForm = null">{{ tx('Отмена') }}</button>
+        <button v-if="banks.length" type="submit" :disabled="busy || !bankForm.bank_account_id || bankForm.reason.trim().length < 10">{{ busy ? tx('Сохраняем…') : tx('Сменить банк') }}</button>
+      </div>
+    </form>
     <p v-if="funding.source==='counterparty'">{{tx('Фирма, передающая наличные')}}: {{funding.intermediary_name}} · {{funding.intermediary_inn}}<br>{{tx('Удержание относится к посреднику. Банковская комиссия проводится отдельно.')}}</p>
       <dl class="kv cash-funding-details">
-      <dt>{{ tx('Банковский счёт') }}</dt><dd>{{ funding.bank_account }}</dd>
+      <dt>{{ tx('Банковский счёт') }}</dt><dd>{{ funding.bank_account }}
+        <button v-if="(request.actions || []).includes('cash_bank') && funding.state === 'unfunded' && !bankForm && !action" type="button" class="ghost cash-funding-bank-btn" :disabled="busy" @click="openBankChange">{{ tx('Сменить банк') }}</button></dd>
       <dt>{{ tx('Касса') }}</dt><dd>{{ request.account }}</dd>
       <dt>{{ tx('Всего списать с банка') }}</dt><dd class="num">{{ money(funding.gross_amount) }} {{ request.currency }}</dd>
       <dt>{{ tx('Комиссия') }} · {{ funding.fee_percent }}%</dt><dd class="num">{{ money(funding.fee_amount) }} {{ request.currency }}<small v-if="funding.fee_category_name"> · {{ funding.fee_category_name }}</small></dd>
@@ -181,6 +225,7 @@ onUnmounted(() => { alive = false; generation++; emit('busy', false); });
 .cash-funding-panel .section-head{flex-wrap:wrap;gap:8px}.cash-funding-panel h3{margin:0}.cash-funding-panel .kv{margin:16px 0 0;overflow-wrap:anywhere}.cash-funding-panel .kv dd{min-width:0;white-space:normal}
 .cash-funding-step{display:grid;grid-template-columns:32px minmax(0,1fr);gap:12px;margin:14px 0;padding:14px;border:1px solid var(--line);border-radius:12px;background:var(--surface);overflow-wrap:anywhere}
 .cash-funding-step-number{display:flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:50%;background:var(--primary-soft);color:var(--primary);font-weight:800}.cash-funding-step.complete .cash-funding-step-number{background:var(--good-soft);color:var(--good)}
+.cash-funding-bank-btn{margin-left:8px;padding:2px 10px;font-size:13px}
 .cash-funding-step-owner{display:block;color:var(--muted);font-size:12px;font-weight:700;line-height:1.5}.cash-funding-step h4{margin:4px 0 6px;font-size:15px;line-height:1.45}.cash-funding-step p{margin:0;font-size:13px;line-height:1.6}.cash-funding-step .cash-funding-next{margin-top:7px}
 .cash-funding-action{margin-top:14px;padding:14px;border:1px solid var(--line);border-radius:12px;background:var(--surface);min-width:0}.cash-funding-action h4{margin:0 0 14px;font-size:14px}.cash-funding-action .sub{font-size:12px;line-height:1.6}.cash-funding-panel button{max-width:100%;white-space:normal;overflow-wrap:anywhere;text-align:center}.cash-funding-attest{display:flex;align-items:flex-start;gap:12px;margin:16px 0;font-size:16px;font-weight:700;line-height:1.6}.cash-funding-attest input{width:24px;height:24px;flex:none;margin-top:2px;accent-color:var(--primary)}
 @media(max-width:520px){.cash-funding-panel{padding:12px}.cash-funding-step{padding:12px;gap:10px}.cash-funding-action{padding:12px}.cash-funding-panel .kv,.cash-funding-action .form-grid{grid-template-columns:minmax(0,1fr)}.cash-funding-panel .kv{gap:5px}.cash-funding-panel .kv dd{margin-bottom:7px;margin-left:0}.cash-funding-panel .actions,.cash-funding-panel .form-actions{flex-wrap:wrap}.cash-funding-panel .actions button,.cash-funding-panel .form-actions button{width:100%}}
