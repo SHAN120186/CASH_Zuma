@@ -1572,3 +1572,5 @@ from .treasury_legacy import router as treasury_legacy_router
 app.include_router(treasury_legacy_router)
 from .treasury_plan import router as treasury_plan_router
 app.include_router(treasury_plan_router)
+from .cash_funding_bank import router as cash_funding_bank_router
+app.include_router(cash_funding_bank_router)

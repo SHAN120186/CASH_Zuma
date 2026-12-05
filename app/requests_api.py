@@ -128,6 +128,9 @@ def request_actions(s, u, r, batch=None, director_limit=None):
         if allowed['can_withdraw']:actions.append('cash_withdraw')
         if allowed['can_receive']:actions.append('cash_receive')
         if allowed['can_cancel']:actions.append('cash_cancel')
+        # 2.48.0: «Сменить банк» получения наличных, пока деньги не сняты; согласование сохраняется.
+        from .cash_funding_bank import can_change_bank
+        if can_change_bank(s,u,r,funding,batch):actions.append('cash_bank')
         if funding.state!='unfunded':
             actions=[a for a in actions if a not in ('edit','submit','documents','return','return_finance','reschedule')]
         if funding.state=='in_transit':actions=[a for a in actions if a not in ('close','delete')]

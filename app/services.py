@@ -536,6 +536,8 @@ def backdated_flags(s,r):
 CURRENCY_PLAN_ACTION='Заявка переведена в валюту'
 # 2.40.0: смена банка оплаты не правка заявки — её нет в PARTICIPANT_ACTIONS и EDIT_ACTIONS (request_payment_account).
 PAYMENT_ACCOUNT_ACTION='Сменён банк оплаты'
+# 2.48.0: «Сменить банк» получения наличных тоже не правка заявки и не сбрасывает срок ожидания этапа.
+CASH_BANK_ACTION='Сменён банк получения наличных'
 
 def converters_of(s,r):
     """Все, кто когда-либо переводил заявку в валюту (по журналу заявки)."""

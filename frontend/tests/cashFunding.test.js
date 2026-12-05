@@ -332,3 +332,51 @@ test('cancel action requires both server permission and in-transit state',()=>{
   assert.equal(fundingActionAvailable({...row,actions:[]},'cancel'),false);
   assert.equal(fundingActionAvailable({...row,cash_funding:{...row.cash_funding,state:'received'}},'cancel'),false);
 });
+
+test('2.48.0: a saved bank change whose re-read fails, a lost answer and a 409 are checked again, never resent',async t=>{
+  const banks=[...accounts,{id:8,company_id:3,kind:'bank',currency:'UZS',name:'Synthetic new bank'}];
+  const fail=(status,message)=>Object.assign(new Error(message),{status});
+  for(const [label,post,read,expected] of [
+    ['saved, re-read lost',async()=>({id:42,bank_account_id:8}),async()=>{throw fail(null,'Failed to fetch');},'Банк изменён, но карточка не обновилась. Проверьте состояние заявки.'],
+    ['answer lost',async()=>{throw fail(502,'Bad gateway');},null,'Ответ о смене банка не получен. Проверьте состояние заявки перед повтором.'],
+    ['changed first',async()=>{throw fail(409,'Получение наличных уже изменено. Обновите заявку.');},null,'Получение наличных уже изменено. Обновите заявку.'],
+  ]){
+    const posts=[];
+    const api=async(url,options)=>{if(url.endsWith('/cash-funding/bank')){posts.push(JSON.parse(options.body));return post();}
+      if(read)return read();return request({actions:['cash_withdraw','cash_bank']});};
+    const view=mountPanel(t,api,{accounts:banks,request:request({actions:['cash_withdraw','cash_bank']})});await settle();
+    await button(view,'Сменить банк').props.onClick();await settle();
+    view.state.bankForm.reason='Старый банк закрыт';await view.state.saveBankChange();await settle();
+    assert.equal(view.state.error,expected,label);
+    assert.equal(view.state.bankForm,null,label);
+    assert.equal(view.state.uncertain,true,label);
+    await view.state.saveBankChange();await settle();
+    assert.equal(posts.length,1,label);
+    assert.ok(button(view,'Проверить состояние заявки'),label);
+  }
+});
+
+test('2.48.0: «Сменить банк» offers active banks of the company and currency and keeps the approval',async t=>{
+  const calls=[],events=[];
+  // The banks come with the card (bootstrap accounts): hidden (old) and archived cards, other currencies and
+  // companies and the current bank are never offered.
+  const banks=[...accounts,{id:8,company_id:3,kind:'bank',currency:'UZS',name:'Synthetic new bank'},
+    {id:9,company_id:3,kind:'bank',currency:'UZS',name:'Synthetic closed bank',archived:true},
+    {id:10,company_id:3,kind:'bank',currency:'UZS',name:'Synthetic other old card',hidden_from_list:true},
+    {id:11,company_id:3,kind:'bank',currency:'USD',name:'Synthetic dollar bank'},
+    {id:12,company_id:4,kind:'bank',currency:'UZS',name:'Synthetic bank of another company'}];
+  const api=async(url,options)=>{calls.push({url,data:options?.body?JSON.parse(options.body):null});
+    if(url.endsWith('/cash-funding/bank'))return {id:42,bank_account_id:8,request_version:3};
+    return request({actions:['cash_withdraw','cash_bank'],cash_funding:funding({bank_account_id:8,bank_account:'Synthetic new bank',version:2})});};
+  const hidden=mountPanel(t,api,{accounts:banks});await settle();
+  assert.equal(button(hidden,'Сменить банк'),undefined);
+  const view=mountPanel(t,api,{accounts:banks,request:request({actions:['cash_withdraw','cash_bank']}),onChanged:row=>events.push(row)});await settle();
+  await button(view,'Сменить банк').props.onClick();await settle();
+  assert.equal(calls.some(call=>call.url==='/api/accounts'),false);
+  assert.deepEqual(view.state.banks.map(bank=>bank.id),[8]);
+  assert.equal(view.state.bankForm.bank_account_id,8);
+  view.state.bankForm.reason='Старый банк закрыт';await view.state.saveBankChange();await settle();
+  const write=calls.find(call=>call.url==='/api/requests/42/cash-funding/bank');
+  assert.deepEqual(write.data,{version:1,bank_account_id:8,reason:'Старый банк закрыт'});
+  assert.equal(events.length,1);assert.equal(view.state.notice,'Банк изменён. Согласование заявки сохранено.');
+});
