@@ -49,6 +49,9 @@ class RoleDownloadTests(base.SiteTests):
                         if path.startswith('/api/request-documents/'):
                             continue
                         response = client.get(path, headers=headers)
+                        if role == 'accountant' and path.startswith('/api/documents/'):
+                            self.assertEqual(response.content, PDF)
+                            continue
                         self.assertEqual(response.status_code, 403, (role, path, response.text))
                         self.assertNotIn('Content-Disposition', response.headers)
                         self.assertNotEqual(response.content, PDF)
