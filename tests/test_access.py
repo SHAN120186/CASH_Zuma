@@ -357,7 +357,7 @@ class AccessTests(base.SiteTests):
             self.assertEqual([x['id'] for x in cashier[0].get('/api/ledger', headers=cashier[1]).json()], [cash_entry])
             self.assertEqual(cashier[0].get(f'/api/documents?ledger_id={bank_entry}', headers=cashier[1]).status_code, 404)
             self.assertEqual(cashier[0].get(f'/api/documents/{doc}', headers=cashier[1]).status_code, 403)
-            self.assertEqual(accountant[0].get(f'/api/documents/{doc}', headers=accountant[1]).status_code, 403)
+            self.assertEqual(accountant[0].get(f'/api/documents/{doc}', headers=accountant[1]).content, PDF)
         finally:
             accountant[0].close(); cashier[0].close()
 
