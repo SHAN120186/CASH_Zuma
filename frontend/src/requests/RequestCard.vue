@@ -253,7 +253,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKey));
           <template v-if="r.decision_note"><dt>{{ tx('Комментарий') }}</dt><dd>{{ r.decision_note }}</dd></template>
         </dl>
 
-        <CashFundingPanel v-if="r.cash_funding" :api="api" :request="r" :money="money" @busy="busy = $event" @changed="fundingChanged" />
+        <CashFundingPanel v-if="r.cash_funding" :api="api" :request="r" :money="money" :accounts="accounts" @busy="busy = $event" @changed="fundingChanged" />
         <CashFundingBatchPanel v-if="r.cash_funding?.mode === 'batch' && r.cash_funding.state === 'received'" :api="api" :request="r" :money="money" @busy="busy = $event" @paid="batchPaymentsRecorded" />
         <TreasuryPanel v-if="treasuryKind(r)" :api="api" :request="r" :money="money" @busy="busy = $event" @changed="treasuryChanged" :accounts="accounts" :categories="categories" @open-request="emit('open-request', $event)" />
 

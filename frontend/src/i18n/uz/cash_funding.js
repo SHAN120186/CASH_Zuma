@@ -284,4 +284,26 @@ export default {
   'Деньги по заявке уже сняты: банк больше не меняется.': 'Ariza bo‘yicha pul allaqachon yechilgan: bank endi almashtirilmaydi.',
   'Заявка закрыта: банк не меняется.': 'Ariza yopilgan: bank almashtirilmaydi.',
   'Выберите другой банк.': 'Boshqa bankni tanlang.',
+  // 2.48.0 после независимой проверки: история заявки, права и границы смены банка.
+  'Сменён банк получения наличных': 'Naqd pul olinadigan bank almashtirildi',
+  'Сменить банк получения наличных могут финансовый директор, директор или администратор холдинга.':
+    'Naqd pul olinadigan bankni moliya direktori, direktor yoki xolding administratori almashtira oladi.',
+  'Для смены банка нужен доступ к разделу «Заявки» с правом изменения.':
+    'Bankni almashtirish uchun «Arizalar» bo‘limiga o‘zgartirish huquqi bilan kirish kerak.',
+  'Карточка нового банка скрыта: выберите действующий банк.': 'Yangi bank kartochkasi yashirilgan: amaldagi bankni tanlang.',
+  'Банк изменён, но карточка не обновилась. Проверьте состояние заявки.':
+    'Bank almashtirildi, lekin kartochka yangilanmadi. Ariza holatini tekshiring.',
+  'Ответ о смене банка не получен. Проверьте состояние заявки перед повтором.':
+    'Bankni almashtirish haqida javob olinmadi. Takrorlashdan oldin ariza holatini tekshiring.',
+  'Банк меняется у заявки на согласовании или утверждённой. Черновик и возвращённую заявку исправьте обычной правкой.':
+    'Bank kelishuvdagi yoki tasdiqlangan arizada almashtiriladi. Qoralama va qaytarilgan arizani oddiy tahrir bilan tuzating.',
 };
+
+export const patterns = [
+  // 2.48.0: новый банк — старая карточка, операции которой перенесены (2.41.0).
+  [/^Операции банка «(.*)» перенесены на другой счёт: выберите действующий банк\.$/,
+    '«$1» bankining operatsiyalari boshqa hisobga o‘tkazilgan: amaldagi bankni tanlang.'],
+  // 2.48.0: в выписке старого банка есть списание, которое может быть этими наличными.
+  [/^В выписке старого банка «(.*)» есть списание ([0-9.]+) ([A-Z]{3}) от (\d{2}\.\d{2}\.\d{4}) \(документ (.*)\): возможно, наличные по заявке уже сняты со старого банка\. Банк не меняется: сначала разберите это списание в выписке старого банка\.$/,
+    '«$1» eski bankining ko‘chirmasida $4 sanada $2 $3 miqdorida yechib olish bor (hujjat $5): ariza bo‘yicha naqd pul eski bankdan allaqachon yechilgan bo‘lishi mumkin. Bank almashtirilmaydi: avval eski bank ko‘chirmasidagi bu yechib olishni ko‘rib chiqing.'],
+];

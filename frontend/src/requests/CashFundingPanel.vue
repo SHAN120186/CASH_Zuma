@@ -2,8 +2,10 @@
 import {ref, computed, watch, onUnmounted} from 'vue';
 import {tx, N_} from '../i18n/index.js';
 import {fundingActionAvailable, fundingStatus, tashkentToday} from './cashFunding.js';
+import {bankTargets} from './paymentAccount.js';
 
-const props = defineProps({api: {type: Function, required: true}, request: {type: Object, required: true}, money: {type: Function, required: true}});
+const props = defineProps({api: {type: Function, required: true}, request: {type: Object, required: true}, money: {type: Function, required: true},
+  accounts: {type: Array, default: () => []}});
 const emit = defineEmits(['busy', 'changed']);
 const action = ref(''), form = ref({date: '', reference: '', note: ''}), preview = ref(null), confirmed = ref(false);
 const busy = ref(false), error = ref(''), notice = ref(''), uncertain = ref(false);
@@ -61,7 +63,11 @@ watch(() => [props.request, props.request.id, props.request.company_id, props.re
   funding.value?.can_withdraw, funding.value?.can_receive, funding.value?.can_cancel], () => {
   generation++; invalidPreview();
   if (!actionAllowed.value) action.value = '';
+  if (!canChangeBank.value) bankForm.value = null;
 });
+// Another request, or the plan changed under the form (another bank, a new revision): a half-filled bank change never
+// carries over to data it was not built for.
+watch(() => [props.request.id, funding.value?.version, funding.value?.bank_account_id], () => { bankForm.value = null; });
 function start(which) {
   if (busy.value || uncertain.value || !fundingActionAvailable(props.request, which)) return;
   action.value = which; form.value = {date: which === 'cancel' ? funding.value.withdraw_date : tashkentToday(), reference: which === 'cancel' ? funding.value.withdraw_reference : '', note: ''};
@@ -92,8 +98,12 @@ async function check() {
       || result.gross_amount !== funding.value.gross_amount || result.net_amount !== funding.value.net_amount
       || result.fee_amount !== funding.value.fee_amount) throw new Error(tx('Сервер не вернул подтверждение проверки.'));
     preview.value = result;
-  } catch (failure) { if (alive && current === generation) error.value = failure.message; }
-  finally { if (alive) working(false); }
+  } catch (failure) {
+    if (!alive || current !== generation) return;
+    error.value = failure.message;
+    // The plan changed meanwhile (for example its bank): the card is checked again instead of resending a stale version.
+    if ([409, 428].includes(failure.status)) { uncertain.value = true; action.value = ''; }
+  } finally { if (alive) working(false); }
 }
 async function commit() {
   if (busy.value || uncertain.value || !actionAllowed.value || !preview.value?.token || !confirmed.value) return;
@@ -122,33 +132,42 @@ async function commit() {
   } finally { if (alive) working(false); }
 }
 // 2.48.0: «Сменить банк» — the bank the cash will leave from, while no money has moved; the approval stays.
+// The banks come with the card (bootstrap accounts, as in «Сменить банк оплаты»): an active card of the same company
+// and currency, not hidden (an old bank is never offered), other than the current one. The server checks it all again.
 const bankForm = ref(null), banks = ref([]);
-async function openBankChange() {
-  if (busy.value) return;
-  working(true); error.value = ''; notice.value = '';
-  try {
-    const rows = await props.api('/api/accounts');
-    if (!alive) return;
-    banks.value = (Array.isArray(rows) ? rows : []).filter(row => row.kind === 'bank' && !row.archived
-      && row.currency === props.request.currency && row.company_id === props.request.company_id
-      && row.id !== funding.value.bank_account_id);
-    bankForm.value = {bank_account_id: banks.value.length === 1 ? banks.value[0].id : '', reason: ''};
-  } catch (failure) { if (alive) error.value = failure.message; }
-  finally { if (alive) working(false); }
+const canChangeBank = computed(() => (props.request.actions || []).includes('cash_bank') && funding.value?.state === 'unfunded');
+function openBankChange() {
+  if (busy.value || !canChangeBank.value) return;
+  error.value = ''; notice.value = '';
+  banks.value = bankTargets(props.accounts, {id: funding.value.bank_account_id, company_id: props.request.company_id,
+    currency: props.request.currency});
+  bankForm.value = {bank_account_id: banks.value.length === 1 ? banks.value[0].id : '', reason: ''};
 }
 async function saveBankChange() {
-  if (busy.value || !bankForm.value?.bank_account_id || bankForm.value.reason.trim().length < 10) return;
+  if (busy.value || uncertain.value || !bankForm.value?.bank_account_id || bankForm.value.reason.trim().length < 10) return;
   const id = props.request.id;
-  working(true); error.value = '';
+  working(true); error.value = ''; notice.value = '';
+  let saved = false;
   try {
     await props.api(`/api/requests/${id}/cash-funding/bank`, json({version: funding.value.version,
       bank_account_id: Number(bankForm.value.bank_account_id), reason: bankForm.value.reason.trim()}));
-    const row = await props.api(`/api/requests/${id}`);
+    saved = true;
     if (!alive) return;
-    bankForm.value = null; emit('changed', row);
+    bankForm.value = null;
     notice.value = N_('Банк изменён. Согласование заявки сохранено.');
-  } catch (failure) { if (alive) error.value = failure.message; }
-  finally { if (alive) working(false); }
+    const row = await props.api(`/api/requests/${id}`);
+    if (!alive || props.request.id !== id) return;
+    emit('changed', row);
+  } catch (failure) {
+    if (!alive) return;
+    if (saved || failure.status == null || failure.status >= 502 || [409, 428].includes(failure.status)) {
+      // Saved but not re-read, no answer, or the plan changed first: the card is checked again, never resent blindly.
+      bankForm.value = null; uncertain.value = true;
+      error.value = saved ? N_('Банк изменён, но карточка не обновилась. Проверьте состояние заявки.')
+        : failure.status == null || failure.status >= 502 ? N_('Ответ о смене банка не получен. Проверьте состояние заявки перед повтором.')
+          : failure.message;
+    } else error.value = failure.message;
+  } finally { if (alive) working(false); }
 }
 onUnmounted(() => { alive = false; generation++; emit('busy', false); });
 </script>
@@ -209,7 +228,7 @@ onUnmounted(() => { alive = false; generation++; emit('busy', false); });
     <p v-if="funding.source==='counterparty'">{{tx('Фирма, передающая наличные')}}: {{funding.intermediary_name}} · {{funding.intermediary_inn}}<br>{{tx('Удержание относится к посреднику. Банковская комиссия проводится отдельно.')}}</p>
       <dl class="kv cash-funding-details">
       <dt>{{ tx('Банковский счёт') }}</dt><dd>{{ funding.bank_account }}
-        <button v-if="(request.actions || []).includes('cash_bank') && funding.state === 'unfunded' && !bankForm && !action" type="button" class="ghost cash-funding-bank-btn" :disabled="busy" @click="openBankChange">{{ tx('Сменить банк') }}</button></dd>
+        <button v-if="canChangeBank && !bankForm && !action" type="button" class="ghost cash-funding-bank-btn" :disabled="busy" @click="openBankChange">{{ tx('Сменить банк') }}</button></dd>
       <dt>{{ tx('Касса') }}</dt><dd>{{ request.account }}</dd>
       <dt>{{ tx('Всего списать с банка') }}</dt><dd class="num">{{ money(funding.gross_amount) }} {{ request.currency }}</dd>
       <dt>{{ tx('Комиссия') }} · {{ funding.fee_percent }}%</dt><dd class="num">{{ money(funding.fee_amount) }} {{ request.currency }}<small v-if="funding.fee_category_name"> · {{ funding.fee_category_name }}</small></dd>
