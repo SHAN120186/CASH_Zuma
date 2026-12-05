@@ -544,7 +544,7 @@ def requests_list(request:Request,date_from:Optional[date]=None,date_to:Optional
             page_rows=s.execute(ordered.limit(500)).all()
             requests=[row[0] for row in page_rows]
         from .services import request_batch
-        batch=request_batch(s,requests,references=[row[:8] for row in page_rows])
+        batch=request_batch(s,requests,references=[row[:9] for row in page_rows])
         items=[request_view(s,u,r,batch=batch) for r in requests]
         return {'items':items,'total':total,'page':page,'page_size':page_size} if paginated else items
 @app.get('/api/budget-check')
@@ -1572,3 +1572,5 @@ from .treasury_legacy import router as treasury_legacy_router
 app.include_router(treasury_legacy_router)
 from .treasury_plan import router as treasury_plan_router
 app.include_router(treasury_plan_router)
+from .cash_funding_bank import router as cash_funding_bank_router
+app.include_router(cash_funding_bank_router)
