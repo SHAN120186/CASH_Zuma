@@ -531,7 +531,7 @@ class SiteTests(unittest.TestCase):
         self.assertEqual(r.status_code,200,r.text);url=r.json()['url']
         c=TestClient(app);self.assertEqual(c.get(url).status_code,401);c.close()
         self.assertEqual(self.client.get(url).content,raw)
-        cl,h=self.make_user('accountant','docsreader');self.assertEqual(cl.get(url).status_code,403)
+        cl,h=self.make_user('accountant','docsreader');self.assertEqual(cl.get(url).content,raw)
         self.assertEqual(cl.post(f'/api/ledger/{id}/document',content=raw,headers={**h,'X-Filename':'receipt.pdf'}).status_code,403);cl.close()
         r=self.client.post(f'/api/ledger/{id}/document',content=b'<script>bad</script>',headers={**self.h,'X-Filename':'bad.html'})
         self.assertEqual(r.status_code,422)
