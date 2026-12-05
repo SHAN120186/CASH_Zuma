@@ -533,7 +533,7 @@ test('treasury viewing preserves report tabs but CSV templates, ledger exports a
     assert.equal(all(view.container,node=>node.tag==='a'&&node.props.href?.includes('/api/export/ledger.csv')).length,canDownload?1:0);
     view.state.page='import';await settle();
     assert.equal(all(view.container,node=>node.tag==='a'&&node.props.href?.includes('/api/import/template.csv')).length,canDownload?1:0);
-    view.state.documents={ledger:{id:1,reference:'Synthetic document'},rows:[{filename:'Synthetic ledger.pdf',url:'/api/documents/7'}]};await settle();
+    view.state.documents={ledger:{id:1,reference:'Synthetic document'},rows:[{filename:'Synthetic ledger.pdf',can_download:canDownload,url:'/api/documents/7'}]};await settle();
     assert.match(text(view.container),/Synthetic ledger.pdf/);
     assert.equal(all(view.container,node=>node.tag==='a'&&node.props.href?.includes('/api/documents/7')).length,canDownload?1:0);
     view.state.documents=null;

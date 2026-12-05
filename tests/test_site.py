@@ -3090,9 +3090,9 @@ class SiteTests(unittest.TestCase):
                 listed=client.get(f"/api/documents?ledger_id={r.json()['id']}",headers=headers)
                 self.assertEqual(listed.status_code,200,listed.text)
                 self.assertEqual([d['id'] for d in listed.json()],[document.json()['id']])
-                self.assertEqual(client.get(document.json()['url'],headers=headers).status_code,403)
+                self.assertEqual(client.get(document.json()['url'],headers=headers).status_code,200 if client is book[0] else 403)
         self.assertEqual(cashier[0].get(bank_document.json()['url'],headers=cashier[1]).status_code,403)
-        self.assertEqual(book[0].get(bank_document.json()['url'],headers=book[1]).status_code,403)
+        self.assertEqual(book[0].get(bank_document.json()['url'],headers=book[1]).content,PDF)
         seen=lambda who:sorted(x['reference'] for x in who[0].get('/api/ledger',headers=who[1]).json())
         # The cashier sees every movement of the till, including the top-up stored on the bank account, and nothing bank-only.
         self.assertEqual(seen(cashier),['HAND-IN','TOP-UP'])
