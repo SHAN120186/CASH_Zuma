@@ -541,7 +541,7 @@ export default {
   'Импорт уже выполнен либо содержит ошибки.': 'Import allaqachon bajarilgan yoki unda xatolar bor.',
   'Этот файл уже импортирован. Повторная загрузка заблокирована.': 'Bu fayl allaqachon import qilingan. Qayta yuklash bloklandi.',
   'Документ прикладывается только к собственной оплате по утверждённой заявке.': 'Hujjat faqat tasdiqlangan ariza boʻyicha oʻzingiz amalga oshirgan toʻlovga biriktiriladi.',
-  'Документ: PDF, PNG или JPEG, максимум 5 МБ.': 'Hujjat: PDF, PNG yoki JPEG, koʻpi bilan 5 MB.',
+  'Документ: PDF, PNG или JPEG, максимум 10 МБ.': 'Hujjat: PDF, PNG yoki JPEG, koʻpi bilan 10 MB.',
   'Документ заявки: PDF, PNG, JPEG, DOCX или XLSX, не больше 5 МБ.': 'Ariza hujjati: PDF, PNG, JPEG, DOCX yoki XLSX, 5 MB dan oshmasin.',
   'Документ заявки: PDF, PNG, JPEG, DOCX или XLSX, не больше 10 МБ.': 'Ariza hujjati: PDF, PNG, JPEG, DOCX yoki XLSX, 10 MB dan oshmasin.',
   'Содержимое XLSX после распаковки превышает 128 МБ.': 'XLSX faylining ochilgan tarkibi 128 MB dan oshadi.',
