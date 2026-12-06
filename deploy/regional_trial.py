@@ -36,7 +36,8 @@ def only_auth_writes(conn, cursor, statement, parameters, context, executemany):
 async def restrict(request, call_next):
     path = request.url.path
     login = request.method == "POST" and path in ("/api/login", "/api/logout")
-    if not login and request.method not in ("GET", "HEAD"):
+    preview = request.method == "POST" and re.fullmatch(r"/api/bank-statements/[0-9]+/reprocess/preview", path)
+    if not login and not preview and request.method not in ("GET", "HEAD"):
         return JSONResponse({"detail": "Regional trial is read-only"}, 405)
     if path.startswith(("/api/bot", "/api/telegram", "/api/admin", "/api/backup", "/api/model", "/api/export")):
         return JSONResponse({"detail": "Unavailable in regional trial"}, 403)
