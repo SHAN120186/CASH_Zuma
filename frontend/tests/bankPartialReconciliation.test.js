@@ -54,12 +54,12 @@ test('signed verified subset can be confirmed with unresolved rows while raw tot
  await view.state.resumeSaved({id:7,status:'preview',account});await settle();
  assert.match(text(view.container),/Поступления — всего за период выписки.*70 UZS/);assert.match(text(view.container),/Списано всего по выписке35 UZS/);
  assert.match(text(view.container),/Поступление будет проведено/);assert.match(text(view.container),/Комиссия будет проведена/);assert.match(text(view.container),/Проценты по кредиту будут проведены/);assert.match(text(view.container),/На проверку: 2/);assert.match(text(view.container),/Банковские комиссии \(выписки\)/);assert.match(text(view.container),/Проценты по кредитам \(выписки\)/);
- await view.state.confirmAndPost({target:{checked:false}});assert.equal(calls.filter(([url])=>url.endsWith('/commit')).length,0);
- assert.equal(view.state.ready,true);await view.state.confirmAndPost({target:{checked:true}});await settle();
+ await view.state.postStatement();assert.equal(calls.filter(([url])=>url.endsWith('/commit')).length,0);
+ assert.equal(view.state.ready,true);await (view.state.accountConfirmed=true,view.state.postStatement());await settle();
  assert.equal(changed,1);assert.equal(view.state.preview,null);assert.match(text(stateRow(view,'posted')),/Из них новые операции за это подтверждение430 UZS15 UZS/);assert.match(text(stateRow(view,'pending')),/240 UZS20 UZS/);
  assert.match(text(view.container),/Поступлений проведено: 1/);assert.match(text(view.container),/комиссий проведено: 1/);assert.match(text(view.container),/Процентов по кредитам проведено: 1/);assert.match(text(view.container),/полная сверка счёта не завершена/);
  assert.doesNotMatch(text(view.container),/Поступления, комиссии и прочие списания отложены|Выписка принята/);
- await view.state.confirmAndPost({target:{checked:true}});assert.equal(calls.filter(([url])=>url.endsWith('/commit')).length,1);assert.deepEqual(JSON.parse(calls.find(([url])=>url.endsWith('/commit'))[1].body),{confirm_account:true,confirm_currency:true,fee_category_id:null,preview_token:'partial-signed-7'});
+ await (view.state.accountConfirmed=true,view.state.postStatement());assert.equal(calls.filter(([url])=>url.endsWith('/commit')).length,1);assert.deepEqual(JSON.parse(calls.find(([url])=>url.endsWith('/commit'))[1].body),{confirm_account:true,confirm_currency:true,fee_category_id:null,preview_token:'partial-signed-7'});
 });
 
 test('one check on a pending commit cannot post a signed preview twice',async t=>{
@@ -78,9 +78,14 @@ test('one check on a pending commit cannot post a signed preview twice',async t=
  await settle();
  const checkbox=find(view.container,node=>node.tag==='input'&&node.props?.type==='checkbox');
  assert.ok(checkbox);
- const first=checkbox.props.onChange({target:{checked:true}});
- const repeat=checkbox.props.onChange({target:{checked:true}});
  const commits=()=>calls.filter(([url])=>url.endsWith('/commit'));
+ // 2.50.0: the checkbox only confirms the account; the separate button posts, and a double click posts once.
+ await checkbox.props.onChange({target:{checked:true}});await settle();
+ assert.equal(commits().length,0);
+ const post=find(view.container,n=>n.tag==='button'&&text(n)==='Провести выписку');
+ assert.equal(post.props.disabled,false);
+ const first=post.props.onClick();
+ const repeat=post.props.onClick();
  assert.equal(commits().length,1);
  finishCommit(result);
  await Promise.all([first,repeat]);
@@ -102,12 +107,12 @@ test('an unverified confirmation receipt cannot report success or submit the sam
  t.after(view.unmount);
  await settle();
  await view.state.resumeSaved({id:7,status:'preview',account});
- await view.state.confirmAndPost({target:{checked:true}});
+ await (view.state.accountConfirmed=true,view.state.postStatement());
  await settle();
  assert.equal(view.state.uncertain,true);
  assert.equal(view.state.postingResult,null);
  assert.equal(changes,0);
- await view.state.confirmAndPost({target:{checked:true}});
+ await (view.state.accountConfirmed=true,view.state.postStatement());
  assert.equal(calls.filter(([url])=>url.endsWith('/commit')).length,1);
 });
 
@@ -133,7 +138,7 @@ test('absent, blocked or pending-only summaries leave the signed statement in dr
   await view.state.resumeSaved({id:7,status:'preview',account});
   await settle();
   assert.equal(view.state.ready,false);
-  await view.state.confirmAndPost({target:{checked:true}});
+  await (view.state.accountConfirmed=true,view.state.postStatement());
   assert.equal(view.state.preview?.id,7);
  }
  assert.equal(calls.filter(([url])=>url.endsWith('/commit')).length,0);
@@ -240,4 +245,23 @@ test('partial summary, conservative hold and separate interest status are availa
  const prior=lang.value;setLang('uz');t.after(()=>setLang(prior));
  const calls=[];const view=mount(bank,{api:apiFor(calls),companyId:1,accounts:[account],canImport:true});t.after(view.unmount);await settle();await view.state.resumeSaved({id:7,status:'preview',account});await settle();
  assert.match(text(view.container),/O‘tkazishga tayyor tekshirilgan satrlar/);assert.match(text(view.container),/Tekshiruvda qoladi/);assert.match(text(view.container),/Kredit foizlari o‘tkaziladi/);assert.match(text(view.container),/Bank komissiyalari \(ko‘chirmalar\)/);assert.match(text(view.container),/Kreditlar bo‘yicha foizlar \(ko‘chirmalar\)/);assert.match(text(view.container),/O‘tkazilgandan keyin mavjud mablag‘dan 20 UZS bahsli chiqimlar ushlab qolinadi/);
+});
+
+test('2.50.0: a confirmed account does not carry over to a refreshed or another draft, and the tick alone never posts',async t=>{
+ const calls=[];let token='partial-signed-7';
+ const api=apiFor(calls);
+ const view=mount(bank,{api:async(url,options)=>url.endsWith('/resume')?{...preview,preview_token:token}:api(url,options),companyId:1,accounts:[account],canImport:true,canPost:true});
+ t.after(view.unmount);await settle();
+ await view.state.resumeSaved({id:7,status:'preview',account});await settle();
+ const checkbox=()=>find(view.container,node=>node.tag==='input'&&node.props?.type==='checkbox');
+ const post=()=>find(view.container,node=>node.tag==='button'&&text(node)==='Провести выписку');
+ assert.equal(post().props.disabled,true);
+ await checkbox().props.onChange({target:{checked:true}});await settle();
+ assert.equal(view.state.accountConfirmed,true);assert.equal(post().props.disabled,false);assert.equal(checkbox().props.checked,true);
+ assert.equal(calls.filter(([url])=>url.endsWith('/commit')).length,0);
+ token='partial-signed-7b';await view.state.resumeSaved({id:7,status:'preview',account});await settle();
+ assert.equal(view.state.preview.preview_token,'partial-signed-7b');
+ assert.equal(view.state.accountConfirmed,false);assert.equal(post().props.disabled,true);
+ await view.state.postStatement();assert.equal(calls.filter(([url])=>url.endsWith('/commit')).length,0);
+ await checkbox().props.onChange({target:{checked:false}});await settle();assert.equal(view.state.accountConfirmed,false);
 });

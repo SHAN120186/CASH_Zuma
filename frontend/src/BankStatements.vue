@@ -51,6 +51,10 @@ const feeSettingsError = ref('');
 const reviewsLoaded = ref(false), uncertain = ref(false), fileInput = ref(null), pendingFile = ref(null);
 const savedRefresh = ref(0);
 const postingResult = ref(null), reprocessResult = ref(null);
+// 2.50.0: the checkbox only confirms the account of THIS draft. Any other draft, a new check (token) or account
+// asks for the confirmation again; posting itself is the separate button «Провести выписку».
+const accountConfirmed = ref(false);
+watch(() => [preview.value?.id, preview.value?.preview_token, preview.value?.account?.id], () => { accountConfirmed.value = false; }, {flush:'sync'});
 watch(() => [preview.value, preview.value?.preview_token], () => {
   const draft = preview.value;
   emit('draft-change', draft ? {id:draft.id, account:draft.account, companyId:props.companyId, token:draft.preview_token} : null);
@@ -797,11 +801,14 @@ async function prepareUpload(file, selectedId) {
   if (autoCommit && operation === resumeGeneration && current === generation) await postPreview();
 }
 
-async function confirmAndPost(event) {
-  if (event?.target?.checked === true) await postPreview(event.target);
+// 2.50.0: the button posts only after the account is confirmed. busy is set before the first await, so a double
+// click or a repeated tap never sends a second commit; the server refuses a statement that is no longer a draft.
+async function postStatement() {
+  if (!accountConfirmed.value) return;
+  await postPreview();
 }
 
-async function postPreview(checkbox) {
+async function postPreview() {
   if (!ready.value || busy.value || reprocessBusy.value || reviewBusy.value !== null) return;
   const current = generation, id = preview.value.id;
   busy.value = true; error.value = ''; notice.value = '';
@@ -841,7 +848,7 @@ async function postPreview(checkbox) {
       else error.value = tx(e.message);
     }
   } finally {
-    if (checkbox) checkbox.checked = false;
+    accountConfirmed.value = false;
     if (current === generation) busy.value = false;
   }
 }
@@ -895,9 +902,10 @@ async function postPreview(checkbox) {
           </template>
         </div>
         <p v-if="preview.status === 'preview' && repeatedRows > 0 && extendError" class="sub">{{tx('Заменить старую выписку этим файлом нельзя: {reason}',{reason:tx(extendError)})}}</p>
-        <label v-if="ready && !extendPlan" class="confirm"><input type="checkbox" :disabled="busy || reprocessBusy || reviewBusy !== null" @change="confirmAndPost"> {{nothingToPost ? tx('Подтверждаю счёт {account} ({currency}). Все строки останутся на проверке.',{account:preview.account.name,currency}) : tx('Подтверждаю счёт {account} ({currency}) и провожу проверенные строки.',{account:preview.account.name,currency})}}</label>
+        <label v-if="ready && !extendPlan" class="confirm"><input type="checkbox" :checked="accountConfirmed" @change="accountConfirmed = $event.target.checked === true" :disabled="busy || reprocessBusy || reviewBusy !== null"> {{nothingToPost ? tx('Подтверждаю счёт {account} ({currency}). Все строки останутся на проверке.',{account:preview.account.name,currency}) : tx('Подтверждаю счёт {account} ({currency}).',{account:preview.account.name,currency})}}</label>
+        <div v-if="ready && !extendPlan" class="actions"><button type="button" :disabled="!accountConfirmed || busy || reprocessBusy || reviewBusy !== null" @click="postStatement">{{nothingToPost ? tx('Подтвердить выписку') : tx('Провести выписку')}}</button></div>
         <p v-if="ready && nothingToPost" class="sub">{{tx('Проводить пока нечего. Подтверждённая выписка нужна, чтобы следующая сверилась с банком.')}}</p>
-        <p v-else-if="ready" class="sub">{{tx('Галочка сразу проводит проверенные строки. Спорные строки останутся бухгалтеру.')}}</p>
+        <p v-else-if="ready" class="sub">{{tx('Отметьте счёт и нажмите «Провести выписку»: проведутся проверенные строки. Спорные строки останутся бухгалтеру.')}}</p>
         <p v-else-if="canPost && !uncertain && hasSummaryCounts && postingSummary.ready.count === 0 && postingSummary.linked.count === 0 && postingSummary.pending.count > 0" class="sub">{{tx('Черновик сохранён.')}}</p>
         <p v-else-if="canPost && !uncertain" class="sub">{{tx('Черновик сохранён. Для проведения нужна повторная проверка.')}}</p>
         <p v-if="preview.opening_matches === false" class="error" role="alert">{{tx('Начальный остаток не совпадает: на сайте {amount} {currency}. Готовность каждой строки показана ниже; счёт остаётся несверенным.',{amount:preview.site_opening == null ? '—' : money(preview.site_opening),currency})}}</p>
