@@ -5,6 +5,8 @@ from datetime import date, timedelta
 import datetime as dt
 from typing import Literal, Optional
 from contextlib import asynccontextmanager
+from functools import wraps
+from time import sleep
 from fastapi import FastAPI, Request, Response, HTTPException, Query
 from fastapi.exceptions import RequestValidationError
 from fastapi.encoders import jsonable_encoder
@@ -36,10 +38,11 @@ PUBLIC_ORIGIN=os.getenv('PUBLIC_ORIGIN','').rstrip('/')
 
 @asynccontextmanager
 async def lifespan(app):
-    initialize()
-    # A stored Telegram group under a chat id fixed in BOT_REPORT_GROUPS must not outlive the entry.
-    drop_shadowed_groups()
-    drop_orphan_groups()
+    if os.getenv('UZGERMED_EXISTING_DATABASE') != '1':
+        initialize()
+        # A stored Telegram group under a chat id fixed in BOT_REPORT_GROUPS must not outlive the entry.
+        drop_shadowed_groups()
+        drop_orphan_groups()
     yield
 app=FastAPI(title='UZGERMED Treasury',version='2.31.0',docs_url=None,redoc_url=None,openapi_url=None,lifespan=lifespan)
 app.add_middleware(TrustedHostMiddleware,allowed_hosts=ALLOWED)
@@ -56,7 +59,8 @@ async def safety(request,call_next):
         if request.url.path in ('/api/bank-statements/preview','/api/bank-statements/compare-period') and request.method=='POST':limit=5*1024*1024
         if request.method=='PUT' and re.fullmatch(r'/api/bank-statements/[0-9]+/draft-selection', request.url.path):limit=256*1024
         if request.url.path=='/api/counterparties/replace' and request.method=='POST':limit=5*1024*1024
-        if request.method=='POST' and re.fullmatch(r'/api/requests/[0-9]+/documents',request.url.path):limit=MAX_DOCUMENT
+        if request.method == 'POST' and re.fullmatch(r'/api/(?:requests/[0-9]+/documents|ledger/[0-9]+/document)', request.url.path):
+            limit = MAX_DOCUMENT
         if length<0 or length>limit:return JSONResponse({'detail':'Неверный размер запроса.'},status_code=413)
         origin=request.headers.get('origin')
         expected=PUBLIC_ORIGIN or str(request.base_url).rstrip('/')
@@ -81,9 +85,53 @@ async def duplicate(request,exc):
 @app.exception_handler(StaleDataError)
 async def stale_document(request,exc):
     return JSONResponse({'detail':'Документ изменён другим пользователем. Обновите данные и повторно проверьте действие.'},status_code=409)
+def database_failure(exc):
+    driver_error = exc.orig
+    code = getattr(driver_error, 'sqlstate', None)
+    state = code if isinstance(code, str) and re.fullmatch(r'[A-Z0-9]{5}', code) else None
+    message = str(driver_error).lower()
+    category = 'operational'
+    for label, signals in (
+        ('dns', ('could not translate host name', 'getaddrinfo')),
+        ('authentication', ('password authentication failed', 'authentication failed')),
+        ('timeout', ('timeout expired', 'timed out')),
+        ('closed_connection', ('connection is closed', 'closed the connection unexpectedly', 'eof detected')),
+        ('tls', ('certificate verify failed', 'ssl error', 'tls error')),
+        ('connection_refused', ('connection refused',)),
+    ):
+        if any(signal in message for signal in signals):
+            category = label
+            break
+    return state, category
+
+
+def retry_requests_read(handler):
+    @wraps(handler)
+    def read(*args, **kwargs):
+        # Give a waking compute time to accept connections, while bounding read retries.
+        for delay in (0.25, 0.75, 5, 15):
+            try:
+                return handler(*args, **kwargs)
+            except OperationalError as exc:
+                state, category = database_failure(exc)
+                transient = exc.connection_invalidated or (
+                    state is not None and (state.startswith('08') or state in {'57P01', '57P02', '57P03'})
+                ) or (state is None and category in {'timeout', 'closed_connection', 'connection_refused', 'dns'})
+                if not transient or category == 'authentication':
+                    raise
+                logging.warning('Retrying requests read: sqlstate=%s category=%s invalidated=%s',
+                                state or '-', category, exc.connection_invalidated)
+                sleep(delay)
+        return handler(*args, **kwargs)
+    return read
+
+
 @app.exception_handler(OperationalError)
 async def busy(request,exc):
-    logging.error('Database operation failed: %s',type(exc).__name__)
+    state, category = database_failure(exc)
+    route = getattr(request.scope.get('route'), 'path', 'unknown')
+    logging.error('Database operation failed: method=%s route=%s sqlstate=%s category=%s invalidated=%s',
+                  request.method, route, state or '-', category, exc.connection_invalidated)
     return JSONResponse({'detail':'База данных временно недоступна. Повторите запрос; не создавайте дубликат документа.'},status_code=503)
 @app.get('/')
 def index():return FileResponse(ROOT/'app'/'static'/'erp'/'index.html')
@@ -319,10 +367,77 @@ def remember_counterparty(s,name,inn=''):
     if not s.scalar(existing):s.add(Counterparty(name=name,inn=inn))
 
 @app.get('/api/dashboard')
-def get_dashboard(request:Request,currency:Literal['UZS','USD','EUR']='UZS',days:int=30):
+def get_dashboard(request:Request,currency:Literal['UZS','USD','EUR']='UZS',days:int=30,month:Optional[str]=None):
     if days not in (7,30,90):raise HTTPException(422,'Период: 7, 30 или 90 дней.')
     with unit() as s:
-        session_user(s,request,('view','overview','calendar'));return dashboard(s,currency,days)
+        user, _ = session_user(s, request, ('view', 'overview', 'calendar'))
+        if month is None:
+            return dashboard(s, currency, days)
+        current = today()
+        try:
+            if not re.fullmatch(r'\d{4}-(0[1-9]|1[0-2])', month):
+                raise ValueError
+            first = date.fromisoformat(month + '-01')
+            last = (first.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+        except (ValueError, OverflowError):
+            raise HTTPException(422, 'Укажите месяц в формате ГГГГ-ММ.') from None
+        if last < current:
+            response = {'history_only': True, 'month': month}
+            permissions = perms_of(user)
+            if 'ledger' not in permissions:
+                return response
+            channels = payment_channels(permissions)
+            accounts = list(s.scalars(select(Account).where(Account.currency == currency)))
+            if 'view' not in permissions and channels:
+                accounts = [account for account in accounts if account.kind in channels]
+            ids = {account.id for account in accounts}
+            balance = sum(batch_account_balances(s, accounts, first-timedelta(days=1)).values())
+            openings = {}
+            for account in accounts:
+                if first <= account.opening_date <= last:
+                    openings[account.opening_date] = openings.get(account.opening_date, 0) + account.opening
+            changes = {}
+            income = expense = 0
+            if ids:
+                opening_dates = {account.id: account.opening_date for account in accounts}
+                excluded = deleted_ledger_ids(s)
+                movements = s.execute(select(Ledger.id, Ledger.date, Ledger.account_id, Ledger.to_account_id,
+                                             Ledger.kind, Ledger.amount).where(
+                    Ledger.date.between(first, last),
+                    or_(Ledger.account_id.in_(ids), Ledger.to_account_id.in_(ids)),
+                ))
+                for entry_id, day, source, target, kind, amount in movements:
+                    if source in ids and entry_id not in excluded:
+                        if kind == 'in':
+                            income += amount
+                        elif kind == 'out':
+                            expense += amount
+                    change = 0
+                    if source in ids and day >= opening_dates[source]:
+                        change += amount if kind == 'in' else -amount
+                    if target in ids and day >= opening_dates[target]:
+                        change += amount
+                    changes[day] = changes.get(day, 0) + change
+            opening_by_day = {}
+            closing_by_day = {}
+            day = first
+            while day <= last:
+                balance += openings.get(day, 0)
+                opening_by_day[str(day)] = money(balance)
+                balance += changes.get(day, 0)
+                closing_by_day[str(day)] = money(balance)
+                day += timedelta(days=1)
+            response.update(
+                opening_by_day=opening_by_day,
+                closing_by_day=closing_by_day,
+                month_totals={'opening': opening_by_day[str(first)], 'income': money(income),
+                              'expense': money(expense), 'closing': closing_by_day[str(last)]},
+            )
+            return response
+        horizon = (last-current).days+1
+        if horizon > 400:
+            raise HTTPException(422, 'Прогноз доступен не более чем на 12 месяцев вперёд.')
+        return dashboard(s, currency, horizon)
 
 @app.get('/api/accounts')
 def accounts(request:Request,archived:bool=False,include_statement_balance:bool=False):
@@ -482,6 +597,7 @@ def save_reserve(data:ReserveIn,request:Request):
         row.value=str(n);log(s,u,'Изменён минимальный резерв','setting',key,money(n));return {'ok':True}
 
 @app.get('/api/requests')
+@retry_requests_read
 def requests_list(request:Request,date_from:Optional[date]=None,date_to:Optional[date]=None,currency:Optional[Literal['UZS','USD','EUR']]=None,q:str='',state:str='',page:int=Query(1,ge=1),page_size:int=Query(10,ge=1,le=100),paginated:bool=False,archive:Literal['all','active','archived']='all'):
     with unit() as s:
         u,_=session_user(s,request)
@@ -885,7 +1001,7 @@ def delete_receipt(id:int,request:Request,version:int=Query(ge=1)):
         return {'id':r.id,'version':r.version,'status':r.status}
 
 @app.get('/api/ledger')
-def ledger_list(request:Request,include_deleted:bool=False,date_from:Optional[date]=None,date_to:Optional[date]=None,currency:Optional[Literal['UZS','USD','EUR']]=None,q:str='',page:int=Query(1,ge=1),page_size:int=Query(10,ge=1,le=100),paginated:bool=False):
+def ledger_list(request:Request,include_deleted:bool=False,date_from:Optional[date]=None,date_to:Optional[date]=None,currency:Optional[Literal['UZS','USD','EUR']]=None,q:str='',page:int=Query(1,ge=1),page_size:int=Query(10,ge=1,le=100),paginated:bool=False,kind:Optional[Literal['in','out','transfer','flow']]=None):
     with unit() as s:
         u,_=session_user(s,request,'ledger')
         if include_deleted and u.role!='admin':raise HTTPException(403,'Удалённые операции доступны администратору холдинга.')
@@ -904,6 +1020,8 @@ def ledger_list(request:Request,include_deleted:bool=False,date_from:Optional[da
             target=aliased(Account)
             query=query.outerjoin(target,target.id==Ledger.to_account_id).where(or_(Account.kind.in_(sorted(channels)),target.kind.in_(sorted(channels))))
         if currency:query=query.where(Account.currency==currency)
+        if kind == 'flow': query = query.where(Ledger.kind.in_(('in', 'out')))
+        elif kind: query = query.where(Ledger.kind == kind)
         if date_from:query=query.where(Ledger.date>=date_from)
         if date_to:query=query.where(Ledger.date<=date_to)
         if q:query=query.where(or_(Ledger.counterparty.ilike('%'+q+'%'),Ledger.reference.ilike('%'+q+'%'),Ledger.note.ilike('%'+q+'%'),Account.name.ilike('%'+q+'%'),Category.name.ilike('%'+q+'%')))

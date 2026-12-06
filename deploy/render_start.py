@@ -64,7 +64,8 @@ def main():
     try:
         port = configure(os.environ)
         from app.db import initialize, unit, User, select
-        initialize()
+        if os.getenv('UZGERMED_EXISTING_DATABASE') != '1':
+            initialize()
         with unit() as session:
             if not session.scalar(select(User.id).where(User.active == True, User.role == 'admin').limit(1)):
                 raise ValueError('Restore the existing database with its administrator before publishing. No default user is created.')

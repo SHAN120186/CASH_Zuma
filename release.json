@@ -1,7 +1,13 @@
 {
-  "version": "2.48.0",
-  "date": "2026-12-05",
+  "version": "2.48.6",
+  "date": "2026-12-06",
   "changes": [
+    "Список заявок повторяет запрос на чтение при кратком сбое подключения к базе.",
+    "В календаре добавлены остаток на конец дня и карточки итогов месяца.",
+    "В календаре за прошедший месяц поступления и расходы показаны в отдельных колонках. Возвращены остатки на начало месяца и каждого дня.",
+    "Календарь показывает факт или прогноз за выбранный месяц, суммы с разделителями и краткую запись крупных сумм. Скрытые счета убраны с экрана «Банк и касса».",
+    "Банковские выписки без расхождений обрабатываются при загрузке. В календаре можно выбрать любой месяц и посмотреть проведённые поступления.",
+    "В журнал операций можно прикреплять PDF и изображения размером до 10 МБ.",
     "«Сменить банк» в заявке на получение наличных. Когда старый банк закрыт и его карточка скрыта, финансовый директор, директор или администратор меняет банк, с которого уйдут деньги, пока они не сняты. Сумма, касса и комиссия не меняются, согласование заявки сохраняется, изменение записывается в историю заявки. Защита: если в выписке старого банка уже есть такое списание, банк не меняется — одни и те же наличные не учтутся дважды.",
     "Заявка закрывается сама, если банк её уже оплатил. Когда заявку утверждают, а в подтверждённой выписке уже есть её оплата (та же сумма и тот же получатель по ИНН, банк заплатил после создания заявки), заявка сразу становится «оплачена» датой банка — без бухгалтера и без второго расхода. Если есть сомнение (несколько похожих строк или заявок, такая же сумма записана вручную, списание старее заявки), программа ничего не угадывает: заявка остаётся утверждённой, как раньше.",
     "Загрузка выписки проще. В черновике одна строка итога: сколько строк проведётся, сколько заявок закроется, сколько останется разобрать. Если файл банка повторяет уже подтверждённую выписку и добавляет новые дни, программа сразу это проверяет и предлагает одну кнопку «Заменить и провести»: старая выписка заменяется, новые строки проводятся.",
@@ -222,6 +228,12 @@
     "Длинные названия файлов и кнопки выбора шаблона переносятся на узком экране. В ТЭО дата архива отдельно обозначена и не подменяет начало финансового прогноза."
   ],
   "changes_uz": [
+    "Bazaga ulanish vaqtincha uzilsa, arizalar ro‘yxati qayta so‘raladi.",
+    "Kalendarga kun oxiridagi qoldiq va oy yakunlari kartochkalari qo‘shildi.",
+    "O‘tgan oy kalendarida tushum va xarajatlar alohida ustunlarda. Oy va har kun boshidagi qoldiqlar ko‘rsatiladi.",
+    "Kalendarda tanlangan oyning haqiqiy operatsiyalari yoki prognozi ko‘rsatiladi. Yashirin hisoblar «Bank va kassa» ekranidan olib tashlandi.",
+    "Tafovutsiz bank ko‘chirmalari yuklanganda o‘tkaziladi. Kalendarda istalgan oyni tanlab, o‘tkazilgan tushumlarni ko‘rish mumkin.",
+    "Operatsiyalar jurnaliga 10 MB gacha boʻlgan PDF fayllar va rasmlarni biriktirish mumkin.",
     "Naqd pul olish arizasida «Bankni almashtirish». Eski bank yopilib, kartochkasi yashirilganda, moliya direktori, direktor yoki administrator pul hali yechilmagan bo‘lsa, pul chiqadigan bankni almashtiradi. Summa, kassa va komissiya o‘zgarmaydi, arizaning kelishuvi saqlanadi, o‘zgarish ariza tarixiga yoziladi. Himoya: eski bank ko‘chirmasida shunday yechib olish allaqachon bo‘lsa, bank almashtirilmaydi — bir xil naqd pul ikki marta hisobga olinmaydi.",
     "Bank allaqachon toʻlagan ariza oʻzi yopiladi. Ariza tasdiqlanganda tasdiqlangan koʻchirmada uning toʻlovi bor boʻlsa (xuddi shu summa va STIR boʻyicha xuddi shu oluvchi, bank ariza yaratilgandan keyin toʻlagan), ariza darhol bank sanasi bilan «toʻlangan» boʻladi — buxgaltersiz va ikkinchi chiqimsiz. Shubha boʻlsa (bir nechta oʻxshash satr yoki ariza, xuddi shu summa qoʻlda yozilgan, toʻlov arizadan eski), dastur taxmin qilmaydi: ariza avvalgidek tasdiqlangan holda qoladi.",
     "Koʻchirmani yuklash soddaroq. Qoralamada bitta yakun satri: nechta satr oʻtkaziladi, nechta ariza yopiladi, nechtasini aniqlash kerak. Agar bank fayli tasdiqlangan koʻchirmani takrorlab, yangi kunlar qoʻshsa, dastur buni darhol tekshiradi va bitta tugma taklif qiladi: «Almashtirish va oʻtkazish».",
