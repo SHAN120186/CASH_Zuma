@@ -13,6 +13,7 @@ const props = defineProps({
   available: {type: Number, default: null},
   onAccounts: {type: Number, default: null},
   reserved: {type: Number, default: null},
+  pendingDebits: {type: Number, default: null},
   change: {type: Object, default: null}, // {ratio, since}
   history: {type: Array, default: null}, // [{date, balance, income, expense}]
   historyNote: {type: String, default: ''},
@@ -187,9 +188,11 @@ function key(event) {
     </span>
     <span v-else-if="!historyDeferred" class="bal-delta flat">{{tx('Нет данных для сравнения с прошлым месяцем')}}</span>
    </div>
-   <p class="bal-split">
-    {{tx('На счетах')}} <b :title="amountTitle(onAccounts, currency)">{{formatAmount(onAccounts, currency)}}</b> · {{tx('в резерве утверждённых заявок')}} <b :title="amountTitle(reserved, currency)">{{formatAmount(reserved, currency)}}</b> {{currency}}
-   </p>
+   <div class="bal-split">
+    <div>{{tx('На счетах')}} <b :title="amountTitle(onAccounts, currency)">{{formatAmount(onAccounts, currency)}}</b> {{currency}}</div>
+    <div v-if="reserved != null">{{tx('Резерв утверждённых заявок')}} <b>{{formatAmount(reserved, currency)}}</b> {{currency}}</div>
+    <div v-if="pendingDebits > 0">{{tx('Банк уже списал · строки на проверке')}} <b>{{formatAmount(pendingDebits, currency)}}</b> {{currency}}</div>
+   </div>
 
    <figure v-if="points.length > 1" class="bal-chart">
     <figcaption class="sr">{{summary}}</figcaption>

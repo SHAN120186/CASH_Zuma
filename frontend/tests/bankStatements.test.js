@@ -614,7 +614,7 @@ test('unreconciled bank accounts warn authorized staff, and zero or cash account
  const scoped=[{id:21,name:'Blocked bank',kind:'bank',currency:'UZS',unreconciled_statements:2},{id:22,name:'Cash',kind:'cash',currency:'UZS',unreconciled_statements:1},{id:23,name:'Clear bank',kind:'bank',currency:'UZS',unreconciled_statements:0}];
  const api=async()=>({items:[]});const view=mount(component,{api,companyId:1,accounts:scoped,canReview:true});t.after(view.unmount);await settle();
  const warning=find(view.container,node=>node.props?.role==='status'&&text(node).includes('Выписок с такими строками'));
- assert.ok(warning);assert.match(text(warning),/Есть строки банка, которые ждут разбора/);
+ assert.ok(warning);assert.match(text(warning),/Банк уже списал эти суммы/);
  assert.deepEqual(all(warning,node=>node.tag==='li').map(node=>text(node).trim()),['Blocked bank · UZS — Выписок с такими строками: 2']);
  const readOnly=mount(component,{api,companyId:1,accounts:scoped});t.after(readOnly.unmount);await settle();assert.doesNotMatch(text(readOnly.container),/Выписок с такими строками/);
 });
@@ -695,7 +695,7 @@ test('blocked account shortcut opens only the marked statement for preview',asyn
   return {items:[]};
  };
  const view=mount(component,{api,companyId:1,accounts:[{...accounts[0],unreconciled_statements:1}],canPost:true});t.after(view.unmount);await settle();
- const buttons=all(view.container,n=>n.tag==='button'&&text(n).includes('Проверить выписку ·'));
+ const buttons=all(view.container,n=>n.tag==='button'&&text(n).includes('Открыть выписку ·'));
  assert.equal(buttons.length,1);
  await buttons[0].props.onClick();await settle();
  assert.equal(view.state.selectedOldBatch,'51');
@@ -703,3 +703,24 @@ test('blocked account shortcut opens only the marked statement for preview',asyn
  assert.ok(calls.every(url=>!url.endsWith('/commit')));
 });
 
+
+
+test('upload auto-posts a reconciled statement once and leaves an inconsistent one in preview', async t => {
+  for (const clean of [true, false]) {
+    const commits = [];
+    const api = async (url, opts={}) => {
+      if (url.includes('/preview?')) return {...statement, full_reconciliation: clean};
+      if (url.endsWith('/commit')) {
+        commits.push(JSON.parse(opts.body));
+        return {...statement, status:'committed', auto_paid:1, linked_paid:0, review:0};
+      }
+      return url.endsWith('/settings') ? {fee_category_id:null} : {items:[]};
+    };
+    const view = mount(component, {api, companyId:1, accounts, canImport:true, canPost:true});
+    t.after(view.unmount);
+    await settle();
+    await view.state.upload(event(), true);
+    assert.equal(commits.length, clean ? 1 : 0);
+    if (clean) assert.equal(commits[0].preview_token, statement.preview_token);
+  }
+});

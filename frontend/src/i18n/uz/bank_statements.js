@@ -1,4 +1,18 @@
 export default {
+  'Загрузить и обработать выписку': 'Ko‘chirmani yuklash va qayta ishlash',
+  'Форматы XLSX, XLS и HTML. Выписка без расхождений проводится автоматически. Спорные строки можно открыть отдельно.': 'XLSX, XLS va HTML formatlari. Tafovutsiz ko‘chirma avtomatik o‘tkaziladi. Bahsli satrlarni alohida ochish mumkin.',
+  "Поступления за месяц": "Oy bo‘yicha tushumlar",
+  "Прогноз поступлений и платежей": "Tushumlar va to‘lovlar prognozi",
+  "Не удалось загрузить поступления.": "Tushumlarni yuklab bo‘lmadi.",
+  "За выбранный месяц поступлений в журнале нет.": "Tanlangan oy uchun jurnalda tushumlar yo‘q.",
+  "Сверка и отчёты по выпискам": "Ko‘chirmalarni solishtirish va hisobotlar",
+  "Дополнительные действия": "Qo‘shimcha amallar",
+  "Открыть выписку": "Ko‘chirmani ochish",
+  "Банк уже списал эти суммы. Они уменьшают доступный остаток, пока строки ждут разбора.": "Bank bu summalarni yechib bo‘lgan. Satrlar tekshirilguncha ular mavjud qoldiqni kamaytiradi.",
+  "План, факт и исполнение за месяц": "Oylik reja, fakt va bajarilish",
+  "Резерв утверждённых заявок": "Tasdiqlangan arizalar zaxirasi",
+  "Банк уже списал · строки на проверке": "Bank yechib bo‘lgan · tekshiruvdagi satrlar",
+
   'Черновик № {id}': '{id}-sonli qoralama',
   'Черновик сохранён.': 'Qoralama saqlandi.',
   'Дополнительные инструменты': 'Qo‘shimcha vositalar',

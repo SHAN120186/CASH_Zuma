@@ -149,7 +149,7 @@ test('repeat processing uses signed readiness and reports only its new result wi
  const calls=[];const api=apiFor(calls,async url=>url==='/api/bank-statements/reprocess/batches'?{items:[{id:7,account_name:account.name,currency:'UZS',filename:'synthetic.xls',period_from:source.period_from,period_to:source.period_to}]}:url.endsWith('/reprocess/preview')?{...preview,batch_id:7,preview_token:'reprocess-partial'}:url.endsWith('/reprocess/commit')?{...result,posted:4,linked:0,review:2}:{items:[]});
  const view=mount(bank,{api,companyId:1,accounts:[account],canPost:true,canReview:true});t.after(view.unmount);await settle();view.state.selectedOldBatch='7';await settle();await view.state.previewOldBatch();await settle();
  assert.match(text(stateRow(view,'ready')),/430 UZS15 UZS/);assert.match(text(view.container),/Проценты по кредиту будут проведены/);await view.state.commitOldBatch();await settle();
- assert.match(text(stateRow(view,'posted')),/Из них новые операции за это подтверждение/);assert.match(text(view.container),/Есть строки банка, которые ждут разбора/);assert.match(text(view.container),/Спорные строки остаются на проверке/);assert.doesNotMatch(text(view.container),/поступления, комиссии и прочие списания не проводились/);
+ assert.match(text(stateRow(view,'posted')),/Из них новые операции за это подтверждение/);assert.match(text(view.container),/Банк уже списал эти суммы/);assert.match(text(view.container),/Спорные строки остаются на проверке/);assert.doesNotMatch(text(view.container),/поступления, комиссии и прочие списания не проводились/);
  assert.deepEqual(JSON.parse(calls.find(([url])=>url.endsWith('/reprocess/commit'))[1].body),{fee_category_id:null,preview_token:'reprocess-partial',confirm:true});
 });
 
@@ -231,9 +231,9 @@ test('read-only history shows active posted interest and partial statement summa
 test('overview explains the server hold without subtracting it a second time and clears the notice on currency refresh',async t=>{
  const api=async url=>url.startsWith('/api/accounts')||url.startsWith('/api/budgets')?[]:url.startsWith('/api/requests')||url.startsWith('/api/ledger')?{items:[],total:0}:{};
  const view=mount(overview,{api,companyId:1,currency:'UZS',today:'2026-11-03',has:()=>true,canDecide:()=>false});t.after(view.unmount);await settle();
- view.state.s.now={closing:'115.00',reserved:'5.00',available:'90.00',bank_pending_debits:'20.00'};await settle();assert.equal(view.state.available,9000);assert.match(text(view.container),/Доступные средства уменьшены на 20 UZS/);assert.match(text(view.container),/Факт отражает только проведённые операции/);
- view.app._instance.props.currency='USD';await settle();assert.doesNotMatch(text(view.container),/Доступные средства уменьшены/);assert.equal(view.state.bankPendingDebits,null);
- view.state.s.now={bank_pending_debits:'0.00'};await settle();assert.doesNotMatch(text(view.container),/Доступные средства уменьшены/);
+ view.state.s.now={closing:'115.00',reserved:'5.00',available:'90.00',bank_pending_debits:'20.00'};await settle();assert.equal(view.state.available,9000);assert.equal(view.state.bankPendingDebits,2000);
+ view.app._instance.props.currency='USD';await settle();assert.equal(view.state.bankPendingDebits,null);
+ view.state.s.now={bank_pending_debits:'0.00'};await settle();assert.equal(view.state.bankPendingDebits,0);
 });
 
 test('partial summary, conservative hold and separate interest status are available in Uzbek',async t=>{

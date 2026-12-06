@@ -5,7 +5,7 @@ export default {
  'Закрыть оплаченные по выпискам': 'Ko‘chirmalar bo‘yicha to‘langanlarni yopish',
  'Проверяются все подтверждённые выписки компании: банк уже списал деньги, а утверждённая заявка ещё ждёт оплаты. Однозначные пары закрываются одним подтверждением, спорные выбираются вручную.':
   'Kompaniyaning barcha tasdiqlangan ko‘chirmalari tekshiriladi: bank pulni allaqachon yechgan, tasdiqlangan ariza esa hali to‘lovni kutmoqda. Bir qiymatli juftliklar bitta tasdiq bilan yopiladi, munozaralilari qo‘lda tanlanadi.',
- 'Проверить выписки компании': 'Kompaniya ko‘chirmalarini tekshirish',
+ 'Найти оплаченные заявки': 'Toʻlangan arizalarni topish',
  'Проверить выписки заново': 'Ko‘chirmalarni qayta tekshirish',
  'Не закрыта {number}:': '{number} yopilmadi:',
  'Закрывает заявки расчётный бухгалтер. Здесь видно, какие заявки ждут переноса операций и что уже привязано.':

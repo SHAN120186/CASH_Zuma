@@ -1,4 +1,5 @@
 <script setup>
+import MonthlyReceipts from './overview/MonthlyReceipts.vue';
 import {ref,shallowRef,computed,onMounted,onUnmounted,nextTick,watch} from 'vue';
 import {lazyPage} from './lazyPage.js';
 const lazySection = loader => lazyPage(loader, {reload: refreshVersion});
@@ -770,17 +771,17 @@ onMounted(async()=>{const epoch=companyEpoch;try{const r=await api('/api/me');if
        <StatementPeriod v-if="canCompareBank && bankDraft" :key="`statement-period-${companyId}-${bankDraft?.id || 0}`" :draft="bankDraft" :api="api" :company-id="companyId" :accounts="boot.accounts" :currency="bankDraft.account.currency" :today="boot.today" :refresh="homeRefresh" @open-request="openRequest"/>
       </template>
      </BankStatements>
-     <details v-if="(canCompareBank && !bankDraft) || canViewDailyReconciliation" class="card ledger-reports">
-      <summary class="card-h">{{tx('Сверка по дням и периодам')}}</summary>
-     <StatementPeriod v-if="canCompareBank && !bankDraft" :key="`statement-period-${companyId}`" :api="api" :company-id="companyId" :accounts="boot.accounts" :currency="currency" :today="boot.today" :refresh="homeRefresh" @open-request="openRequest"/>
-     <DailyReconciliation v-if="canViewDailyReconciliation" :key="`reconciliation-${companyId}`" :api="api" :company-id="companyId" :currency="currency" :today="boot.today" :refresh="homeRefresh" @open-request="openRequest"/>
-     </details>
      <label v-if="user.holding_role==='admin'" class="sub"><input type="checkbox" v-model="showDeletedOperations" @change="listPage=1;load()"> {{tx('Показать удалённые операции')}}</label>
      <PeriodFilter :key="page" :date-from="dateFrom" :date-to="dateTo" @apply="applyPeriod"><label class="search"><AppIcon name="search"/><input v-model="search" @input="queueSearch" :placeholder="tx('Поиск: контрагент, статья, документ')" :aria-label="tx('Поиск операции')"></label><div class="grow actions"><a v-if="has('download')" class="button secondary" :href="companyUrl('/api/export/ledger.csv')"><AppIcon name="download"/> CSV</a><button v-if="has('write')&&user.role!=='cashier'" @click="transaction()"><AppIcon name="plus"/> {{tx('Новая операция')}}</button></div></PeriodFilter>
      <div v-if="visibleRows.length" class="table-card rsp-wrap"><table class="rsp"><thead><tr><th>{{tx('Дата / документ')}}</th><th>{{tx('Операция')}}</th><th>{{tx('Контрагент / статья')}}</th><th>{{tx('Счёт')}}</th><th class="num">{{tx('Сумма')}}</th><th>{{tx('Документы')}}</th><th></th></tr></thead><tbody>
       <tr v-for="r in visibleRows" :key="r.id"><td :data-l="tx('Дата')">{{r.date}}<small>{{r.reference}}</small></td><td :data-l="tx('Операция')"><span class="pill" :class="{in:'good',out:'bad',transfer:'plan'}[r.kind]">{{{in:tx('Поступление'),out:tx('Расход'),transfer:tx('Перевод')}[r.kind]}}</span><small v-if="r.deleted">{{tx('Удалена')}}</small><small v-if="r.reversed||r.reversal_of">{{tx('Сторно')}}</small></td><td :data-l="tx('Контрагент')">{{r.counterparty||tx('Между своими счетами')}}<small>{{r.category}}</small></td><td :data-l="tx('Счёт')">{{r.account}}<template v-if="r.to_account"> → {{r.to_account}}</template></td><td class="num" :data-l="tx('Сумма')"><b :class="{pos:r.kind==='in'}">{{r.kind==='in'?'+':r.kind==='out'?'−':''}}{{money(r.amount)}}</b> {{r.currency}}</td><td :data-l="tx('Документы')"><button class="secondary tiny" @click="docs(r)"><AppIcon name="file"/> {{tx('Документы')}}</button></td><td data-l=""><button v-if="r.can_edit&&user.holding_role==='admin'" class="secondary tiny" @click="editOperation(r)">{{tx('Изменить')}}</button><button v-if="has('budget')&&r.can_reverse!==false&&!r.deleted&&!r.reversed&&!r.reversal_of" class="ghost tiny" @click="reverse(r)">{{tx('Сторно')}}</button><button v-if="r.can_delete&&user.holding_role==='admin'" class="ghost tiny" @click="deleteOperation(r)">{{tx('Удалить')}}</button></td></tr>
      </tbody></table></div>
      <section v-else-if="!busy" class="empty-state card"><div class="empty-icon" aria-hidden="true"><AppIcon name="ledger"/></div><h2>{{search?tx('Ничего не найдено'):tx('Пока нет операций в {currency}',{currency})}}</h2><p>{{search?tx('Попробуйте другой запрос или сбросьте поиск.'):!has('write')?tx('Операции появятся после первых поступлений, расходов или переводов по вашим счетам.'):currentAccounts.length?tx('Добавьте поступление, расход или перевод между счетами.'):tx('Сначала добавьте счёт в этой валюте и укажите начальный остаток.')}}</p><div class="actions"><button v-if="search" class="secondary" @click="search=''">{{tx('Сбросить поиск')}}</button><button v-else-if="has('write')" @click="currentAccounts.length?transaction():go('accounts')">{{currentAccounts.length?tx('Новая операция'):tx('Перейти к счетам')}}</button><button v-if="!search" v-for="c in otherCurrencies" :key="c" class="secondary" @click="switchCurrency(c)">{{tx('Показать {currency}',{currency:c})}}</button></div></section>
+     <details v-if="(canCompareBank && !bankDraft) || canViewDailyReconciliation" class="card ledger-reports">
+      <summary class="card-h">{{tx('Сверка и отчёты по выпискам')}}</summary>
+     <StatementPeriod v-if="canCompareBank && !bankDraft" :key="`statement-period-${companyId}`" :api="api" :company-id="companyId" :accounts="boot.accounts" :currency="currency" :today="boot.today" :refresh="homeRefresh" @open-request="openRequest"/>
+     <DailyReconciliation v-if="canViewDailyReconciliation" :key="`reconciliation-${companyId}`" :api="api" :company-id="companyId" :currency="currency" :today="boot.today" :refresh="homeRefresh" @open-request="openRequest"/>
+     </details>
     </template>
 
     <!-- Заявки -->
@@ -811,6 +812,8 @@ onMounted(async()=>{const epoch=companyEpoch;try{const r=await api('/api/me');if
 
     <!-- Календарь -->
     <template v-if="page==='calendar'&&dash">
+     <MonthlyReceipts v-if="has('ledger')" :key="`${companyId}:${currency}`" :api="api" :currency="currency" :today="boot.today" />
+     <h2>{{tx('Прогноз поступлений и платежей')}}</h2>
      <div class="tb"><select v-model="scenario" :aria-label="tx('Сценарий')"><option value="approved">{{tx('Сценарий: утверждённые оплаты')}}</option><option value="all">{{tx('Сценарий: с заявками на согласовании')}}</option></select><div class="seg" role="group" :aria-label="tx('Период')"><button v-for="d in [7,30,90]" :key="d" :class="{on:days===d}" :aria-pressed="days===d" @click="days=d;load()">{{tx('{n} дн.',{n:d})}}</button></div><select v-model="calendarOrder" :aria-label="tx('Сортировка по дате')"><option value="asc">{{tx('Сначала ближайшие')}}</option><option value="desc">{{tx('Сначала поздние')}}</option></select><div class="grow actions"><button v-if="canPlanReceipt" @click="receipt"><AppIcon name="plus"/> {{tx('План поступления')}}</button></div></div>
      <div v-if="calTiles" class="sumrow">
       <div class="card tile"><div class="k">{{tx('Поступления')}}</div><div class="v num" :class="{pos:calTiles.inc>0}" :title="(calTiles.inc>0?'+':'')+moneyTitle(calTiles.inc.toFixed(2))">{{calTiles.inc>0?'+':''}}{{moneyShort(calTiles.inc.toFixed(2))}}<small>{{currency}}</small></div><div class="d"><span class="num">{{calTiles.inc>0?'+':''}}{{money(calTiles.inc.toFixed(2))}} {{currency}}</span> · {{tx('за выбранный период')}}</div></div>
@@ -821,7 +824,7 @@ onMounted(async()=>{const epoch=companyEpoch;try{const r=await api('/api/me');if
      <div class="table-card calendar-table-wrap"><table class="calendar-table"><thead><tr>
       <th><button class="ghost tiny" style="font-weight:800;color:var(--em)" @click="calendarOrder=calendarOrder==='asc'?'desc':'asc'" :aria-label="tx('Сменить порядок по дате')">{{tx('Дата')}} {{calendarOrder==='asc'?'↑':'↓'}}</button></th><th>{{tx('События')}}</th><th class="num">{{tx('На начало дня')}}</th><th class="num">{{tx('Поступления')}}</th><th class="num">{{tx('Платежи')}}</th><th class="num">{{tx('Остаток')}}</th><th>{{tx('Примечание')}}</th><th>{{tx('Действия')}}</th>
      </tr></thead><tbody v-for="d in sortedForecast" :key="d.date">
-      <tr v-for="(e,i) in d.events.length?d.events:[null]" :key="e?e.kind+':'+e.id:'empty'" :class="{risk:d.risk,'calendar-selected':e?.kind==='in'&&modal?.inlineDay===d.date&&modal?.receiptId===e.id}">
+      <tr v-for="(e,i) in d.events.length?d.events:[null]" :key="e?e.kind+':'+e.id:'empty'" :class="{'calendar-selected':e?.kind==='in'&&modal?.inlineDay===d.date&&modal?.receiptId===e.id}">
        <td v-if="i===0" :rowspan="Math.max(1,d.events.length)" class="calendar-day">{{d.date}}</td>
        <td class="calendar-event"><template v-if="e">{{e.kind==='in'?'↓':e.kind==='pending'?'◌':'↑'}} {{e.name}}<small v-if="hasCashFundingFee(e)">{{tx('Включая комиссию {amount}',{amount:money(e.cash_funding_fee)+' '+currency})}}</small><small v-if="e.inn">{{tx('ИНН')}} {{e.inn}}</small><small v-if="e.kind==='pending'">{{tx('на согласовании')}}</small><small v-if="e.priority&&e.priority!=='normal'">{{tx(priorities[e.priority])}}</small><small v-if="e.overdue">{{tx('просрочка')}} · {{e.date||d.date}}</small></template><span v-else class="muted">{{tx('Событий нет')}}</span></td>
        <td v-if="i===0" :rowspan="Math.max(1,d.events.length)" class="num calendar-day">{{money(d.opening)}}</td>

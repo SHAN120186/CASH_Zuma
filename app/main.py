@@ -887,7 +887,7 @@ def delete_receipt(id:int,request:Request,version:int=Query(ge=1)):
         return {'id':r.id,'version':r.version,'status':r.status}
 
 @app.get('/api/ledger')
-def ledger_list(request:Request,include_deleted:bool=False,date_from:Optional[date]=None,date_to:Optional[date]=None,currency:Optional[Literal['UZS','USD','EUR']]=None,q:str='',page:int=Query(1,ge=1),page_size:int=Query(10,ge=1,le=100),paginated:bool=False):
+def ledger_list(request:Request,include_deleted:bool=False,date_from:Optional[date]=None,date_to:Optional[date]=None,currency:Optional[Literal['UZS','USD','EUR']]=None,q:str='',page:int=Query(1,ge=1),page_size:int=Query(10,ge=1,le=100),paginated:bool=False,kind:Optional[Literal['in','out','transfer']]=None):
     with unit() as s:
         u,_=session_user(s,request,'ledger')
         if include_deleted and u.role!='admin':raise HTTPException(403,'Удалённые операции доступны администратору холдинга.')
@@ -906,6 +906,7 @@ def ledger_list(request:Request,include_deleted:bool=False,date_from:Optional[da
             target=aliased(Account)
             query=query.outerjoin(target,target.id==Ledger.to_account_id).where(or_(Account.kind.in_(sorted(channels)),target.kind.in_(sorted(channels))))
         if currency:query=query.where(Account.currency==currency)
+        if kind:query=query.where(Ledger.kind==kind)
         if date_from:query=query.where(Ledger.date>=date_from)
         if date_to:query=query.where(Ledger.date<=date_to)
         if q:query=query.where(or_(Ledger.counterparty.ilike('%'+q+'%'),Ledger.reference.ilike('%'+q+'%'),Ledger.note.ilike('%'+q+'%'),Account.name.ilike('%'+q+'%'),Category.name.ilike('%'+q+'%')))
