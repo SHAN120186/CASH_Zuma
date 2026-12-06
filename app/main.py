@@ -108,7 +108,8 @@ def database_failure(exc):
 def retry_requests_read(handler):
     @wraps(handler)
     def read(*args, **kwargs):
-        for delay in (0.25, 0.75):
+        # Give a waking compute time to accept connections, while bounding read retries.
+        for delay in (0.25, 0.75, 5, 15):
             try:
                 return handler(*args, **kwargs)
             except OperationalError as exc:

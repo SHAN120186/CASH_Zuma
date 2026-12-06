@@ -36,6 +36,15 @@ class RequestReadRetryTests(unittest.TestCase):
         pause.assert_called_once_with(0.25)
         self.assertEqual(calls, ['read', 'read'])
 
+    def test_read_retries_have_a_fixed_limit(self):
+        @retry_requests_read
+        def read():
+            raise error('connection timed out')
+
+        with patch('app.main.sleep') as pause, self.assertRaises(OperationalError):
+            read()
+        self.assertEqual([call.args[0] for call in pause.call_args_list], [0.25, 0.75, 5, 15])
+
     def test_authentication_is_not_retried_and_raw_diagnostic_is_not_returned(self):
         failure = error('password authentication failed for user sensitive-name', '28P01')
         self.assertEqual(database_failure(failure), ('28P01', 'authentication'))
