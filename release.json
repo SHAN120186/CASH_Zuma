@@ -1,7 +1,8 @@
 {
-  "version": "2.48.5",
+  "version": "2.48.6",
   "date": "2026-12-06",
   "changes": [
+    "Список заявок повторяет запрос на чтение при кратком сбое подключения к базе.",
     "В календаре добавлены остаток на конец дня и карточки итогов месяца.",
     "В календаре за прошедший месяц поступления и расходы показаны в отдельных колонках. Возвращены остатки на начало месяца и каждого дня.",
     "Календарь показывает факт или прогноз за выбранный месяц, суммы с разделителями и краткую запись крупных сумм. Скрытые счета убраны с экрана «Банк и касса».",
@@ -227,6 +228,7 @@
     "Длинные названия файлов и кнопки выбора шаблона переносятся на узком экране. В ТЭО дата архива отдельно обозначена и не подменяет начало финансового прогноза."
   ],
   "changes_uz": [
+    "Bazaga ulanish vaqtincha uzilsa, arizalar ro‘yxati qayta so‘raladi.",
     "Kalendarga kun oxiridagi qoldiq va oy yakunlari kartochkalari qo‘shildi.",
     "O‘tgan oy kalendarida tushum va xarajatlar alohida ustunlarda. Oy va har kun boshidagi qoldiqlar ko‘rsatiladi.",
     "Kalendarda tanlangan oyning haqiqiy operatsiyalari yoki prognozi ko‘rsatiladi. Yashirin hisoblar «Bank va kassa» ekranidan olib tashlandi.",

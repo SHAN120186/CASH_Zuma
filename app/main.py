@@ -5,6 +5,8 @@ from datetime import date, timedelta
 import datetime as dt
 from typing import Literal, Optional
 from contextlib import asynccontextmanager
+from functools import wraps
+from time import sleep
 from fastapi import FastAPI, Request, Response, HTTPException, Query
 from fastapi.exceptions import RequestValidationError
 from fastapi.encoders import jsonable_encoder
@@ -83,9 +85,52 @@ async def duplicate(request,exc):
 @app.exception_handler(StaleDataError)
 async def stale_document(request,exc):
     return JSONResponse({'detail':'Документ изменён другим пользователем. Обновите данные и повторно проверьте действие.'},status_code=409)
+def database_failure(exc):
+    driver_error = exc.orig
+    code = getattr(driver_error, 'sqlstate', None)
+    state = code if isinstance(code, str) and re.fullmatch(r'[A-Z0-9]{5}', code) else None
+    message = str(driver_error).lower()
+    category = 'operational'
+    for label, signals in (
+        ('dns', ('could not translate host name', 'getaddrinfo')),
+        ('authentication', ('password authentication failed', 'authentication failed')),
+        ('timeout', ('timeout expired', 'timed out')),
+        ('closed_connection', ('connection is closed', 'closed the connection unexpectedly', 'eof detected')),
+        ('tls', ('certificate verify failed', 'ssl error', 'tls error')),
+        ('connection_refused', ('connection refused',)),
+    ):
+        if any(signal in message for signal in signals):
+            category = label
+            break
+    return state, category
+
+
+def retry_requests_read(handler):
+    @wraps(handler)
+    def read(*args, **kwargs):
+        for delay in (0.25, 0.75):
+            try:
+                return handler(*args, **kwargs)
+            except OperationalError as exc:
+                state, category = database_failure(exc)
+                transient = exc.connection_invalidated or (
+                    state is not None and (state.startswith('08') or state in {'57P01', '57P02', '57P03'})
+                ) or (state is None and category in {'timeout', 'closed_connection', 'connection_refused', 'dns'})
+                if not transient or category == 'authentication':
+                    raise
+                logging.warning('Retrying requests read: sqlstate=%s category=%s invalidated=%s',
+                                state or '-', category, exc.connection_invalidated)
+                sleep(delay)
+        return handler(*args, **kwargs)
+    return read
+
+
 @app.exception_handler(OperationalError)
 async def busy(request,exc):
-    logging.error('Database operation failed: %s',type(exc).__name__)
+    state, category = database_failure(exc)
+    route = getattr(request.scope.get('route'), 'path', 'unknown')
+    logging.error('Database operation failed: method=%s route=%s sqlstate=%s category=%s invalidated=%s',
+                  request.method, route, state or '-', category, exc.connection_invalidated)
     return JSONResponse({'detail':'База данных временно недоступна. Повторите запрос; не создавайте дубликат документа.'},status_code=503)
 @app.get('/')
 def index():return FileResponse(ROOT/'app'/'static'/'erp'/'index.html')
@@ -551,6 +596,7 @@ def save_reserve(data:ReserveIn,request:Request):
         row.value=str(n);log(s,u,'Изменён минимальный резерв','setting',key,money(n));return {'ok':True}
 
 @app.get('/api/requests')
+@retry_requests_read
 def requests_list(request:Request,date_from:Optional[date]=None,date_to:Optional[date]=None,currency:Optional[Literal['UZS','USD','EUR']]=None,q:str='',state:str='',page:int=Query(1,ge=1),page_size:int=Query(10,ge=1,le=100),paginated:bool=False,archive:Literal['all','active','archived']='all'):
     with unit() as s:
         u,_=session_user(s,request)
