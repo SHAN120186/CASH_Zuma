@@ -1,7 +1,8 @@
 {
-  "version": "2.48.2",
+  "version": "2.48.3",
   "date": "2026-12-06",
   "changes": [
+    "Календарь показывает факт или прогноз за выбранный месяц, суммы с разделителями и краткую запись крупных сумм. Скрытые счета убраны с экрана «Банк и касса».",
     "Банковские выписки без расхождений обрабатываются при загрузке. В календаре можно выбрать любой месяц и посмотреть проведённые поступления.",
     "В журнал операций можно прикреплять PDF и изображения размером до 10 МБ.",
     "«Сменить банк» в заявке на получение наличных. Когда старый банк закрыт и его карточка скрыта, финансовый директор, директор или администратор меняет банк, с которого уйдут деньги, пока они не сняты. Сумма, касса и комиссия не меняются, согласование заявки сохраняется, изменение записывается в историю заявки. Защита: если в выписке старого банка уже есть такое списание, банк не меняется — одни и те же наличные не учтутся дважды.",
@@ -224,6 +225,7 @@
     "Длинные названия файлов и кнопки выбора шаблона переносятся на узком экране. В ТЭО дата архива отдельно обозначена и не подменяет начало финансового прогноза."
   ],
   "changes_uz": [
+    "Kalendarda tanlangan oyning haqiqiy operatsiyalari yoki prognozi ko‘rsatiladi. Yashirin hisoblar «Bank va kassa» ekranidan olib tashlandi.",
     "Tafovutsiz bank ko‘chirmalari yuklanganda o‘tkaziladi. Kalendarda istalgan oyni tanlab, o‘tkazilgan tushumlarni ko‘rish mumkin.",
     "Operatsiyalar jurnaliga 10 MB gacha boʻlgan PDF fayllar va rasmlarni biriktirish mumkin.",
     "Naqd pul olish arizasida «Bankni almashtirish». Eski bank yopilib, kartochkasi yashirilganda, moliya direktori, direktor yoki administrator pul hali yechilmagan bo‘lsa, pul chiqadigan bankni almashtiradi. Summa, kassa va komissiya o‘zgarmaydi, arizaning kelishuvi saqlanadi, o‘zgarish ariza tarixiga yoziladi. Himoya: eski bank ko‘chirmasida shunday yechib olish allaqachon bo‘lsa, bank almashtirilmaydi — bir xil naqd pul ikki marta hisobga olinmaydi.",

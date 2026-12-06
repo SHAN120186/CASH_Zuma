@@ -525,6 +525,15 @@ class SiteTests(unittest.TestCase):
         self.assertEqual(c.post('/api/logout',json={},headers={'Authorization':'Bearer '+token}).status_code,200)
         self.assertEqual(c.get('/api/me',headers={'Authorization':'Bearer '+token}).status_code,401);c.close()
 
+    def test_dashboard_calendar_reports_history_and_forecasts_through_selected_month(self):
+        for month, expected in (('2026-08', 200), ('2026-10', 200), ('2026-13', 422), ('2028-01', 422)):
+            response = self.client.get('/api/dashboard', headers=self.h, params={'month': month})
+            self.assertEqual(response.status_code, expected, response.text)
+            if month == '2026-08':
+                self.assertEqual(response.json(), {'history_only': True})
+            if month == '2026-10':
+                self.assertIn('2026-10-31', response.text)
+
     def test_calendar_ledger_filters_incoming_operations_by_month(self):
         with unit(True) as session:
             creator_id = session.scalar(select(User.id).where(User.username == 'admin'))

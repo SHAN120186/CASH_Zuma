@@ -1,4 +1,9 @@
 export default {
+  "Месяц календаря": "Kalendar oyi",
+  "Поступления и выплаты за месяц": "Oylik tushum va to‘lovlar",
+  "За выбранный месяц в журнале нет операций.": "Tanlangan oyda jurnalda operatsiyalar yo‘q.",
+  "Месяц завершён. Показаны проведённые операции из журнала.": "Oy yakunlangan. Jurnalda o‘tkazilgan operatsiyalar ko‘rsatilgan.",
+
   'Загрузить и обработать выписку': 'Ko‘chirmani yuklash va qayta ishlash',
   'Форматы XLSX, XLS и HTML. Выписка без расхождений проводится автоматически. Спорные строки можно открыть отдельно.': 'XLSX, XLS va HTML formatlari. Tafovutsiz ko‘chirma avtomatik o‘tkaziladi. Bahsli satrlarni alohida ochish mumkin.',
   "Поступления за месяц": "Oy bo‘yicha tushumlar",

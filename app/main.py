@@ -321,10 +321,26 @@ def remember_counterparty(s,name,inn=''):
     if not s.scalar(existing):s.add(Counterparty(name=name,inn=inn))
 
 @app.get('/api/dashboard')
-def get_dashboard(request:Request,currency:Literal['UZS','USD','EUR']='UZS',days:int=30):
+def get_dashboard(request:Request,currency:Literal['UZS','USD','EUR']='UZS',days:int=30,month:Optional[str]=None):
     if days not in (7,30,90):raise HTTPException(422,'Период: 7, 30 или 90 дней.')
     with unit() as s:
-        session_user(s,request,('view','overview','calendar'));return dashboard(s,currency,days)
+        session_user(s, request, ('view', 'overview', 'calendar'))
+        if month is None:
+            return dashboard(s, currency, days)
+        current = today()
+        try:
+            if not re.fullmatch(r'\d{4}-(0[1-9]|1[0-2])', month):
+                raise ValueError
+            first = date.fromisoformat(month + '-01')
+            last = (first.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+        except (ValueError, OverflowError):
+            raise HTTPException(422, 'Укажите месяц в формате ГГГГ-ММ.') from None
+        if last < current:
+            return {'history_only': True}
+        horizon = (last-current).days+1
+        if horizon > 400:
+            raise HTTPException(422, 'Прогноз доступен не более чем на 12 месяцев вперёд.')
+        return dashboard(s, currency, horizon)
 
 @app.get('/api/accounts')
 def accounts(request:Request,archived:bool=False,include_statement_balance:bool=False):
@@ -887,7 +903,7 @@ def delete_receipt(id:int,request:Request,version:int=Query(ge=1)):
         return {'id':r.id,'version':r.version,'status':r.status}
 
 @app.get('/api/ledger')
-def ledger_list(request:Request,include_deleted:bool=False,date_from:Optional[date]=None,date_to:Optional[date]=None,currency:Optional[Literal['UZS','USD','EUR']]=None,q:str='',page:int=Query(1,ge=1),page_size:int=Query(10,ge=1,le=100),paginated:bool=False,kind:Optional[Literal['in','out','transfer']]=None):
+def ledger_list(request:Request,include_deleted:bool=False,date_from:Optional[date]=None,date_to:Optional[date]=None,currency:Optional[Literal['UZS','USD','EUR']]=None,q:str='',page:int=Query(1,ge=1),page_size:int=Query(10,ge=1,le=100),paginated:bool=False,kind:Optional[Literal['in','out','transfer','flow']]=None):
     with unit() as s:
         u,_=session_user(s,request,'ledger')
         if include_deleted and u.role!='admin':raise HTTPException(403,'Удалённые операции доступны администратору холдинга.')
@@ -906,7 +922,8 @@ def ledger_list(request:Request,include_deleted:bool=False,date_from:Optional[da
             target=aliased(Account)
             query=query.outerjoin(target,target.id==Ledger.to_account_id).where(or_(Account.kind.in_(sorted(channels)),target.kind.in_(sorted(channels))))
         if currency:query=query.where(Account.currency==currency)
-        if kind:query=query.where(Ledger.kind==kind)
+        if kind == 'flow': query = query.where(Ledger.kind.in_(('in', 'out')))
+        elif kind: query = query.where(Ledger.kind == kind)
         if date_from:query=query.where(Ledger.date>=date_from)
         if date_to:query=query.where(Ledger.date<=date_to)
         if q:query=query.where(or_(Ledger.counterparty.ilike('%'+q+'%'),Ledger.reference.ilike('%'+q+'%'),Ledger.note.ilike('%'+q+'%'),Account.name.ilike('%'+q+'%'),Category.name.ilike('%'+q+'%')))
