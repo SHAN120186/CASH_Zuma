@@ -1,4 +1,7 @@
 export default {
+  'Движение денег за месяц': 'Oylik pul harakati',
+  'Банк или касса': 'Bank yoki kassa',
+  'Остаток на начало месяца': 'Oy boshidagi qoldiq',
   "Месяц календаря": "Kalendar oyi",
   "Поступления и выплаты за месяц": "Oylik tushum va to‘lovlar",
   "За выбранный месяц в журнале нет операций.": "Tanlangan oyda jurnalda operatsiyalar yo‘q.",

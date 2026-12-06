@@ -1,7 +1,8 @@
 {
-  "version": "2.48.3",
+  "version": "2.48.4",
   "date": "2026-12-06",
   "changes": [
+    "В календаре за прошедший месяц поступления и расходы показаны в отдельных колонках. Возвращены остатки на начало месяца и каждого дня.",
     "Календарь показывает факт или прогноз за выбранный месяц, суммы с разделителями и краткую запись крупных сумм. Скрытые счета убраны с экрана «Банк и касса».",
     "Банковские выписки без расхождений обрабатываются при загрузке. В календаре можно выбрать любой месяц и посмотреть проведённые поступления.",
     "В журнал операций можно прикреплять PDF и изображения размером до 10 МБ.",
@@ -225,6 +226,7 @@
     "Длинные названия файлов и кнопки выбора шаблона переносятся на узком экране. В ТЭО дата архива отдельно обозначена и не подменяет начало финансового прогноза."
   ],
   "changes_uz": [
+    "O‘tgan oy kalendarida tushum va xarajatlar alohida ustunlarda. Oy va har kun boshidagi qoldiqlar ko‘rsatiladi.",
     "Kalendarda tanlangan oyning haqiqiy operatsiyalari yoki prognozi ko‘rsatiladi. Yashirin hisoblar «Bank va kassa» ekranidan olib tashlandi.",
     "Tafovutsiz bank ko‘chirmalari yuklanganda o‘tkaziladi. Kalendarda istalgan oyni tanlab, o‘tkazilgan tushumlarni ko‘rish mumkin.",
     "Operatsiyalar jurnaliga 10 MB gacha boʻlgan PDF fayllar va rasmlarni biriktirish mumkin.",

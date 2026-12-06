@@ -530,7 +530,8 @@ class SiteTests(unittest.TestCase):
             response = self.client.get('/api/dashboard', headers=self.h, params={'month': month})
             self.assertEqual(response.status_code, expected, response.text)
             if month == '2026-08':
-                self.assertEqual(response.json(), {'history_only': True})
+                self.assertTrue(response.json()['history_only'])
+                self.assertEqual(response.json()['opening_by_day']['2026-08-01'], '0.00')
             if month == '2026-10':
                 self.assertIn('2026-10-31', response.text)
 

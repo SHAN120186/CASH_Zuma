@@ -324,7 +324,7 @@ def remember_counterparty(s,name,inn=''):
 def get_dashboard(request:Request,currency:Literal['UZS','USD','EUR']='UZS',days:int=30,month:Optional[str]=None):
     if days not in (7,30,90):raise HTTPException(422,'Период: 7, 30 или 90 дней.')
     with unit() as s:
-        session_user(s, request, ('view', 'overview', 'calendar'))
+        user, _ = session_user(s, request, ('view', 'overview', 'calendar'))
         if month is None:
             return dashboard(s, currency, days)
         current = today()
@@ -336,7 +336,44 @@ def get_dashboard(request:Request,currency:Literal['UZS','USD','EUR']='UZS',days
         except (ValueError, OverflowError):
             raise HTTPException(422, 'Укажите месяц в формате ГГГГ-ММ.') from None
         if last < current:
-            return {'history_only': True}
+            response = {'history_only': True, 'month': month}
+            permissions = perms_of(user)
+            if 'ledger' not in permissions:
+                return response
+            channels = payment_channels(permissions)
+            accounts = list(s.scalars(select(Account).where(Account.currency == currency)))
+            if 'view' not in permissions and channels:
+                accounts = [account for account in accounts if account.kind in channels]
+            ids = {account.id for account in accounts}
+            balance = sum(batch_account_balances(s, accounts, first-timedelta(days=1)).values())
+            openings = {}
+            for account in accounts:
+                if first <= account.opening_date <= last:
+                    openings[account.opening_date] = openings.get(account.opening_date, 0) + account.opening
+            changes = {}
+            if ids:
+                opening_dates = {account.id: account.opening_date for account in accounts}
+                movements = s.execute(select(Ledger.date, Ledger.account_id, Ledger.to_account_id,
+                                             Ledger.kind, Ledger.amount).where(
+                    Ledger.date.between(first, last),
+                    or_(Ledger.account_id.in_(ids), Ledger.to_account_id.in_(ids)),
+                ))
+                for day, source, target, kind, amount in movements:
+                    change = 0
+                    if source in ids and day >= opening_dates[source]:
+                        change += amount if kind == 'in' else -amount
+                    if target in ids and day >= opening_dates[target]:
+                        change += amount
+                    changes[day] = changes.get(day, 0) + change
+            opening_by_day = {}
+            day = first
+            while day <= last:
+                balance += openings.get(day, 0)
+                opening_by_day[str(day)] = money(balance)
+                balance += changes.get(day, 0)
+                day += timedelta(days=1)
+            response['opening_by_day'] = opening_by_day
+            return response
         horizon = (last-current).days+1
         if horizon > 400:
             raise HTTPException(422, 'Прогноз доступен не более чем на 12 месяцев вперёд.')
