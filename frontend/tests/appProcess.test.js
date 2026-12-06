@@ -803,7 +803,7 @@ test('accepted saved statement clears cached Cash Flow before returning to the s
   assert.match(text(view.container),/STALE-SYNTHETIC-FACT/);
   await view.state.go('ledger');await settle();
   const child=mountedComponent(view.app._instance.subTree,bankStatementsComponent);assert.ok(child);
-  await child.setupState.resumeSaved({id:7,status:'preview',account});await settle();await child.setupState.confirmAndPost({target:{checked:true}});await settle();
+  await child.setupState.resumeSaved({id:7,status:'preview',account});await settle();await (child.setupState.accountConfirmed=true,child.setupState.postStatement());await settle();
   const opening=view.state.go('report');await settle();
   assert.equal(mountedComponent(view.app._instance.subTree,reportComponent),null);assert.doesNotMatch(text(view.container),/STALE-SYNTHETIC-FACT/);
   waiting.resolve(fail?{ok:false,status:503,json:async()=>({detail:'Synthetic report unavailable'})}:{ok:true,status:200,json:async()=>report('FRESH-SYNTHETIC-FACT','40.00')});

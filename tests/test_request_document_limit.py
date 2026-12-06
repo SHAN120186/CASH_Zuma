@@ -71,10 +71,23 @@ class RequestDocumentLimitTests(base.SiteTests):
             content=b'%PDF-'+b'x'*(size-5)
             result=self.upload(rid,'other',content=content,name=f'synthetic-{size}.pdf')
             self.assertEqual(result.status_code,expected,result.text)
-        # The separate ledger-document endpoint must retain its existing 5 MiB limit.
-        result=self.client.post('/api/ledger/1/document',content=b'%PDF-'+b'x'*(5*1024*1024),
-                                headers={**self.h,'X-Filename':'synthetic.pdf'})
-        self.assertEqual(result.status_code,413,result.text)
+
+    def test_ledger_pdf_upload_and_download_at_ten_mebibytes(self):
+        entry = self.ledger()
+        self.assertEqual(entry.status_code, 200, entry.text)
+        url = f"/api/ledger/{entry.json()['id']}/document"
+        headers = {**self.h, 'X-Filename': 'synthetic.pdf'}
+        limit = 10 * 1024 * 1024
+        for size in (5 * 1024 * 1024 + 1, limit):
+            content = b'%PDF-' + b'x' * (size - 5)
+            uploaded = self.client.post(url, content=content, headers=headers)
+            self.assertEqual(uploaded.status_code, 200, uploaded.text)
+            downloaded = self.client.get(uploaded.json()['url'], headers=self.h)
+            self.assertEqual(downloaded.status_code, 200)
+            self.assertEqual(downloaded.headers['content-type'], 'application/pdf')
+            self.assertEqual(downloaded.content, content)
+        rejected = self.client.post(url, content=content+b'x', headers=headers)
+        self.assertEqual(rejected.status_code, 413, rejected.text)
 
     def test_large_compressed_xlsx_upload_download_and_retry_are_exactly_once(self):
         content=self.compressed_office('.xlsx',101)

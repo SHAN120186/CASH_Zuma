@@ -399,10 +399,9 @@ const signedLedger = t => (t.kind === 'out' ? -1 : t.kind === 'in' ? 1 : 0) * (t
    <button v-if="has('ledger')" type="button" class="secondary tiny" @click="emit('go', 'ledger')">{{tx('Перейти к операциям')}}</button>
    <button v-else type="button" class="secondary tiny" @click="emit('go', 'accounts')">{{tx('Перейти к счетам')}}</button>
   </div>
-  <p v-if="!requestsOnly && bankPendingDebits!==null && bankPendingDebits>0" class="ov-reconciliation-warning" role="status">{{tx('Доступные средства уменьшены на {amount} {currency} банковских списаний на проверке. Факт отражает только проведённые операции; полная сверка с банком не завершена.',{amount:formatCents(bankPendingDebits,currency),currency})}}</p>
   <div v-if="!requestsOnly" class="ov-top">
    <BalanceCard class="ov-main" :state="balanceState" :error="s.errors.now" :company="company?.name || ''" :as-of="s.now?.day || today"
-    :currency="currency" :available="available" :on-accounts="onAccounts" :reserved="reserved" :change="change"
+    :currency="currency" :available="available" :on-accounts="onAccounts" :reserved="reserved" :pending-debits="bankPendingDebits" :change="change"
     :history="s.history" :history-deferred="!detailsRequested" :history-note="s.errors.history ? tx('График не загрузился: {error}', {error: tx(s.errors.history)}) : s.errors.accounts ? tx('Счета не загрузились: {error}', {error: tx(s.errors.accounts)})
      : s.errors.archived ? tx('Архивные счета не загрузились, история остатка недоступна: {error}', {error: tx(s.errors.archived)}) : tx(s.historyNote)"
     :can-open-report="has('export')" :can-add-account="has('write')" :can-open-day="has('ledger')"
@@ -556,7 +555,7 @@ const signedLedger = t => (t.kind === 'out' ? -1 : t.kind === 'in' ? 1 : 0) * (t
 
    <section v-if="!requestsOnly && detailsRequested" class="panel" :class="showRequestPanels ? 'span-5' : 'span-12'" aria-labelledby="ov-pf-h">
     <header class="panel-h">
-     <h2 id="ov-pf-h">{{tx('План и факт месяца')}}</h2>
+     <h2 id="ov-pf-h">{{tx('План, факт и исполнение за месяц')}}</h2>
      <div class="seg" role="group" :aria-label="tx('Сценарий плана')">
       <button v-for="[k, l] in [['A',tx('А')],['B',tx('Б')],['V',tx('В')]]" :key="k" type="button" :class="{on: scenario === k}" :aria-pressed="scenario === k" @click="scenario = k">{{l}}</button>
      </div>

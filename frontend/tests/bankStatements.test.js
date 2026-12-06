@@ -231,9 +231,14 @@ test('one confirmation posts the signed preview for the selected bank account an
  assert.equal(confirmations.length,1);
  const confirmation=confirmations[0];
  assert.equal(confirmation.props.disabled,false);
+ const post=()=>find(view.container,n=>n.tag==='button'&&text(n)==='Провести выписку');
+ assert.equal(post().props.disabled,true);
  await confirmation.props.onChange({target:{checked:false}});
  assert.equal(calls.filter(([url])=>url.endsWith('/commit')).length,0);
- await confirmation.props.onChange({target:{checked:true}});
+ // 2.50.0: the tick confirms the account only; nothing is posted until the button is pressed.
+ await confirmation.props.onChange({target:{checked:true}});await settle();
+ assert.equal(calls.filter(([url])=>url.endsWith('/commit')).length,0);assert.equal(view.state.preview.id,7);
+ assert.equal(post().props.disabled,false);await post().props.onClick();
  await settle();const call=calls.find(([url])=>url.endsWith('/commit'));
  assert.deepEqual(JSON.parse(call[1].body),{confirm_account:true,confirm_currency:true,fee_category_id:null,preview_token:'snapshot-7'});
  assert.match(text(view.container),/Автоматически оплачено: 1/);assert.equal(view.state.preview,null);
@@ -244,7 +249,7 @@ test('a failed balance or unexpected scope cannot be confirmed, and no automatic
  const api=async(url)=>{if(url==='/api/bank-statements/reviews'||url==='/api/bank-statements/reprocess/batches')return {items:[]};if(url==='/api/bank-statements/settings')return {fee_category_id:null};if(url.includes('/preview?'))return {...statement,statement:{...statement.statement,balance_matches:false}};commits++;return {}};
  const view=mount(component,{api,companyId:1,accounts,canImport:true,canPost:true});t.after(view.unmount);await settle();
  view.state.accountId='21';view.state.currency='UZS';await settle();await view.state.upload(event());
- assert.equal(view.state.ready,false);await view.state.confirmAndPost({target:{checked:true}});assert.equal(commits,0);
+ assert.equal(view.state.ready,false);await (view.state.accountConfirmed=true,view.state.postStatement());assert.equal(commits,0);
  assert.match(text(view.container),/не подтверждены/);
 });
 
@@ -255,8 +260,8 @@ test('uncertain commit result blocks duplicate submission and old company replie
  view.state.accountId='21';view.state.currency='UZS';await settle();
  const pending=view.state.upload(event());await settle();view.state.currency='USD';await settle();resolvePreview(statement);await pending;await settle();assert.equal(view.state.preview,null);
  view.state.currency='UZS';await settle();const next=view.state.upload(event());await settle();resolvePreview(statement);await next;
- await view.state.confirmAndPost({target:{checked:true}});assert.equal(commits,1);assert.equal(view.state.uncertain,true);
- await view.state.confirmAndPost({target:{checked:true}});assert.equal(commits,1);assert.match(text(view.container),/Ответ о загрузке не получен/);
+ await (view.state.accountConfirmed=true,view.state.postStatement());assert.equal(commits,1);assert.equal(view.state.uncertain,true);
+ await (view.state.accountConfirmed=true,view.state.postStatement());assert.equal(commits,1);assert.match(text(view.container),/Ответ о загрузке не получен/);
 });
 
 test('accountant review queue remains visible in Uzbek without granting import to a viewer',async t=>{
@@ -330,7 +335,7 @@ test('fee category is company-scoped, explicitly previewed, and opening mismatch
  view.state.accountId='21';view.state.currency='UZS';await settle();await view.state.upload(event());await settle();
  assert.match(calls.find(([url])=>url.includes('/preview?'))[0],/fee_category_id=4/);
  assert.match(text(view.container),/Начальный остаток не совпадает/);assert.match(text(view.container),/Не распределено/);assert.match(text(view.container),/Synthetic fee/);assert.match(text(view.container),/Остаётся на проверке/);assert.doesNotMatch(text(view.container),/Поступление будет проведено|Комиссия будет проведена/);
- await view.state.confirmAndPost({target:{checked:true}});
+ await (view.state.accountConfirmed=true,view.state.postStatement());
  assert.equal(calls.filter(([url])=>url.endsWith('/commit')).length,0);
  assert.equal(view.state.preview.id,7);
 });
@@ -338,7 +343,7 @@ test('fee category is company-scoped, explicitly previewed, and opening mismatch
 test('final partial result stays explicit even when the preview was initially complete',async t=>{
  const api=async(url)=>{if(url==='/api/bank-statements/reviews')return {items:[]};if(url==='/api/bank-statements/settings')return {fee_category_id:null};if(url.includes('/preview?'))return statement;if(url.endsWith('/commit'))return {id:7,status:'committed',auto_paid:0,linked_paid:0,review:1,auto_income:0,auto_fee:0,full_reconciliation:false};throw Error('unexpected')};
  const view=mount(component,{api,companyId:1,accounts,canImport:true,canPost:true});t.after(view.unmount);await settle();view.state.accountId='21';view.state.currency='UZS';await settle();await view.state.upload(event());
- assert.match(text(view.container),/Все строки готовы к полной сверке/);await view.state.confirmAndPost({target:{checked:true}});await settle();
+ assert.match(text(view.container),/Все строки готовы к полной сверке/);await (view.state.accountConfirmed=true,view.state.postStatement());await settle();
  assert.match(text(view.container),/Спорные строки остаются на проверке/);assert.match(text(view.container),/полная сверка счёта не завершена/);
 });
 
@@ -346,21 +351,21 @@ test('incomplete reconciliation keeps pending candidates honest and reports actu
  const api=async(url)=>{if(url==='/api/bank-statements/reviews')return {items:[]};if(url==='/api/bank-statements/settings')return {fee_category_id:null};if(url.includes('/preview?'))return {...statement,full_reconciliation:false,rows:[...statement.rows,{id:2,date:'2026-10-30',direction:'in',amount:'10',status:'income_candidate'},{id:3,date:'2026-10-30',direction:'out',amount:'5',status:'other_matched_candidate'}]};if(url.endsWith('/commit'))return {id:7,status:'committed',auto_paid:1,linked_paid:0,review:2,auto_income:0,auto_fee:0,full_reconciliation:false};throw Error('unexpected')};
  const view=mount(component,{api,companyId:1,accounts,canImport:true,canPost:true});t.after(view.unmount);await settle();view.state.accountId='21';view.state.currency='UZS';await settle();await view.state.upload(event());await settle();
  assert.match(text(view.container),/Точное совпадение с заявкой/);assert.match(text(view.container),/Остаётся на проверке/);assert.doesNotMatch(text(view.container),/Найдена существующая операция/);assert.match(text(view.container),/сервер проведёт доступные проверенные строки/);
- await view.state.confirmAndPost({target:{checked:true}});await settle();
+ await (view.state.accountConfirmed=true,view.state.postStatement());await settle();
  assert.match(text(view.container),/Автоматически оплачено: 1/);assert.match(text(view.container),/Спорные строки остаются на проверке/);assert.doesNotMatch(text(view.container),/Поступления, комиссии и прочие списания отложены/);
 });
 
 test('existing independent bank operations show as links rather than new entries',async t=>{
  const api=async(url)=>{if(url==='/api/bank-statements/reviews')return {items:[]};if(url==='/api/bank-statements/settings')return {fee_category_id:null};if(url.includes('/preview?'))return {...statement,rows:[{id:3,date:'2026-10-30',direction:'out',amount:'5',status:'other_matched_candidate'}]};if(url.endsWith('/commit'))return {id:7,status:'committed',auto_paid:0,linked_paid:0,review:0,other_linked:1,full_reconciliation:true};throw Error('unexpected')};
  const view=mount(component,{api,companyId:1,accounts,canImport:true,canPost:true});t.after(view.unmount);await settle();view.state.accountId='21';view.state.currency='UZS';await settle();await view.state.upload(event());
- assert.match(text(view.container),/Найдена существующая операция/);await view.state.confirmAndPost({target:{checked:true}});await settle();
+ assert.match(text(view.container),/Найдена существующая операция/);await (view.state.accountConfirmed=true,view.state.postStatement());await settle();
  assert.match(text(view.container),/Других существующих операций связано: 1/);
 });
 
 test('a response without a full-reconciliation result cannot be confirmed',async t=>{
  let writes=0;const api=async(url,options={})=>{if(url==='/api/bank-statements/reviews')return {items:[]};if(url==='/api/bank-statements/settings')return {fee_category_id:null};if(url.includes('/preview?')){const {full_reconciliation,...old}=statement;return old}if(options.method==='POST')writes++;return {}};
  const view=mount(component,{api,companyId:1,accounts,canImport:true,canPost:true});t.after(view.unmount);await settle();view.state.accountId='21';view.state.currency='UZS';await settle();await view.state.upload(event());
- assert.equal(view.state.ready,false);await view.state.confirmAndPost({target:{checked:true}});assert.equal(writes,0);assert.match(text(view.container),/Сервер не подтвердил полную сверку/);
+ assert.equal(view.state.ready,false);await (view.state.accountConfirmed=true,view.state.postStatement());assert.equal(writes,0);assert.match(text(view.container),/Сервер не подтвердил полную сверку/);
 });
 
 test('allocating a posted receipt requires a current token, allowed category and explanation',async t=>{
@@ -404,7 +409,7 @@ test('outgoing candidates without signed server readiness remain pending during 
 test('successful statement confirms how many unallocated external debits were posted',async t=>{
  const api=async(url)=>{if(url==='/api/bank-statements/reviews')return {items:[]};if(url==='/api/bank-statements/settings')return {fee_category_id:null};if(url.includes('/preview?'))return {...statement,rows:[{id:3,date:'2026-10-30',direction:'out',amount:'5',status:'outgoing_candidate',category_source:'unclassified_out'}]};if(url.endsWith('/commit'))return {id:7,status:'committed',auto_paid:0,linked_paid:0,review:0,auto_outgoing:1,full_reconciliation:true};throw Error('unexpected')};
  const view=mount(component,{api,companyId:1,accounts,canImport:true,canPost:true});t.after(view.unmount);await settle();view.state.accountId='21';view.state.currency='UZS';await settle();await view.state.upload(event());
- assert.match(text(view.container),/Списание будет проведено/);await view.state.confirmAndPost({target:{checked:true}});await settle();
+ assert.match(text(view.container),/Списание будет проведено/);await (view.state.accountConfirmed=true,view.state.postStatement());await settle();
  assert.match(text(view.container),/Внешних списаний проведено: 1/);
 });
 
@@ -438,7 +443,7 @@ test('reprocess access changes discard stale previews and load eligible statemen
 
 test('a stale preview must be reloaded before attempting another commit',async t=>{
  let attempts=0;const api=async(url)=>{if(url==='/api/bank-statements/reviews')return {items:[]};if(url==='/api/bank-statements/settings')return {fee_category_id:null};if(url.includes('/preview?'))return statement;if(url.endsWith('/commit')){attempts++;throw Object.assign(Error('changed'),{status:409})}throw Error('unexpected')};
- const view=mount(component,{api,companyId:1,accounts,canImport:true,canPost:true});t.after(view.unmount);await settle();view.state.accountId='21';view.state.currency='UZS';await settle();await view.state.upload(event());await view.state.confirmAndPost({target:{checked:true}});await view.state.confirmAndPost({target:{checked:true}});
+ const view=mount(component,{api,companyId:1,accounts,canImport:true,canPost:true});t.after(view.unmount);await settle();view.state.accountId='21';view.state.currency='UZS';await settle();await view.state.upload(event());await (view.state.accountConfirmed=true,view.state.postStatement());await (view.state.accountConfirmed=true,view.state.postStatement());
  assert.equal(attempts,1);assert.equal(view.state.preview,null);assert.match(text(view.container),/Данные изменились/);
 });
 
@@ -614,7 +619,7 @@ test('unreconciled bank accounts warn authorized staff, and zero or cash account
  const scoped=[{id:21,name:'Blocked bank',kind:'bank',currency:'UZS',unreconciled_statements:2},{id:22,name:'Cash',kind:'cash',currency:'UZS',unreconciled_statements:1},{id:23,name:'Clear bank',kind:'bank',currency:'UZS',unreconciled_statements:0}];
  const api=async()=>({items:[]});const view=mount(component,{api,companyId:1,accounts:scoped,canReview:true});t.after(view.unmount);await settle();
  const warning=find(view.container,node=>node.props?.role==='status'&&text(node).includes('Выписок с такими строками'));
- assert.ok(warning);assert.match(text(warning),/Есть строки банка, которые ждут разбора/);
+ assert.ok(warning);assert.match(text(warning),/Банк уже списал эти суммы/);
  assert.deepEqual(all(warning,node=>node.tag==='li').map(node=>text(node).trim()),['Blocked bank · UZS — Выписок с такими строками: 2']);
  const readOnly=mount(component,{api,companyId:1,accounts:scoped});t.after(readOnly.unmount);await settle();assert.doesNotMatch(text(readOnly.container),/Выписок с такими строками/);
 });
@@ -695,7 +700,7 @@ test('blocked account shortcut opens only the marked statement for preview',asyn
   return {items:[]};
  };
  const view=mount(component,{api,companyId:1,accounts:[{...accounts[0],unreconciled_statements:1}],canPost:true});t.after(view.unmount);await settle();
- const buttons=all(view.container,n=>n.tag==='button'&&text(n).includes('Проверить выписку ·'));
+ const buttons=all(view.container,n=>n.tag==='button'&&text(n).includes('Открыть выписку ·'));
  assert.equal(buttons.length,1);
  await buttons[0].props.onClick();await settle();
  assert.equal(view.state.selectedOldBatch,'51');
@@ -703,3 +708,24 @@ test('blocked account shortcut opens only the marked statement for preview',asyn
  assert.ok(calls.every(url=>!url.endsWith('/commit')));
 });
 
+
+
+test('upload auto-posts a reconciled statement once and leaves an inconsistent one in preview', async t => {
+  for (const clean of [true, false]) {
+    const commits = [];
+    const api = async (url, opts={}) => {
+      if (url.includes('/preview?')) return {...statement, full_reconciliation: clean};
+      if (url.endsWith('/commit')) {
+        commits.push(JSON.parse(opts.body));
+        return {...statement, status:'committed', auto_paid:1, linked_paid:0, review:0};
+      }
+      return url.endsWith('/settings') ? {fee_category_id:null} : {items:[]};
+    };
+    const view = mount(component, {api, companyId:1, accounts, canImport:true, canPost:true});
+    t.after(view.unmount);
+    await settle();
+    await view.state.upload(event(), true);
+    assert.equal(commits.length, clean ? 1 : 0);
+    if (clean) assert.equal(commits[0].preview_token, statement.preview_token);
+  }
+});

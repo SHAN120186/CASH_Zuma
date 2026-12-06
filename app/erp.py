@@ -190,11 +190,11 @@ def writable_ledger(s,u,id):
 @router.post('/api/ledger/{id}/document')
 async def add_document(id:int,request:Request):
     with unit() as s:u,_=session_user(s,request);uid=u.id;writable_ledger(s,u,id)
-    raw=await read_upload(request)
+    raw=await read_upload(request, MAX_DOCUMENT, 'Файл больше 10 МБ.')
     name=Path(unquote(request.headers.get('X-Filename','document'))).name
     suffix=Path(name).suffix.lower();name=safe_filename(name,suffix)
     allowed={'.pdf':('application/pdf',b'%PDF-'),'.png':('image/png',b'\x89PNG\r\n\x1a\n'),'.jpg':('image/jpeg',b'\xff\xd8\xff'),'.jpeg':('image/jpeg',b'\xff\xd8\xff')}
-    if suffix not in allowed or not raw.startswith(allowed[suffix][1]):raise HTTPException(422,'Документ: PDF, PNG или JPEG, максимум 5 МБ.')
+    if suffix not in allowed or not raw.startswith(allowed[suffix][1]):raise HTTPException(422,'Документ: PDF, PNG или JPEG, максимум 10 МБ.')
     with unit(True) as s:
         u,_=session_user(s,request);entry=writable_ledger(s,u,id)
         # Роль, давшая право приложить документ: запись операций или оплата своего канала (в том числе ВрИО).

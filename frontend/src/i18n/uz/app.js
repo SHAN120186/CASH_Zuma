@@ -403,7 +403,7 @@ export default {
   'Документы · {reference}': 'Hujjatlar · {reference}',
   'Документов пока нет.': 'Hozircha hujjatlar yoʻq.',
   'Прикрепить PDF / изображение': 'PDF / rasm biriktirish',
-  'До 5 МБ. Документы доступны только авторизованным пользователям с правом просмотра реестра.':
+  'До 10 МБ. Документы доступны только авторизованным пользователям с правом просмотра реестра.':
     '5 MB gacha. Hujjatlar faqat tizimga kirgan va reyestrni koʻrish huquqiga ega foydalanuvchilarga ochiq.',
 
   // Requests page

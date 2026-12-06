@@ -377,7 +377,10 @@ class BankStatementTests(SiteTests):
     def test_other_company_cannot_see_import_and_commit_cannot_be_replayed(self):
         p=self.preview(self.source()); self.assertEqual(p.status_code,200,p.text)
         self.assertEqual(self.commit(p.json()['id']).status_code,200)
-        self.assertEqual(self.commit(p.json()['id']).status_code,409)
+        with unit() as s:entries=s.scalar(select(func.count(Ledger.id)))
+        # 2.50.0: a repeated «Провести выписку» is refused and posts nothing twice.
+        repeat=self.commit(p.json()['id']);self.assertEqual(repeat.status_code,409);self.assertIn('уже обработана',repeat.json()['detail'])
+        with unit() as s:self.assertEqual(s.scalar(select(func.count(Ledger.id))),entries)
         with unit() as s:
             other=s.scalar(select(Company.id).where(Company.code=='ZUMA'))
         cl,h=self.payer

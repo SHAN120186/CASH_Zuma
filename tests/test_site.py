@@ -525,6 +525,51 @@ class SiteTests(unittest.TestCase):
         self.assertEqual(c.post('/api/logout',json={},headers={'Authorization':'Bearer '+token}).status_code,200)
         self.assertEqual(c.get('/api/me',headers={'Authorization':'Bearer '+token}).status_code,401);c.close()
 
+    def test_dashboard_calendar_reports_history_and_forecasts_through_selected_month(self):
+        for month, expected in (('2026-08', 200), ('2026-10', 200), ('2026-13', 422), ('2028-01', 422)):
+            response = self.client.get('/api/dashboard', headers=self.h, params={'month': month})
+            self.assertEqual(response.status_code, expected, response.text)
+            if month == '2026-08':
+                self.assertTrue(response.json()['history_only'])
+                self.assertEqual(response.json()['opening_by_day']['2026-08-01'], '0.00')
+            if month == '2026-10':
+                self.assertIn('2026-10-31', response.text)
+
+    def test_calendar_month_totals_and_daily_closing(self):
+        with unit(True) as session:
+            account = session.get(Account, self.acc)
+            account.opening_date = date(2026, 8, 1)
+            account.opening = 10000
+            creator = session.scalar(select(User.id).where(User.username == 'admin'))
+            for kind, amount in (('in', 5000), ('out', 2000)):
+                session.add(Ledger(account_id=self.acc, creator_id=creator, amount=amount,
+                                   kind=kind, reference=kind, date=date(2026, 8, 12)))
+        response = self.client.get('/api/dashboard', headers=self.h, params={'month': '2026-08'})
+        self.assertEqual(response.status_code, 200, response.text)
+        result = response.json()
+        self.assertEqual(result['month_totals'], {
+            'opening': '100.00', 'income': '50.00', 'expense': '20.00', 'closing': '130.00',
+        })
+        self.assertEqual(result['opening_by_day']['2026-08-12'], '100.00')
+        self.assertEqual(result['closing_by_day']['2026-08-12'], '130.00')
+
+    def test_calendar_ledger_filters_incoming_operations_by_month(self):
+        with unit(True) as session:
+            creator_id = session.scalar(select(User.id).where(User.username == 'admin'))
+            for reference, kind, day in (
+                ('SEP-IN', 'in', date(2026, 9, 10)),
+                ('SEP-OUT', 'out', date(2026, 9, 12)),
+                ('AUG-IN', 'in', date(2026, 8, 31)),
+            ):
+                session.add(Ledger(account_id=self.acc, creator_id=creator_id, amount=10000,
+                                   kind=kind, reference=reference, date=day))
+        result = self.client.get('/api/ledger', headers=self.h, params={
+            'kind': 'in', 'date_from': '2026-09-01', 'date_to': '2026-09-30', 'paginated': True,
+        })
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.json()['total'], 1)
+        self.assertEqual([row['reference'] for row in result.json()['items']], ['SEP-IN'])
+
     def test_34_document_protected_and_role_checked(self):
         id=self.ledger().json()['id'];raw=b'%PDF-1.4\n% test document'
         r=self.client.post(f'/api/ledger/{id}/document',content=raw,headers={**self.h,'X-Filename':'receipt.pdf','Content-Type':'application/octet-stream'})

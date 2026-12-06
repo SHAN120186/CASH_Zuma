@@ -75,6 +75,9 @@ test('open saved check selects its account and currency, refreshes the signed pr
   assert.equal(calls.filter(([url])=>url.endsWith('/commit')).length,0);
   await checkbox.props.onChange({target:{checked:true}});
   await settle();
+  assert.equal(calls.filter(([url])=>url.endsWith('/commit')).length,0);assert.equal(changed.length,0);
+  await button(view,'Провести выписку').props.onClick();
+  await settle();
   assert.equal(calls.filter(([url])=>url.endsWith('/commit')).length,1);assert.equal(changed.length,1);assert.equal(view.state.preview,null);
   assert.deepEqual(JSON.parse(calls.find(([url])=>url.endsWith('/commit'))[1].body),{confirm_account:true,confirm_currency:true,fee_category_id:null,preview_token:'fresh-7'});
 });
@@ -115,7 +118,7 @@ test('resume rejects a stale, malformed, or wrong-account server response before
   let result={...preview,account:{...preview.account,id:99}};const calls=[];
   const view=mount(component,{api:apiWith(calls,async()=>result),companyId:1,accounts,canImport:true,canPost:true});t.after(view.unmount);await settle();
   for (const bad of [result,{...preview,status:'committed'},{...preview,preview_token:null},{...preview,rows:null},{...preview,full_reconciliation:undefined}]) {
-    result=bad;await view.state.resumeSaved(item);await view.state.confirmAndPost({target:{checked:true}});
+    result=bad;await view.state.resumeSaved(item);await (view.state.accountConfirmed=true,view.state.postStatement());
     assert.equal(view.state.preview,null);assert.equal(view.state.ready,false);
   }
   assert.equal(calls.filter(([url])=>url.endsWith('/commit')).length,0);
@@ -124,7 +127,7 @@ test('resume rejects a stale, malformed, or wrong-account server response before
 test('an honest saved source with unconfirmed balances opens for inspection and cannot be committed',async t=>{
   const calls=[];const result={...preview,full_reconciliation:false,statement:{...preview.statement,ready:false,balance_matches:false}};
   const view=mount(component,{api:apiWith(calls,async()=>result),companyId:1,accounts,canImport:true,canPost:true});t.after(view.unmount);await settle();await view.state.resumeSaved(item);
-  await view.state.confirmAndPost({target:{checked:true}});
+  await (view.state.accountConfirmed=true,view.state.postStatement());
   assert.equal(view.state.preview.id,7);assert.equal(view.state.ready,false);assert.match(text(view.container),/Остатки или обороты выписки не подтверждены/);assert.equal(calls.filter(([url])=>url.endsWith('/commit')).length,0);
 });
 
@@ -149,16 +152,16 @@ test('successful confirmation removes a saved draft from the visible list and em
   let accepted=false,changed=0;const calls=[];
   const api=async(url,options={})=>{calls.push([url,options]);if(url==='/api/bank-statements/settings')return {fee_category_id:null};if(url.includes('/previews?'))return accepted?emptyPage:{...emptyPage,items:[item]};if(url.endsWith('/resume'))return preview;if(url.endsWith('/commit')){accepted=true;return {id:7,status:'committed',auto_paid:0,linked_paid:0,review:0,auto_income:1,full_reconciliation:true};}return {items:[]};};
   const view=mount(component,{api,companyId:1,accounts,canImport:true,canPost:true,onChanged:()=>changed++});t.after(view.unmount);await settle();
-  await button(view,'Показать сохранённые проверки').props.onClick();await view.state.resumeSaved(item);await view.state.confirmAndPost({target:{checked:true}});await settle();
-  assert.doesNotMatch(text(view.container),/synthetic-saved.xls/);assert.match(text(view.container),/Подтверждённые выписки доступны в истории/);assert.equal(changed,1);await view.state.confirmAndPost({target:{checked:true}});assert.equal(calls.filter(([url])=>url.endsWith('/commit')).length,1);
+  await button(view,'Показать сохранённые проверки').props.onClick();await view.state.resumeSaved(item);await (view.state.accountConfirmed=true,view.state.postStatement());await settle();
+  assert.doesNotMatch(text(view.container),/synthetic-saved.xls/);assert.match(text(view.container),/Подтверждённые выписки доступны в истории/);assert.equal(changed,1);await (view.state.accountConfirmed=true,view.state.postStatement());assert.equal(calls.filter(([url])=>url.endsWith('/commit')).length,1);
 });
 
 test('uncertain accepted confirmation refreshes its state through resume and never repeats a financial command',async t=>{
   let accepted=false,changed=0;const calls=[];
   const api=async(url,options={})=>{calls.push([url,options]);if(url==='/api/bank-statements/settings')return {fee_category_id:null};if(url.includes('/previews?'))return accepted?emptyPage:{...emptyPage,items:[item]};if(url.endsWith('/resume')){if(accepted)throw Object.assign(Error('Эта выписка уже обработана. Откройте её в истории выписок.'),{status:409});return preview;}if(url.endsWith('/commit')){accepted=true;throw Error('lost reply');}return {items:[]};};
   const view=mount(component,{api,companyId:1,accounts,canImport:true,canPost:true,onChanged:()=>changed++});t.after(view.unmount);await settle();await button(view,'Показать сохранённые проверки').props.onClick();
-  await view.state.resumeSaved(item);await view.state.confirmAndPost({target:{checked:true}});await settle();assert.equal(view.state.uncertain,true);assert.ok(button(view,'Обновить состояние выписки'));
-  await view.state.confirmAndPost({target:{checked:true}});await view.state.refreshUncertain();await settle();await view.state.confirmAndPost({target:{checked:true}});
+  await view.state.resumeSaved(item);await (view.state.accountConfirmed=true,view.state.postStatement());await settle();assert.equal(view.state.uncertain,true);assert.ok(button(view,'Обновить состояние выписки'));
+  await (view.state.accountConfirmed=true,view.state.postStatement());await view.state.refreshUncertain();await settle();await (view.state.accountConfirmed=true,view.state.postStatement());
   assert.equal(calls.filter(([url])=>url.endsWith('/commit')).length,1);assert.equal(view.state.preview,null);assert.equal(changed,1);assert.doesNotMatch(text(view.container),/synthetic-saved.xls/);assert.match(text(view.container),/уже обработана/);
 });
 
@@ -180,7 +183,7 @@ test('an open confirmed history refreshes after saved confirmation and exposes t
   };
   const view=mount(component,{api,companyId:1,accounts,canImport:true,canPost:true});t.after(view.unmount);await settle();
   await button(view,'Показать историю выписок').props.onClick();await settle();assert.match(text(view.container),/Подтверждённых выписок нет/);
-  await view.state.resumeSaved(item);await view.state.confirmAndPost({target:{checked:true}});await settle();
+  await view.state.resumeSaved(item);await (view.state.accountConfirmed=true,view.state.postStatement());await settle();
   assert.match(text(view.container),/synthetic-saved.xls/);assert.ok(button(view,'Скрыть историю выписок'));assert.doesNotMatch(text(view.container),/Подтверждённых выписок нет/);
   await button(view,'Открыть выписку').props.onClick();await settle();assert.ok(calls.some(([url])=>url.endsWith('/history/7')));assert.equal(calls.filter(([url])=>url.endsWith('/commit')).length,1);
 });
@@ -191,7 +194,7 @@ test('a failed open-history refresh clears stale items and shows the read error 
     if(url.endsWith('/resume'))return preview;if(url.endsWith('/commit')){accepted=true;return {id:7,status:'committed',auto_paid:0,linked_paid:0,review:0,auto_income:1,full_reconciliation:true};}return {items:[]};};
   const view=mount(component,{api,companyId:1,accounts,canImport:true,canPost:true});t.after(view.unmount);await settle();
   await button(view,'Показать историю выписок').props.onClick();await settle();assert.match(text(view.container),/OLD-SYNTHETIC-HISTORY.xls/);
-  await view.state.resumeSaved(item);await view.state.confirmAndPost({target:{checked:true}});await settle();
+  await view.state.resumeSaved(item);await (view.state.accountConfirmed=true,view.state.postStatement());await settle();
   assert.doesNotMatch(text(view.container),/OLD-SYNTHETIC-HISTORY.xls/);assert.match(text(view.container),/Synthetic history unavailable/);assert.match(text(view.container),/Подтверждение выписки завершено/);
 });
 

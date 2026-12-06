@@ -256,11 +256,11 @@ test('blocker texts follow the interface language', () => {
   } finally {setLang(previous);}
 });
 
-test('the form sits before the extra tools on «Операции», and the hidden card links to it', () => {
-  const statements = readFileSync(new URL('../src/BankStatements.vue', import.meta.url), 'utf8');
-  const app = readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8');
+test('the form sits inside the extra tools on «Операции», and the hidden card links to it', () => {
+  const statements = readFileSync(new URL('../src/BankStatements.vue', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const app = readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   assert.ok(statements.indexOf('<BankOperationsMove') > 0);
-  assert.ok(statements.indexOf('<BankOperationsMove') < statements.indexOf('ref="moreTools"'));
+  assert.ok(statements.indexOf('<BankOperationsMove') > statements.indexOf('ref="moreTools"'));
   assert.match(statements, /defineExpose\(\{openPaymentSource, openOperationsMove\}\)/);
   assert.match(app, /:can-move-operations="canMoveOperations"/);
   assert.match(app, /canMoveOperations=computed\(\(\)=>\(has\('approve'\)&&has\('request_edit'\)\)\|\|has\('pay_bank'\)\)/);
@@ -356,9 +356,9 @@ test('when only the statement differs from the entered figure, the check shows t
 });
 
 test('the stuck item passes both banks, StatementPaidRequests gets the move right, and hiding a card reloads the accounts', () => {
-  const statements = readFileSync(new URL('../src/BankStatements.vue', import.meta.url), 'utf8');
-  const app = readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8');
-  assert.match(statements, /async function openOperationsMove\(sourceId, targetId = null\) \{\n\s*return await operationsMove\.value\?\.openOperationsMove\(sourceId, targetId\)/);
+  const statements = readFileSync(new URL('../src/BankStatements.vue', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  const app = readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  assert.match(statements, /async function openOperationsMove\(sourceId, targetId = null\) \{\n\s*if \(moreTools\.value\) moreTools\.value\.open = true;\n\s*return await operationsMove\.value\?\.openOperationsMove\(sourceId, targetId\)/);
   const paid = statements.slice(statements.indexOf('<StatementPaidRequests'), statements.indexOf('/>', statements.indexOf('<StatementPaidRequests')));
   assert.match(paid, /:can-move="canMoveOperations"/);
   assert.match(paid, /@open-operations-move="openOperationsMove\(\$event\.from_account_id, \$event\.to_account_id\)"/);

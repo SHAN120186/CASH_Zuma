@@ -202,7 +202,7 @@ function openMove(item) {
  <section v-if="canView" class="paid-requests card" :aria-label="tx('Закрыть оплаченные по выпискам')">
   <h3>{{tx('Закрыть оплаченные по выпискам')}}</h3>
   <p class="sub">{{tx('Проверяются все подтверждённые выписки компании: банк уже списал деньги, а утверждённая заявка ещё ждёт оплаты. Однозначные пары закрываются одним подтверждением, спорные выбираются вручную.')}}</p>
-  <div class="form-actions"><button type="button" class="secondary" :disabled="busy" @click="check()">{{busy && !preview ? tx('Проверяем…') : tx(uncertain ? N_('Проверить выписки заново') : N_('Проверить выписки компании'))}}</button></div>
+  <div class="form-actions"><button type="button" class="secondary" :disabled="busy" @click="check()">{{busy && !preview ? tx('Проверяем…') : tx(uncertain ? N_('Проверить выписки заново') : N_('Найти оплаченные заявки'))}}</button></div>
   <p v-if="error" class="error" role="alert">{{tx(error)}}</p><p v-if="notice" role="status">{{notice}}</p>
   <ul v-if="failed.length" class="failed"><li v-for="item in failed" :key="item.line_id">{{tx('Не закрыта {number}:', {number: item.number})}} {{tx(item.reason)}}</li></ul>
   <template v-if="preview">

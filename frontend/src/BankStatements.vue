@@ -51,6 +51,10 @@ const feeSettingsError = ref('');
 const reviewsLoaded = ref(false), uncertain = ref(false), fileInput = ref(null), pendingFile = ref(null);
 const savedRefresh = ref(0);
 const postingResult = ref(null), reprocessResult = ref(null);
+// 2.50.0: the checkbox only confirms the account of THIS draft. Any other draft, a new check (token) or account
+// asks for the confirmation again; posting itself is the separate button «Провести выписку».
+const accountConfirmed = ref(false);
+watch(() => [preview.value?.id, preview.value?.preview_token, preview.value?.account?.id], () => { accountConfirmed.value = false; }, {flush:'sync'});
 watch(() => [preview.value, preview.value?.preview_token], () => {
   const draft = preview.value;
   emit('draft-change', draft ? {id:draft.id, account:draft.account, companyId:props.companyId, token:draft.preview_token} : null);
@@ -619,6 +623,7 @@ async function openPaymentSource(source, bankAccount) {
 // 2.41.0: ярлык «Перенести операции на другой банк» на скрытой карточке «Банк и касса».
 const operationsMove = ref(null);
 async function openOperationsMove(sourceId, targetId = null) {
+  if (moreTools.value) moreTools.value.open = true;
   return await operationsMove.value?.openOperationsMove(sourceId, targetId) ?? false;
 }
 defineExpose({openPaymentSource, openOperationsMove});
@@ -717,10 +722,12 @@ async function refreshUncertain() {
   await resumeSaved({id: preview.value.id, status: 'preview', account: preview.value.account});
 }
 
-async function upload(event) {
+const processUploaded = ref(false);
+async function upload(event, process = false) {
   const file = event.target.files?.[0];
   event.target.value = '';
   if (!file) return;
+  processUploaded.value = process;
   const selectedId = uploadAccounts.value.length === 1 ? String(uploadAccounts.value[0].id) : '';
   if (selectedId && accountId.value !== selectedId) {
     const company = props.companyId;
@@ -747,6 +754,7 @@ async function prepareUpload(file, selectedId) {
   }
   const company = props.companyId, operation = ++resumeGeneration, selectedCurrency = currency.value;
   let current;
+  let autoCommit = false;
   busy.value = true;
   try {
     // Include the company's saved commission category even on an immediate upload.
@@ -779,17 +787,29 @@ async function prepareUpload(file, selectedId) {
     }
     preview.value = result;
     savedRefresh.value += 1;
+    autoCommit = processUploaded.value && ready.value
+      && result.full_reconciliation === true
+      && result.posting_summary?.pending?.count === 0
+      && repeatedRows.value === 0
+      && !extendPlan.value;
   } catch (e) {
     if (operation !== resumeGeneration || (current !== undefined && current !== generation)) return;
     if (!selectedId && e.status === 409 && e.message === N_('Выберите банковский счёт для этой выписки.')) pendingFile.value = file;
     else error.value = tx(e.message);
   }
   finally {if (operation === resumeGeneration && (current === undefined || current === generation)) busy.value = false;}
+  if (autoCommit && operation === resumeGeneration && current === generation) await postPreview();
 }
 
-async function confirmAndPost(event) {
-  const checkbox = event?.target;
-  if (checkbox?.checked !== true || !ready.value || busy.value || reprocessBusy.value || reviewBusy.value !== null) return;
+// 2.50.0: the button posts only after the account is confirmed. busy is set before the first await, so a double
+// click or a repeated tap never sends a second commit; the server refuses a statement that is no longer a draft.
+async function postStatement() {
+  if (!accountConfirmed.value) return;
+  await postPreview();
+}
+
+async function postPreview() {
+  if (!ready.value || busy.value || reprocessBusy.value || reviewBusy.value !== null) return;
   const current = generation, id = preview.value.id;
   busy.value = true; error.value = ''; notice.value = '';
   try {
@@ -828,7 +848,7 @@ async function confirmAndPost(event) {
       else error.value = tx(e.message);
     }
   } finally {
-    checkbox.checked = false;
+    accountConfirmed.value = false;
     if (current === generation) busy.value = false;
   }
 }
@@ -840,11 +860,11 @@ async function confirmAndPost(event) {
     <div class="card-b">
       <div v-if="canImport" class="bank-fields">
         <button type="button" :disabled="busy || reprocessBusy || !uploadAccounts.length" @click="fileInput?.click()">{{tx('Загрузить выписку')}}</button>
-        <input ref="fileInput" hidden type="file" accept=".xlsx,.xls,.html,.htm" :disabled="busy || reprocessBusy || !uploadAccounts.length" @change="upload">
+        <input ref="fileInput" hidden type="file" accept=".xlsx,.xls,.html,.htm" :disabled="busy || reprocessBusy || !uploadAccounts.length" @change="upload($event, true)">
         <span v-if="uploadAccounts.length === 1" class="sub">{{uploadAccounts[0].name}} · {{uploadAccounts[0].currency}}</span>
       </div>
       <p v-if="canImport && !uploadAccounts.length" class="sub">{{tx('Для загрузки выписки нужен действующий банковский счёт.')}}</p>
-      <p v-else-if="canImport && !preview && !postingResult && !pendingFile" class="sub">{{tx('Загрузите файл XLSX, XLS или HTML. Сайт рассчитает остатки и сверит платежи с заявками.')}}</p>
+      <p v-else-if="canImport && !preview && !postingResult && !pendingFile" class="sub">{{tx('Форматы XLSX, XLS и HTML. Выписка без расхождений проводится автоматически. Спорные строки можно открыть отдельно.')}}</p>
       <div v-if="pendingFile" class="bank-fields">
         <label>{{tx('Выберите банковский счёт для этой выписки.')}}<select :value="''" :disabled="busy || reprocessBusy" @change="selectUploadAccount"><option value="" disabled>{{tx('Выберите счёт')}}</option><option v-for="a in uploadAccounts" :key="a.id" :value="String(a.id)">{{a.name}} · {{a.currency}}</option></select></label>
         <span>{{pendingFile.name}}</span>
@@ -882,9 +902,10 @@ async function confirmAndPost(event) {
           </template>
         </div>
         <p v-if="preview.status === 'preview' && repeatedRows > 0 && extendError" class="sub">{{tx('Заменить старую выписку этим файлом нельзя: {reason}',{reason:tx(extendError)})}}</p>
-        <label v-if="ready && !extendPlan" class="confirm"><input type="checkbox" :disabled="busy || reprocessBusy || reviewBusy !== null" @change="confirmAndPost"> {{nothingToPost ? tx('Подтверждаю счёт {account} ({currency}). Все строки останутся на проверке.',{account:preview.account.name,currency}) : tx('Подтверждаю счёт {account} ({currency}) и провожу проверенные строки.',{account:preview.account.name,currency})}}</label>
+        <label v-if="ready && !extendPlan" class="confirm"><input type="checkbox" :checked="accountConfirmed" @change="accountConfirmed = $event.target.checked === true" :disabled="busy || reprocessBusy || reviewBusy !== null"> {{nothingToPost ? tx('Подтверждаю счёт {account} ({currency}). Все строки останутся на проверке.',{account:preview.account.name,currency}) : tx('Подтверждаю счёт {account} ({currency}).',{account:preview.account.name,currency})}}</label>
+        <div v-if="ready && !extendPlan" class="actions"><button type="button" :disabled="!accountConfirmed || busy || reprocessBusy || reviewBusy !== null" @click="postStatement">{{nothingToPost ? tx('Подтвердить выписку') : tx('Провести выписку')}}</button></div>
         <p v-if="ready && nothingToPost" class="sub">{{tx('Проводить пока нечего. Подтверждённая выписка нужна, чтобы следующая сверилась с банком.')}}</p>
-        <p v-else-if="ready" class="sub">{{tx('Галочка сразу проводит проверенные строки. Спорные строки останутся бухгалтеру.')}}</p>
+        <p v-else-if="ready" class="sub">{{tx('Отметьте счёт и нажмите «Провести выписку»: проведутся проверенные строки. Спорные строки останутся бухгалтеру.')}}</p>
         <p v-else-if="canPost && !uncertain && hasSummaryCounts && postingSummary.ready.count === 0 && postingSummary.linked.count === 0 && postingSummary.pending.count > 0" class="sub">{{tx('Черновик сохранён.')}}</p>
         <p v-else-if="canPost && !uncertain" class="sub">{{tx('Черновик сохранён. Для проведения нужна повторная проверка.')}}</p>
         <p v-if="preview.opening_matches === false" class="error" role="alert">{{tx('Начальный остаток не совпадает: на сайте {amount} {currency}. Готовность каждой строки показана ниже; счёт остаётся несверенным.',{amount:preview.site_opening == null ? '—' : money(preview.site_opening),currency})}}</p>
@@ -937,20 +958,20 @@ async function confirmAndPost(event) {
 
       <p v-if="feeSettingsError" class="error" role="alert">{{feeSettingsError}}</p>
       <div v-if="(canReview || canPost || canImport) && unreconciledAccounts.length" class="bank-preview" role="status">
-        <p>{{tx('Есть строки банка, которые ждут разбора. Деньги по ним уже ушли из банка и удерживаются из доступного остатка.')}}</p>
+        <p>{{tx('Банк уже списал эти суммы. Они уменьшают доступный остаток, пока строки ждут разбора.')}}</p>
         <ul><li v-for="a in unreconciledAccounts" :key="a.id">{{a.name}} · {{a.currency}} — {{tx('Выписок с такими строками: {n}',{n:a.unreconciled_statements - waitingOnly(a)})}}
-          <button v-for="batch in oldBatches.filter(b => b.requires_reconciliation && !b.waits_earlier && b.account_id === a.id)" :key="batch.id" type="button" class="secondary tiny" :disabled="busy || reprocessBusy" @click="openBlockedStatement(batch)">{{tx('Проверить выписку')}} · {{batch.period_from}} — {{batch.period_to}}</button>
+          <button v-for="batch in oldBatches.filter(b => b.requires_reconciliation && !b.waits_earlier && b.account_id === a.id)" :key="batch.id" type="button" class="secondary tiny" :disabled="busy || reprocessBusy" @click="openBlockedStatement(batch)">{{tx('Открыть выписку')}} · {{batch.period_from}} — {{batch.period_to}}</button>
           <span v-if="waitingOnly(a) > 0" class="sub"> {{tx('Ещё выписок, которые проведены полностью и ждут только этих строк: {m}. В них делать ничего не нужно.',{m:waitingOnly(a)})}}</span>
         </li></ul>
       </div>
-      <BankOperationsMove ref="operationsMove" :api="api" :accounts="accounts" :company-id="companyId" :can-move="canMoveOperations" @changed="refreshResolution(true,N_('Операции перенесены на другой банк. Данные выписок и отчётов обновляются.'))"/>
       <StatementPaidRequests :api="api" :company-id="companyId" :can-view="canReview || canPost" :can-move="canMoveOperations" @changed="refreshResolution(true,N_('Заявки закрыты учтёнными списаниями. Данные выписки и отчётов обновляются.'))" @open-operations-move="openOperationsMove($event.from_account_id, $event.to_account_id)"/>
-      <SavedBankStatements :api="api" :company-id="companyId" :can-resume="canImport" :busy="busy || reprocessBusy" :refresh-key="savedRefresh" @resume="resumeSaved"/>
       <p v-if="canImport && !canPost" class="sub">{{tx('Для проведения поступлений и комиссий требуется право записи операций.')}}</p>
       <p v-if="account && currency && !validSelection" class="error" role="alert">{{tx('Валюта выписки должна совпадать с валютой выбранного счёта.')}}</p>
 
       <details ref="moreTools" class="bank-tools">
-        <summary>{{tx('Дополнительные инструменты')}}</summary>
+        <summary>{{tx('Дополнительные действия')}}</summary>
+      <BankOperationsMove ref="operationsMove" :api="api" :accounts="accounts" :company-id="companyId" :can-move="canMoveOperations" @changed="refreshResolution(true,N_('Операции перенесены на другой банк. Данные выписок и отчётов обновляются.'))"/>
+      <SavedBankStatements :api="api" :company-id="companyId" :can-resume="canImport" :busy="busy || reprocessBusy" :refresh-key="savedRefresh" @resume="resumeSaved"/>
       <details v-if="!preview" class="bank-help">
         <summary>{{tx('Как работает сверка')}}</summary>
         <p class="sub">{{tx('Загрузите выписку и проверьте счёт. После подтверждения совпадения обрабатываются с учётом прав и проверок; спорные операции попадут бухгалтеру.')}}</p>
