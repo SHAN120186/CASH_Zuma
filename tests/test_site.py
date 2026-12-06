@@ -553,6 +553,63 @@ class SiteTests(unittest.TestCase):
         self.assertEqual(result['opening_by_day']['2026-08-12'], '100.00')
         self.assertEqual(result['closing_by_day']['2026-08-12'], '130.00')
 
+    def test_calendar_storno_excludes_both_legs_but_keeps_daily_balances(self):
+        from decimal import Decimal
+
+        with unit(True) as session:
+            account = session.get(Account, self.acc)
+            account.opening_date = date(2026, 8, 1)
+            account.opening = 1_000_000_000
+            creator = session.scalar(select(User.id).where(User.username == 'admin'))
+
+            def entry(reference, kind, day, amount, reversal_of=None):
+                row = Ledger(account_id=self.acc, category_id=self.cat, creator_id=creator,
+                             amount=amount, kind=kind, reference=reference, date=day,
+                             reversal_of=reversal_of)
+                session.add(row)
+                session.flush()
+                return row.id
+
+            entry('SALE', 'in', date(2026, 8, 10), 1_200_000_000)
+            entry('SUPPLIER', 'out', date(2026, 8, 11), 200_000_000)
+            canceled = entry('CANCELED', 'out', date(2026, 8, 12), 500_000_000)
+            entry('REV-CANCELED', 'in', date(2026, 8, 12), 500_000_000, canceled)
+            legacy = entry('LATE-STORNO', 'out', date(2026, 8, 31), 100_000_000)
+            entry('REV-LATE-STORNO', 'in', date(2026, 9, 1), 100_000_000, legacy)
+
+        calendar = self.client.get('/api/dashboard?month=2026-08', headers=self.h)
+        self.assertEqual(calendar.status_code, 200, calendar.text)
+        historical = calendar.json()
+        cash_flow = self.client.get('/api/report?year=2026&as_of=2026-08-31', headers=self.h)
+        self.assertEqual(cash_flow.status_code, 200, cash_flow.text)
+        rows = cash_flow.json()['rows']
+        income = sum(Decimal(row['values'][7]) for row in rows if row['kind'] == 'in')
+        expense = -sum(Decimal(row['values'][7]) for row in rows if row['kind'] == 'out')
+        self.assertEqual((income, expense), (Decimal('12000000.00'), Decimal('2000000.00')))
+        self.assertEqual(historical['month_totals'], {
+            'opening': '10000000.00', 'income': str(income), 'expense': str(expense),
+            'closing': '19000000.00',
+        })
+        self.assertEqual(historical['opening_by_day']['2026-08-10'], '10000000.00')
+        self.assertEqual(historical['closing_by_day']['2026-08-10'], '22000000.00')
+        self.assertEqual(historical['opening_by_day']['2026-08-12'], '20000000.00')
+        self.assertEqual(historical['closing_by_day']['2026-08-12'], '20000000.00')
+        self.assertEqual(historical['opening_by_day']['2026-08-31'], '20000000.00')
+        self.assertEqual(historical['closing_by_day']['2026-08-31'], '19000000.00')
+
+        period = {'date_from': '2026-08-01', 'date_to': '2026-08-31', 'kind': 'flow'}
+        for page, reference in ((1, 'SUPPLIER'), (2, 'SALE')):
+            result = self.client.get('/api/ledger', headers=self.h, params={
+                **period, 'effective_only': True, 'paginated': True, 'page_size': 1, 'page': page,
+            }).json()
+            self.assertEqual(result['total'], 2)
+            self.assertEqual([row['reference'] for row in result['items']], [reference])
+        journal = self.client.get('/api/ledger', headers=self.h, params=period).json()
+        entries = {row['reference']: row for row in journal}
+        self.assertTrue(entries['CANCELED']['reversed'])
+        self.assertEqual(entries['REV-CANCELED']['reversal_of'], canceled)
+        self.assertTrue(entries['LATE-STORNO']['reversed'])
+
     def test_calendar_ledger_filters_incoming_operations_by_month(self):
         with unit(True) as session:
             creator_id = session.scalar(select(User.id).where(User.username == 'admin'))

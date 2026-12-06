@@ -35,7 +35,7 @@ watch([() => props.month, () => props.currency, () => props.historical, page], a
   const lastDay = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
   const query = new URLSearchParams({
     date_from: value + '-01', date_to: value + '-' + lastDay,
-    kind: historical ? 'flow' : 'in', currency, page: number, page_size: pageSize, paginated: 'true',
+    kind: historical ? 'flow' : 'in', currency, page: number, page_size: pageSize, paginated: 'true', effective_only: 'true',
   });
   pending.value = true;
   failed.value = false;
