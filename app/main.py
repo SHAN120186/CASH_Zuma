@@ -401,17 +401,20 @@ def get_dashboard(request:Request,currency:Literal['UZS','USD','EUR']='UZS',days
             if ids:
                 opening_dates = {account.id: account.opening_date for account in accounts}
                 excluded = deleted_ledger_ids(s)
-                movements = s.execute(select(Ledger.id, Ledger.date, Ledger.account_id, Ledger.to_account_id,
+                turnover = effective_cashflows(s).with_only_columns(Ledger.kind, func.sum(Ledger.amount)).where(
+                    Ledger.account_id.in_(ids), Ledger.date.between(first, last),
+                    Ledger.kind.in_(('in', 'out')), Ledger.id.not_in(excluded),
+                ).group_by(Ledger.kind)
+                totals = dict(s.execute(turnover).all())
+                income, expense = totals.get('in', 0), totals.get('out', 0)
+
+                # Daily balances follow the actual journal, including the dates of reversals.
+                movements = s.execute(select(Ledger.date, Ledger.account_id, Ledger.to_account_id,
                                              Ledger.kind, Ledger.amount).where(
                     Ledger.date.between(first, last),
                     or_(Ledger.account_id.in_(ids), Ledger.to_account_id.in_(ids)),
                 ))
-                for entry_id, day, source, target, kind, amount in movements:
-                    if source in ids and entry_id not in excluded:
-                        if kind == 'in':
-                            income += amount
-                        elif kind == 'out':
-                            expense += amount
+                for day, source, target, kind, amount in movements:
                     change = 0
                     if source in ids and day >= opening_dates[source]:
                         change += amount if kind == 'in' else -amount
@@ -1001,7 +1004,7 @@ def delete_receipt(id:int,request:Request,version:int=Query(ge=1)):
         return {'id':r.id,'version':r.version,'status':r.status}
 
 @app.get('/api/ledger')
-def ledger_list(request:Request,include_deleted:bool=False,date_from:Optional[date]=None,date_to:Optional[date]=None,currency:Optional[Literal['UZS','USD','EUR']]=None,q:str='',page:int=Query(1,ge=1),page_size:int=Query(10,ge=1,le=100),paginated:bool=False,kind:Optional[Literal['in','out','transfer','flow']]=None):
+def ledger_list(request:Request,include_deleted:bool=False,date_from:Optional[date]=None,date_to:Optional[date]=None,currency:Optional[Literal['UZS','USD','EUR']]=None,q:str='',page:int=Query(1,ge=1),page_size:int=Query(10,ge=1,le=100),paginated:bool=False,kind:Optional[Literal['in','out','transfer','flow']]=None,effective_only:bool=False):
     with unit() as s:
         u,_=session_user(s,request,'ledger')
         if include_deleted and u.role!='admin':raise HTTPException(403,'Удалённые операции доступны администратору холдинга.')
@@ -1010,7 +1013,8 @@ def ledger_list(request:Request,include_deleted:bool=False,date_from:Optional[da
         from .treasury import conversion_leg_ids
         funding_legs=protected_ledger_ids(s);conversion_legs=conversion_leg_ids(s)
         if date_from and date_to and date_from>date_to:raise HTTPException(422,'Начало периода позже окончания.')
-        query=select(Ledger).join(Account,Account.id==Ledger.account_id).outerjoin(Category,Category.id==Ledger.category_id)
+        query = effective_cashflows(s) if effective_only else select(Ledger)
+        query = query.join(Account,Account.id==Ledger.account_id).outerjoin(Category,Category.id==Ledger.category_id)
         if not include_deleted:query=query.where(Ledger.id.not_in(deleted_ids))
         # Плательщик без просмотра реестра видит операции только своего канала: кассир — кассу, бухгалтер — банк.
         channels=payment_channels(perms_of(u))
