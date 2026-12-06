@@ -36,10 +36,11 @@ PUBLIC_ORIGIN=os.getenv('PUBLIC_ORIGIN','').rstrip('/')
 
 @asynccontextmanager
 async def lifespan(app):
-    initialize()
-    # A stored Telegram group under a chat id fixed in BOT_REPORT_GROUPS must not outlive the entry.
-    drop_shadowed_groups()
-    drop_orphan_groups()
+    if os.getenv('UZGERMED_EXISTING_DATABASE') != '1':
+        initialize()
+        # A stored Telegram group under a chat id fixed in BOT_REPORT_GROUPS must not outlive the entry.
+        drop_shadowed_groups()
+        drop_orphan_groups()
     yield
 app=FastAPI(title='UZGERMED Treasury',version='2.31.0',docs_url=None,redoc_url=None,openapi_url=None,lifespan=lifespan)
 app.add_middleware(TrustedHostMiddleware,allowed_hosts=ALLOWED)
