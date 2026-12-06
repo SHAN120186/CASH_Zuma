@@ -8,7 +8,7 @@ const props = defineProps({
   currency: {type: String, required: true},
   month: {type: String, required: true},
   historical: Boolean,
-  openingByDay: {type: Object, default: () => ({})},
+  history: {type: Object, default: null},
 });
 const page = ref(1);
 const result = ref({items: [], total: 0});
@@ -16,7 +16,15 @@ const pending = ref(false);
 const failed = ref(false);
 const pageSize = 20;
 const amount = (value, currency) => formatCents(toCents(value), currency);
-const monthOpening = computed(() => props.openingByDay[props.month + '-01']);
+const indicators = computed(() => {
+  const totals = props.history?.month_totals;
+  return totals ? [
+    [tx('Остаток на начало месяца'), totals.opening],
+    [tx('Поступления'), totals.income],
+    [tx('Расходы'), totals.expense],
+    [tx('Остаток на конец месяца'), totals.closing],
+  ] : [];
+});
 const pages = computed(() => Math.ceil(result.value.total / pageSize));
 
 watch([() => props.month, () => props.currency, () => props.historical, page], async ([value, currency, historical, number], _, onCleanup) => {
@@ -48,17 +56,23 @@ watch([() => props.month, () => props.currency, () => props.historical, page], a
       <h2 id="monthly-receipts-title">{{historical ? tx('Движение денег за месяц') : tx('Поступления за месяц')}}</h2>
     </div>
     <div class="card-b">
-      <p v-if="historical && monthOpening != null">{{tx('Остаток на начало месяца')}} <strong>{{amount(monthOpening, currency)}} {{currency}}</strong></p>
+      <div v-if="indicators.length" class="sumrow">
+        <div v-for="[label, value] in indicators" :key="label" class="card tile">
+          <div class="k">{{label}}</div>
+          <div class="v num" :title="amount(value, currency)">{{formatAmount(toCents(value), currency)}} <small>{{currency}}</small></div>
+          <div v-if="formatAmount(toCents(value), currency) !== amount(value, currency)" class="d num">{{amount(value, currency)}} {{currency}}</div>
+        </div>
+      </div>
       <p v-if="pending" role="status">{{tx('Загружаем данные…')}}</p>
       <p v-else-if="failed" role="alert">{{tx('Не удалось загрузить поступления.')}}</p>
       <p v-else-if="!result.items.length">{{tx('За выбранный месяц в журнале нет операций.')}}</p>
       <template v-else>
         <div class="table-card">
           <table>
-            <thead><tr><th>{{tx('Дата')}}</th><th>{{tx('Контрагент')}}</th><th>{{tx('Банк или касса')}}</th><th v-if="historical" class="num">{{tx('На начало дня')}}</th><th class="num">{{tx('Поступления')}}</th><th v-if="historical" class="num">{{tx('Расходы')}}</th></tr></thead>
+            <thead><tr><th>{{tx('Дата')}}</th><th>{{tx('Контрагент')}}</th><th>{{tx('Банк или касса')}}</th><th v-if="historical" class="num">{{tx('На начало дня')}}</th><th class="num">{{tx('Поступления')}}</th><th v-if="historical" class="num">{{tx('Расходы')}}</th><th v-if="historical" class="num">{{tx('На конец дня')}}</th></tr></thead>
             <tbody><tr v-for="row in result.items" :key="row.id">
               <td>{{row.date}}</td><td>{{row.counterparty || '—'}}</td><td>{{row.account}}</td>
-              <td v-if="historical" class="num">{{openingByDay[row.date] == null ? '—' : amount(openingByDay[row.date], currency)}}</td>
+              <td v-if="historical" class="num">{{history?.opening_by_day?.[row.date] == null ? '—' : amount(history.opening_by_day[row.date], currency)}}</td>
               <td v-for="kind in (historical ? ['in', 'out'] : ['in'])" :key="kind" class="num">
                 <template v-if="row.kind===kind">
                   <strong>{{formatAmount(toCents(row.amount), currency)}} {{currency}}</strong>
@@ -68,6 +82,7 @@ watch([() => props.month, () => props.currency, () => props.historical, page], a
                 </template>
                 <span v-else>—</span>
               </td>
+              <td v-if="historical" class="num">{{history?.closing_by_day?.[row.date] == null ? '—' : amount(history.closing_by_day[row.date], currency)}}</td>
             </tr></tbody>
           </table>
         </div>

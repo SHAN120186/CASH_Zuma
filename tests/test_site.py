@@ -535,6 +535,24 @@ class SiteTests(unittest.TestCase):
             if month == '2026-10':
                 self.assertIn('2026-10-31', response.text)
 
+    def test_calendar_month_totals_and_daily_closing(self):
+        with unit(True) as session:
+            account = session.get(Account, self.acc)
+            account.opening_date = date(2026, 8, 1)
+            account.opening = 10000
+            creator = session.scalar(select(User.id).where(User.username == 'admin'))
+            for kind, amount in (('in', 5000), ('out', 2000)):
+                session.add(Ledger(account_id=self.acc, creator_id=creator, amount=amount,
+                                   kind=kind, reference=kind, date=date(2026, 8, 12)))
+        response = self.client.get('/api/dashboard', headers=self.h, params={'month': '2026-08'})
+        self.assertEqual(response.status_code, 200, response.text)
+        result = response.json()
+        self.assertEqual(result['month_totals'], {
+            'opening': '100.00', 'income': '50.00', 'expense': '20.00', 'closing': '130.00',
+        })
+        self.assertEqual(result['opening_by_day']['2026-08-12'], '100.00')
+        self.assertEqual(result['closing_by_day']['2026-08-12'], '130.00')
+
     def test_calendar_ledger_filters_incoming_operations_by_month(self):
         with unit(True) as session:
             creator_id = session.scalar(select(User.id).where(User.username == 'admin'))

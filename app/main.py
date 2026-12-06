@@ -351,14 +351,21 @@ def get_dashboard(request:Request,currency:Literal['UZS','USD','EUR']='UZS',days
                 if first <= account.opening_date <= last:
                     openings[account.opening_date] = openings.get(account.opening_date, 0) + account.opening
             changes = {}
+            income = expense = 0
             if ids:
                 opening_dates = {account.id: account.opening_date for account in accounts}
-                movements = s.execute(select(Ledger.date, Ledger.account_id, Ledger.to_account_id,
+                excluded = deleted_ledger_ids(s)
+                movements = s.execute(select(Ledger.id, Ledger.date, Ledger.account_id, Ledger.to_account_id,
                                              Ledger.kind, Ledger.amount).where(
                     Ledger.date.between(first, last),
                     or_(Ledger.account_id.in_(ids), Ledger.to_account_id.in_(ids)),
                 ))
-                for day, source, target, kind, amount in movements:
+                for entry_id, day, source, target, kind, amount in movements:
+                    if source in ids and entry_id not in excluded:
+                        if kind == 'in':
+                            income += amount
+                        elif kind == 'out':
+                            expense += amount
                     change = 0
                     if source in ids and day >= opening_dates[source]:
                         change += amount if kind == 'in' else -amount
@@ -366,13 +373,20 @@ def get_dashboard(request:Request,currency:Literal['UZS','USD','EUR']='UZS',days
                         change += amount
                     changes[day] = changes.get(day, 0) + change
             opening_by_day = {}
+            closing_by_day = {}
             day = first
             while day <= last:
                 balance += openings.get(day, 0)
                 opening_by_day[str(day)] = money(balance)
                 balance += changes.get(day, 0)
+                closing_by_day[str(day)] = money(balance)
                 day += timedelta(days=1)
-            response['opening_by_day'] = opening_by_day
+            response.update(
+                opening_by_day=opening_by_day,
+                closing_by_day=closing_by_day,
+                month_totals={'opening': opening_by_day[str(first)], 'income': money(income),
+                              'expense': money(expense), 'closing': closing_by_day[str(last)]},
+            )
             return response
         horizon = (last-current).days+1
         if horizon > 400:

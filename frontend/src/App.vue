@@ -816,7 +816,7 @@ onMounted(async()=>{const epoch=companyEpoch;try{const r=await api('/api/me');if
     <!-- Календарь -->
     <template v-if="page==='calendar'">
      <div class="tb"><label v-if="has('ledger')">{{tx('Месяц')}} <input type="month" :value="chosenCalendarMonth" :aria-label="tx('Месяц календаря')" @change="calendarMonth=$event.target.value;load()"></label></div>
-     <MonthlyReceipts v-if="has('ledger')" :key="`${companyId}:${currency}:${chosenCalendarMonth}`" :api="api" :currency="currency" :month="chosenCalendarMonth" :historical="historicalCalendar" :opening-by-day="dash?.month===chosenCalendarMonth ? dash.opening_by_day : undefined" />
+     <MonthlyReceipts v-if="has('ledger')" :key="`${companyId}:${currency}:${chosenCalendarMonth}`" :api="api" :currency="currency" :month="chosenCalendarMonth" :historical="historicalCalendar" :history="dash?.month===chosenCalendarMonth ? dash : null" />
      <p v-if="historicalCalendar" class="sub">{{tx('Месяц завершён. Показаны проведённые операции из журнала.')}}</p>
      <template v-if="dash&&!dash.history_only&&!historicalCalendar&&!busy">
      <h2>{{tx('Прогноз поступлений и платежей')}}</h2>

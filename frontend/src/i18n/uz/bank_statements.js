@@ -1,4 +1,6 @@
 export default {
+  'Остаток на конец месяца': 'Oy oxiridagi qoldiq',
+  'На конец дня': 'Kun oxirida',
   'Движение денег за месяц': 'Oylik pul harakati',
   'Банк или касса': 'Bank yoki kassa',
   'Остаток на начало месяца': 'Oy boshidagi qoldiq',
