@@ -1,7 +1,8 @@
 {
-  "version": "2.50.0",
-  "date": "2026-12-06",
+  "version": "2.50.1",
+  "date": "2026-12-07",
   "changes": [
+    "Восстановлен личный архив отчётов в Telegram-боте: PDF и Excel сохраняются в выбранной компании; скачивание доступно только при соответствующих правах. При загрузке и каждом скачивании доступ проверяется заново.",
     "В черновике выписки галочка «Подтверждаю счёт…» только подтверждает выбранный счёт. Проведение запускается отдельной кнопкой. Повторное нажатие не дублирует операции. После новой проверки или открытия другого черновика счёт подтверждают заново.",
     "Календарь исключает исходную проводку и её сторно из оборотов. Остатки на начало и конец дня по-прежнему считаются по журналу.",
     "Список заявок повторяет запрос на чтение при кратком сбое подключения к базе.",
@@ -230,6 +231,7 @@
     "Длинные названия файлов и кнопки выбора шаблона переносятся на узком экране. В ТЭО дата архива отдельно обозначена и не подменяет начало финансового прогноза."
   ],
   "changes_uz": [
+    "Telegram botdagi shaxsiy hisobot arxivi tiklandi: PDF va Excel tanlangan kompaniyada saqlanadi, yuklab olish uchun tegishli huquq talab qilinadi. Har bir yuklash va yuklab olishda ruxsat qayta tekshiriladi.",
     "Bazaga ulanish vaqtincha uzilsa, arizalar ro‘yxati qayta so‘raladi.",
     "Kalendarga kun oxiridagi qoldiq va oy yakunlari kartochkalari qo‘shildi.",
     "O‘tgan oy kalendarida tushum va xarajatlar alohida ustunlarda. Oy va har kun boshidagi qoldiqlar ko‘rsatiladi.",
