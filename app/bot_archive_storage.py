@@ -30,10 +30,9 @@ def _validate_existing(conn, table):
     pk = tuple(info.get_pk_constraint(table.name).get('constrained_columns') or ())
     if pk != ('id',):
         raise RuntimeError('Incompatible archive primary key')
+    # Only table-level UNIQUE constraints count. An ordinary index can be partial,
+    # or PostgreSQL may retain it invalid/not-ready after an interrupted build.
     unique = {tuple(x['column_names']) for x in info.get_unique_constraints(table.name)}
-    unique |= {tuple(x['column_names']) for x in info.get_indexes(table.name)
-               if x.get('unique') and (x.get('dialect_options') or {}).get('postgresql_where') is None
-               and (x.get('dialect_options') or {}).get('sqlite_where') is None}
     if not UNIQUE[table.name] <= unique:
         raise RuntimeError('Incompatible archive uniqueness constraints')
     foreign = {(tuple(x['constrained_columns']), x['referred_table'], tuple(x['referred_columns']))

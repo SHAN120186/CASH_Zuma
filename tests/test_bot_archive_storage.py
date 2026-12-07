@@ -67,6 +67,19 @@ class ArchiveStorageTests(unittest.TestCase):
         with self.engine.connect() as conn:
             self.assertFalse(inspect(conn).has_table('report_archive_files'))
 
+    def test_unique_index_cannot_replace_table_constraint(self):
+        with self.engine.begin() as conn:
+            conn.execute(text('''CREATE TABLE report_archives (
+                id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
+                title VARCHAR(160) NOT NULL, period_start DATE NOT NULL, period_end DATE NOT NULL,
+                request_key VARCHAR(36) NOT NULL, version INTEGER NOT NULL, status VARCHAR(10) NOT NULL,
+                created_by INTEGER NOT NULL REFERENCES users(id), uploaded_at DATETIME NOT NULL,
+                UNIQUE (company_id,version))'''))
+            conn.execute(text('CREATE UNIQUE INDEX archive_key_index ON report_archives (company_id,request_key)'))
+        with self.assertRaisesRegex(RuntimeError, 'uniqueness'): prepare_archive_storage(self.engine)
+        with self.engine.connect() as conn:
+            self.assertFalse(inspect(conn).has_table('report_archive_files'))
+
     def test_sqlite_ddl_is_rolled_back_if_second_creation_fails(self):
         from unittest.mock import patch
         from app.bot_archive_storage import TABLES
@@ -119,3 +132,20 @@ class PostgresArchiveStorageTests(unittest.TestCase):
         prepare_archive_storage(engine)
         with engine.connect() as conn:
             self.assertEqual(conn.execute(text('SELECT title FROM report_archives WHERE id=1')).scalar_one(), 'synthetic')
+        # A failed concurrent index can remain present but invalid in PostgreSQL.
+        # It must not be treated as the table's idempotency constraint.
+        with engine.begin() as conn:
+            unique = inspect(conn).get_unique_constraints('report_archives')
+            name = next(c['name'] for c in unique if tuple(c['column_names']) == ('company_id', 'request_key'))
+            quoted = conn.dialect.identifier_preparer.quote(name)
+            conn.exec_driver_sql(f'ALTER TABLE report_archives DROP CONSTRAINT {quoted}')
+            conn.execute(text("INSERT INTO report_archives (id, company_id, title, period_start, period_end, request_key, version, status, created_by, uploaded_at) VALUES (2,1,'duplicate','2026-01-01','2026-01-02','test-key',2,'draft',1,'2026-01-02')"))
+        with engine.connect().execution_options(isolation_level='AUTOCOMMIT') as conn:
+            from sqlalchemy.exc import IntegrityError
+            with self.assertRaises(IntegrityError):
+                conn.exec_driver_sql('CREATE UNIQUE INDEX CONCURRENTLY invalid_archive_key ON report_archives (company_id,request_key)')
+            valid = conn.execute(text("SELECT indisvalid FROM pg_index WHERE indexrelid='invalid_archive_key'::regclass")).scalar_one()
+            self.assertFalse(valid)
+        with self.assertRaisesRegex(RuntimeError, 'uniqueness'): prepare_archive_storage(engine)
+        with engine.connect() as conn:
+            self.assertEqual(conn.execute(text('SELECT count(*) FROM report_archives')).scalar_one(), 2)
