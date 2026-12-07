@@ -444,7 +444,11 @@ def daily_summary_payload(s, chat_id, report_date, companies, codes, scope_id, c
                            'account_name': mask_digits(a.name, 80),
                            'to_account_name': mask_digits(target.name, 80) if target else '',
                            'purpose': mask_digits(' · '.join(x for x in (categories.get(t.category_id, ''), t.note) if x), 200),
-                           'date': str(t.date)})
+                           'date': str(t.date),
+                           # 2.51.0: a conversion leg says so itself, so the bot never guesses by its name.
+                           # Only on those legs: other operations, and the revision of days without
+                           # a conversion, stay exactly as before.
+                           **({'conversion': True} if t.kind in totals and t.category_id in conversion_ids else {})})
 
     def movements(kind):
         rows = sorted((totals[kind] if kind in totals else conversion).items(),
