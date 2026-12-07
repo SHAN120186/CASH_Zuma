@@ -54,6 +54,19 @@ class ArchiveStorageTests(unittest.TestCase):
             fks = inspect(conn).get_foreign_keys('report_archive_files')
             self.assertTrue(any(f['constrained_columns'] == ['archive_id'] and f['referred_table'] == 'companies' for f in fks))
 
+    def test_partial_unique_index_is_not_a_complete_idempotency_guard(self):
+        with self.engine.begin() as conn:
+            conn.execute(text('''CREATE TABLE report_archives (
+                id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
+                title VARCHAR(160) NOT NULL, period_start DATE NOT NULL, period_end DATE NOT NULL,
+                request_key VARCHAR(36) NOT NULL, version INTEGER NOT NULL, status VARCHAR(10) NOT NULL,
+                created_by INTEGER NOT NULL REFERENCES users(id), uploaded_at DATETIME NOT NULL,
+                UNIQUE (company_id,version))'''))
+            conn.execute(text("CREATE UNIQUE INDEX partial_archive_key ON report_archives (company_id,request_key) WHERE status='ready'"))
+        with self.assertRaisesRegex(RuntimeError, 'uniqueness'): prepare_archive_storage(self.engine)
+        with self.engine.connect() as conn:
+            self.assertFalse(inspect(conn).has_table('report_archive_files'))
+
     def test_sqlite_ddl_is_rolled_back_if_second_creation_fails(self):
         from unittest.mock import patch
         from app.bot_archive_storage import TABLES

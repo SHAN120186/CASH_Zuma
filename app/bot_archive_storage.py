@@ -32,8 +32,8 @@ def _validate_existing(conn, table):
         raise RuntimeError('Incompatible archive primary key')
     unique = {tuple(x['column_names']) for x in info.get_unique_constraints(table.name)}
     unique |= {tuple(x['column_names']) for x in info.get_indexes(table.name)
-               if x.get('unique') and not (x.get('dialect_options') or {}).get('postgresql_where')
-               and not (x.get('dialect_options') or {}).get('sqlite_where')}
+               if x.get('unique') and (x.get('dialect_options') or {}).get('postgresql_where') is None
+               and (x.get('dialect_options') or {}).get('sqlite_where') is None}
     if not UNIQUE[table.name] <= unique:
         raise RuntimeError('Incompatible archive uniqueness constraints')
     foreign = {(tuple(x['constrained_columns']), x['referred_table'], tuple(x['referred_columns']))
