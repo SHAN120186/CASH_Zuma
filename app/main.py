@@ -43,6 +43,12 @@ async def lifespan(app):
         # A stored Telegram group under a chat id fixed in BOT_REPORT_GROUPS must not outlive the entry.
         drop_shadowed_groups()
         drop_orphan_groups()
+    from .bot_archive_storage import ensure_archive_storage
+    try:
+        ensure_archive_storage(app)
+    except Exception:
+        # Archive storage may be unavailable without preventing the whole site starting.
+        pass
     yield
 app=FastAPI(title='UZGERMED Treasury',version='2.31.0',docs_url=None,redoc_url=None,openapi_url=None,lifespan=lifespan)
 app.add_middleware(TrustedHostMiddleware,allowed_hosts=ALLOWED)
@@ -1629,6 +1635,8 @@ app.include_router(admin_router)
 
 from .bot_api import router as bot_router
 app.include_router(bot_router)
+from .bot_report_archives import router as bot_report_archives_router
+app.include_router(bot_report_archives_router)
 
 from .requests_api import router as requests_router
 app.include_router(requests_router)
