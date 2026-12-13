@@ -2,18 +2,44 @@
 
 Synthetic data only.
 """
+import hashlib
+import io
+import json
 import unittest
 from datetime import timedelta
+from types import SimpleNamespace
+from unittest.mock import patch
 
+from openpyxl import Workbook
 from sqlalchemy import select
 
 from tests.test_bank_statement_suspense import SuspenseTests
 from app.bank_statement_guard import unreconciled_statements
 from app.bank_statement_models import BankStatementLine
-from app.db import Account, Audit, Category, Ledger, PaymentRequest, User, unit
+from app.db import Account, Audit, Category, Ledger, PaymentRequest, RequestDocument, User, unit
+from app.request_payment_evidence import XLSX, _customs_calculation, _exchange_contract
 from app.services import account_balance
 
 PAY = dict(name='Supplier', inn='300000002', debit='600.00')
+EXCHANGE = dict(PAY, doc='PAY-1', purpose='Согласно дог № 888888')
+CONTRACT = ('Договор купли - продажи № _888888 Реквизиты продавца Demo Factory '
+            'Реквизиты покупателя ИНН 300000001 счет 20200000000000000001 '
+            'Реквизиты для оплаты по сделке ИНН 300000002 МФО 00014 счет 20200000000000000002 '
+            'Предмет договора Сумма договора Валюта 600.00 сум')
+CUSTOMS_ROW = dict(PAY, doc='PAY-1', inn='201122919', acc='23402000000000000001',
+                   purpose='09570~123456789012345678901234567~300000003~За тамож. рассмотрение')
+
+
+def customs_book(product='Cartridge', charge=100):
+    book = Workbook()
+    sheet = book.active
+    sheet.append(['Товар', 'Жами толов суммаси', 'Божхона номи'])
+    sheet.append(['Filter', charge, 'ABC'])
+    sheet.append([product, 500, 'ABC'])
+    sheet.append([None, 600])
+    buffer = io.BytesIO()
+    book.save(buffer)
+    return buffer.getvalue()
 
 
 class AutoCloseTests(SuspenseTests):
@@ -157,6 +183,124 @@ class AutoCloseTests(SuspenseTests):
         self.assertEqual((state['line'], state['book']), (('auto_outgoing_posted', None), 99940000))
 
 
+class DocumentCloseTests(AutoCloseTests):
+    """The payee in the bank file is an intermediary. The request has no INN."""
+
+    def setup_debit(self, row, *, customs=False, workbook=None, extra_rows=()):
+        self.loaded(self.built([row, *extra_rows], day_from=self.day(-2)), actor=self.accountant)
+        rid = self.pending(inn='')
+        with unit(True) as s:
+            req = s.get(PaymentRequest, rid)
+            req.counterparty = 'ABC Filter Cartridge' if customs else 'Demo Factory'
+            if customs:
+                req.purpose = 'Tamojnida 2 ta yuk Filter Cartridge'
+                req.due_date = self.day(-2)
+                s.get(Category, req.category_id).name = 'Таможенные платежи'
+            if workbook:
+                doc = s.scalar(select(RequestDocument).where(
+                    RequestDocument.request_id == rid, RequestDocument.kind == 'internal'))
+                doc.content = workbook
+                doc.mime = XLSX
+                doc.filename = 'test.xlsx'
+                doc.sha256 = hashlib.sha256(workbook).hexdigest()
+            line = s.scalar(select(BankStatementLine).where(BankStatementLine.document_number == 'PAY-1'))
+            self.assertEqual(line.status, 'auto_outgoing_posted')
+            self.entry_id = line.ledger_id
+        return rid
+
+    def assert_linked_once(self, rid, proof):
+        check = self.check(rid)
+        self.assertEqual(check.status_code, 200, check.text)
+        path = f'/api/requests/{rid}/decision'
+        body = {'action': 'approve', 'note': 'Synthetic approval'}
+        finance = self.post(path, body, *self.stage_user('finance'))
+        self.assertEqual(finance.json()['status'], 'pending')
+        self.assertIsNone(self.state(rid)['line'][1])
+        body['version'] = finance.json()['version']
+        director = self.stage_user('director')
+        response = self.post(path, body, *director)
+        self.assertEqual(response.json()['status'], 'paid', response.text[:200])
+        self.assertEqual(self.post(path, body, *director).status_code, 409)
+        state = self.state(rid)
+        self.assertEqual(state['payments'], [(rid, str(self.day(-2)), state['category'])])
+        self.assertEqual((state['line'], state['book'], state['marks']), (('manual_paid', rid), 99940000, 0))
+        with unit() as s:
+            entry = s.get(Ledger, self.entry_id)
+            self.assertEqual(entry.request_id, rid)
+            evidence = json.loads(s.get(Audit, state['audit']).detail)
+            self.assertEqual(evidence['proof'], proof)
+            self.assertEqual(s.get(RequestDocument, evidence['document_id']).request_id, rid)
+        for scope, expected in [('active', False), ('archived', True)]:
+            result = self.client.get('/api/requests', params={'archive': scope}, headers=self.h)
+            self.assertEqual(rid in [row['id'] for row in result.json()], expected)
+
+    def test_exchange_payment_uses_contract_and_seller(self):
+        rid = self.setup_debit(EXCHANGE)
+        with patch('app.request_payment_evidence.PdfReader') as pdf:
+            pdf.return_value.pages[0].extract_text.return_value = CONTRACT
+            self.assert_linked_once(rid, 'exchange_contract')
+
+    def test_treasury_payment_uses_sum_of_customs_rows(self):
+        rid = self.setup_debit(CUSTOMS_ROW, customs=True, workbook=customs_book())
+        self.assert_linked_once(rid, 'customs_calculation')
+
+    def test_wrong_contract_seller_and_larger_grouped_total_are_not_proof(self):
+        line = SimpleNamespace(purpose=EXCHANGE['purpose'], correspondent_mfo='00014',
+                               correspondent_inn=PAY['inn'], correspondent_account='20200000000000000002')
+        batch = SimpleNamespace(owner_inn='300000001', account_number='20200000000000000001')
+        req = SimpleNamespace(amount=60000, counterparty='Demo Factory')
+        with patch('app.request_payment_evidence.PdfReader') as pdf:
+            for before, after in [('888888', '8888881'), ('Demo Factory', 'Other Seller'), ('600.00', '1 600.00')]:
+                with self.subTest(changed=before):
+                    pdf.return_value.pages[0].extract_text.return_value = CONTRACT.replace(before, after)
+                    self.assertFalse(_exchange_contract(b'', req, line, batch))
+
+    def test_same_amount_and_contract_number_without_payee_account_are_insufficient(self):
+        rid = self.setup_debit(EXCHANGE)
+        with patch('app.request_payment_evidence.PdfReader') as pdf:
+            pdf.return_value.pages[0].extract_text.return_value = CONTRACT.replace('20200000000000000002', '999')
+            self.assertEqual(self.approve(rid).status_code, 200)
+        self.stays(rid)
+
+    def test_invalid_pdf_does_not_block_approval(self):
+        rid = self.setup_debit(EXCHANGE)
+        self.assertEqual(self.approve(rid).status_code, 200)
+        self.stays(rid)
+
+    def test_matching_total_with_wrong_cargo_or_row_sum_stays_open(self):
+        for workbook in (customs_book(product='Other'), customs_book(charge=99)):
+            self.assertFalse(_customs_calculation(workbook, SimpleNamespace(
+                amount=60000, counterparty='ABC Filter Cartridge', purpose='Tamojnida Filter Cartridge')))
+        self.assertFalse(_customs_calculation(customs_book(), SimpleNamespace(
+            amount=60000, counterparty='ABC Filter Cartridge', purpose='Tamojnida 3 ta yuk')))
+
+    def test_two_booked_bank_candidates_without_inn_stay_unlinked(self):
+        rid = self.setup_debit(CUSTOMS_ROW, customs=True, workbook=customs_book(),
+                               extra_rows=[dict(CUSTOMS_ROW, doc='PAY-2')])
+        before = self.state(rid)
+        self.assertEqual(self.approve(rid).status_code, 200)
+        self.stays(rid)
+        self.assertEqual(self.state(rid)['payments'], before['payments'])
+
+    def test_customs_payment_on_different_day_stays_unlinked(self):
+        rid = self.setup_debit(CUSTOMS_ROW, customs=True, workbook=customs_book())
+        with unit(True) as s:
+            s.get(PaymentRequest, rid).due_date = self.day(-1)
+        self.assertEqual(self.approve(rid).status_code, 200)
+        self.stays(rid)
+
+    def test_competing_request_without_inn_blocks_link(self):
+        rid = self.setup_debit(CUSTOMS_ROW, customs=True, workbook=customs_book())
+        self.pending(inn='')
+        self.assertEqual(self.approve(rid).status_code, 200)
+        self.stays(rid)
+
+    def test_ordinary_debit_without_inn_is_not_matched_on_amount(self):
+        rid = self.setup_debit(dict(PAY, doc='PAY-1'))
+        self.assertEqual(self.approve(rid).status_code, 200)
+        self.stays(rid)
+
+
 class OtherCardTests(AutoCloseTests):
     """Another bank card of the company holds a manual record of the same debit."""
 
@@ -182,6 +326,8 @@ def load_tests(loader, tests, pattern):
     suite = unittest.TestSuite(AutoCloseTests(name) for name in loader.getTestCaseNames(AutoCloseTests)
                                if name in vars(AutoCloseTests))
     suite.addTests(OtherCardTests(name) for name in loader.getTestCaseNames(OtherCardTests) if name in vars(OtherCardTests))
+    suite.addTests(DocumentCloseTests(name) for name in loader.getTestCaseNames(DocumentCloseTests)
+                   if name in vars(DocumentCloseTests))
     return suite
 
 

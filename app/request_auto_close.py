@@ -18,9 +18,8 @@ Only a sure pair is linked; anything else stays for a person, as before:
   doubt is the similar request; of a confirmed statement whose totals are verified; not a payment to the company
   itself (its INN or its own account); the bank paid after the request was created (an old debit never closes a
   new request: a regular payee is paid the same amount again and again);
-* the payee INN is the request's (a treasury payment names it in its purpose; for a debit before the approval only
-  the direct INN counts, as in the manual route); the purpose names no other request; the line is not repeated
-  inside its file;
+* the payee INN is the request's (for an early debit only the direct INN counts). Without an INN only an
+  existing unallocated debit with independent document evidence can be linked. The purpose names no other request;
 * exactly one bank line of the card fits the request (open review lines count too), and no other request fits the
   line: approved, on approval or returned, or paid without a bank line proving that payment;
 * nobody recorded the same amount on that day by hand (this card or another card of the company);
@@ -38,7 +37,7 @@ from sqlalchemy import select
 
 from .bank_statement_models import BankStatementBatch, BankStatementLine
 from .db import Account, Ledger, PaymentRequest
-from .services import deleted_ledger_ids, effective_cashflows, local_date, log, money
+from .services import deleted_ledger_ids, effective_cashflows, local_date, log, money, route_complete
 
 ACTION = 'Заявка закрыта автоматически: банк уже оплатил'
 SKIPPED = 'Заявка не закрыта автоматически'
@@ -50,7 +49,7 @@ RIVAL_STATUSES = ('pending', 'returned', 'approved')
 
 
 def _lines(s, req, account):
-    """Unlinked debits of confirmed statements of the card with the request's amount and payee."""
+    """Without an INN count every unlinked candidate of that amount before looking at documents."""
     from .bank_statement_line_group import pays_inn
     rows = s.execute(select(BankStatementLine, BankStatementBatch).join(
         BankStatementBatch, BankStatementBatch.id == BankStatementLine.batch_id).where(
@@ -58,7 +57,7 @@ def _lines(s, req, account):
             BankStatementLine.direction == 'out', BankStatementLine.amount == req.amount,
             BankStatementLine.request_id.is_(None), BankStatementLine.include_in_daily.is_(True),
             BankStatementLine.status.in_(WAITING + ('auto_outgoing_posted',))))
-    return [(line, batch) for line, batch in rows if pays_inn(line, req.counterparty_inn)]
+    return [(line, batch) for line, batch in rows if not req.counterparty_inn or pays_inn(line, req.counterparty_inn)]
 
 
 def _own(s, batch, line, req):
@@ -76,7 +75,7 @@ def _rivals(s, req, line):
     others = [other for other in s.scalars(select(PaymentRequest).where(
         PaymentRequest.id != req.id, PaymentRequest.account_id == req.account_id,
         PaymentRequest.amount == req.amount, PaymentRequest.status.in_(RIVAL_STATUSES + ('paid',))))
-        if other.counterparty_inn and pays_inn(line, other.counterparty_inn)]
+        if not req.counterparty_inn or pays_inn(line, other.counterparty_inn)]
     paid = [other.id for other in others if other.status == 'paid']
     proven = set()
     if paid:
@@ -103,7 +102,7 @@ def _manual_same_day(s, account, line, entry):
 
 
 def _pair(s, req, account):
-    """The one bank debit that surely is the request's payment, or None: (line, batch, «На разбор» entry or None)."""
+    """Find a unique debit and keep its supporting document in the audit of the link."""
     from .bank_statement_request_number import request_numbers
     from .bank_statement_suspense import suspense_entry
     found = _lines(s, req, account)
@@ -128,11 +127,27 @@ def _pair(s, req, account):
     if numbers and numbers != {req.id}:
         return None
     early = line.date < local_date(req.approved_at)
-    if early and line.correspondent_inn != req.counterparty_inn:
+    if req.counterparty_inn and early and line.correspondent_inn != req.counterparty_inn:
         return None
     if _own(s, batch, line, req) or _rivals(s, req, line) or _manual_same_day(s, account, line, entry):
         return None
-    return line, batch, entry
+    evidence = {}
+    if not req.counterparty_inn:
+        from .bank_statement_api import _fingerprint, _line_data
+        from .bank_statement_suspense import release_blocks
+        from .request_payment_evidence import document_evidence
+        if (entry is None or not line.document_number or not batch.owner_inn
+                or batch.company_id != account.company_id or line.company_id != account.company_id
+                or batch.account_id != account.id or batch.currency != account.currency
+                or not batch.period_from <= line.date <= batch.period_to
+                or not account.opening_date <= line.date <= local_date(req.approved_at)
+                or _fingerprint(batch.account_number, _line_data(line)) != line.fingerprint
+                or release_blocks(s, [(line, entry)])):
+            return None
+        evidence = document_evidence(s, req, line, batch)
+        if not evidence:
+            return None
+    return line, batch, entry, evidence
 
 
 class _Unreconciled(Exception):
@@ -169,30 +184,28 @@ def _post(s, user, req, line, batch, account):
 def auto_close_by_statement(s, user, req):
     """Link `req` (just approved) to the bank debit that already paid it, when the pair is sure. Returns a short
     result dict or None. Never raises: a refusal is rolled back and the request stays approved."""
-    if req.status != 'approved' or not req.counterparty_inn or req.approved_at is None:
+    if req.status != 'approved' or req.approved_at is None or not route_complete(req):
         return None
     account = s.get(Account, req.account_id)
     if account is None or account.kind != 'bank' or account.archived:
         return None
     from .bank_statement_request_links import _blocked_requests, _link_one, _number
-    if _blocked_requests(s, [req.id]).get(req.id):
-        return None
     pair = _pair(s, req, account)
-    if pair is None:
+    if pair is None or _blocked_requests(s, [req.id]).get(req.id):
         return None
-    line, batch, entry = pair
+    line, batch, entry, evidence = pair
     s.info['bank_auto_close'] = req.id
     try:
         with s.begin_nested():
             if entry is not None:
                 _link_one(s, user, {'request_id': req.id, 'ledger_id': entry.id, 'line_id': line.id,
                                     'request_version': req.version, 'number': _number(req.id)},
-                          batch, account, REASON, {'auto_on_approval': True})
+                          batch, account, REASON, {'auto_on_approval': True, **evidence})
             else:
                 entry = _post(s, user, req, line, batch, account)
             log(s, user, ACTION, 'request', req.id, json.dumps({
                 'line_id': line.id, 'batch_id': batch.id, 'ledger_id': entry.id, 'bank_date': str(line.date),
-                'document': line.document_number, 'amount': money(line.amount), 'currency': account.currency},
+                'document': line.document_number, 'amount': money(line.amount), 'currency': account.currency, **evidence},
                 ensure_ascii=False))
     except (HTTPException, _Unreconciled) as exc:
         detail = getattr(exc, 'detail', 'Выписка перестала бы сходиться с учётом.')
