@@ -80,6 +80,7 @@ def modules(path):
       (r'/api/(?:approval|director-policy)',('approval',)),
       (r'/api/(?:users|company-users|delegations)(?:/|$)',('users',)),
       (r'/api/audit(?:/|$)',('audit',)),
+      (r'/api/(?:report-archive-companies|report-archives)(?:/|$)',('report',)),
       (r'/api/(?:report|group-report|export/report|cash-plan|plan-note|plan-import|report-schedules)(?:[/.]|$)',('report',)),
       (r'/api/(?:import|model)(?:/|$)',('import',))]
     return next((names for pattern,names in routes if re.match(pattern,path)),())

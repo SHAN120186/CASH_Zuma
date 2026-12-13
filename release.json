@@ -3,6 +3,7 @@
   "date": "2026-12-13",
   "changes": [
     "Если в заявке нет ИНН, при последнем согласовании система сверяет биржевой договор или таможенный расчёт с уже учтённым списанием. При однозначном совпадении заявка переходит в архив без повторного списания. Спорные заявки остаются в списке.",
+    "Восстановлен личный архив отчётов в Telegram-боте: PDF и Excel сохраняются в выбранной компании; скачивание доступно только при соответствующих правах. При загрузке и каждом скачивании доступ проверяется заново.",
     "В черновике выписки галочка «Подтверждаю счёт…» только подтверждает выбранный счёт. Проведение запускается отдельной кнопкой. Повторное нажатие не дублирует операции. После новой проверки или открытия другого черновика счёт подтверждают заново.",
     "Календарь исключает исходную проводку и её сторно из оборотов. Остатки на начало и конец дня по-прежнему считаются по журналу.",
     "Список заявок повторяет запрос на чтение при кратком сбое подключения к базе.",
@@ -232,6 +233,7 @@
   ],
   "changes_uz": [
     "Arizada STIR ko‘rsatilmagan bo‘lsa, oxirgi tasdiqlashda tizim birja shartnomasi yoki bojxona hisob-kitobini avval qayd etilgan to‘lov bilan solishtiradi. Aniq moslik topilsa, ariza pul qayta yechilmasdan arxivga o‘tadi. Noaniq arizalar ro‘yxatda qoladi.",
+    "Telegram botdagi shaxsiy hisobot arxivi tiklandi: PDF va Excel tanlangan kompaniyada saqlanadi, yuklab olish uchun tegishli huquq talab qilinadi. Har bir yuklash va yuklab olishda ruxsat qayta tekshiriladi.",
     "Bazaga ulanish vaqtincha uzilsa, arizalar ro‘yxati qayta so‘raladi.",
     "Kalendarga kun oxiridagi qoldiq va oy yakunlari kartochkalari qo‘shildi.",
     "O‘tgan oy kalendarida tushum va xarajatlar alohida ustunlarda. Oy va har kun boshidagi qoldiqlar ko‘rsatiladi.",
