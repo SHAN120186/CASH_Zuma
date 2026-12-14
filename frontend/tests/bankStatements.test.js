@@ -788,6 +788,31 @@ test('a confirmed bank part shows remaining debt and does not count the request 
   assert.match(summary,/CF-00009.*Осталосьоплатить4000000UZS/);
 });
 
+test('Drive discovers without posting and imports only the signed company file after a click',async t=>{
+  const writes=[];
+  const offer={account_id:21,account_name:accounts[0].name,start:'2026-10-29',end:'2026-10-30',
+    digest:'f'.repeat(64),token:'1'.repeat(64),currency:'UZS',closing:'90.00'};
+  const api=async(url,opts={})=>{
+    if (opts.method==='POST') writes.push([url,JSON.parse(opts.body)]);
+    if (url.endsWith('/settings')) return {fee_category_id:null,drive_enabled:true};
+    if (url.endsWith('/drive/next')) return {statement:offer};
+    if (url.endsWith('/drive/preview')) return statement;
+    if (url.endsWith('/commit')) return {...statement,status:'committed',auto_paid:1,review:0,linked_paid:0};
+    return {items:[]};
+  };
+  const view=mount(component,{api,companyId:1,accounts,canImport:true,canPost:true});
+  t.after(view.unmount);
+  await settle();
+  assert.match(text(view.container),/Загрузить из BANK/);
+  assert.equal(writes.length,0);
+  await Promise.all([view.state.loadFromDrive(),view.state.loadFromDrive()]);
+  await settle();
+  assert.equal(writes.length,2);
+  assert.deepEqual(writes[0],['/api/bank-statements/drive/preview',{account_id:21,digest:offer.digest,token:offer.token}]);
+  assert.equal(writes[1][1].preview_token,statement.preview_token);
+  assert.doesNotMatch(text(view.container),/Загрузить из BANK/);
+});
+
 test('upload auto-posts a reconciled statement once and leaves an inconsistent one in preview', async t => {
   for (const clean of [true, false]) {
     const commits = [];

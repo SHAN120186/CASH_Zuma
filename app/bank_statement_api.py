@@ -36,6 +36,7 @@ from .bank_statement_fees import classify_fee, post_fee, prepare_fee_context
 from .bank_statement_existing import classify_existing, process_existing
 from .bank_statement_unallocated_out import classify_unallocated_out, process_unallocated_out
 from .bank_statement_installments import guard_groups, payment_result, post_part
+from .bank_statement_drive import configured_folder, read_statements
 from .bank_statement_unallocated import category_id as unallocated_category_id, ensure_category
 from .category_catalog import catalog
 from .bank_statement_guard import (matching_payment_date, accounted_line_ids, settle_marks, set_statement_reconciliation,
@@ -962,6 +963,108 @@ def resume_preview(id: int, data: ReprocessInput, request: Request):
         return _refresh_preview(s, batch, account, user, data.fee_category_id)
 
 
+def _drive_scope(s, request):
+    user, _ = session_user(s, request, ('pay_bank', 'import'))
+    folder = configured_folder(s)
+    if not folder:
+        raise HTTPException(409, 'Папка выписок не подключена.')
+    return s.info['company_id'], user.id, folder
+
+
+def _drive_account(s, source):
+    """Never use a user's single visible account as proof of file ownership."""
+    from .bank_statement_identity import known_bindings
+    company = s.info['company_id']
+    number = source['account_number']
+    period = (date.fromisoformat(source['period_from']), date.fromisoformat(source['period_to']))
+    ids = select(BankStatementBatch.account_id).where(BankStatementBatch.company_id == company,
+        BankStatementBatch.status == 'committed', BankStatementBatch.source_ready.is_(True),
+        BankStatementBatch.account_number == number, BankStatementBatch.owner_inn == source['owner_inn'])
+    try:
+        owner = number_owner(s, company, number, *period)
+        accounts = s.scalars(select(Account).where(Account.company_id == company, Account.kind == 'bank',
+            Account.archived.is_(False), Account.id.in_([owner] if owner is not None else ids)).limit(2)).all()
+        if len(accounts) != 1 or not source['owner_inn']:
+            return None
+        account = accounts[0]
+        known, conflict = known_bindings(s, account, number, source_ready=True)
+        if conflict or not known or any(row.currency != account.currency for row in known):
+            return None
+        check_statement_currency(account, source)
+        if not confirmed_bank_binding(s, account, number, source['owner_inn'], period=period):
+            return None
+        return account
+    except HTTPException as exc:
+        if exc.status_code != 409:
+            raise
+        return None
+
+
+def _drive_current(s, account, source, digest):
+    """A renamed or re-exported historical file must not keep resurfacing."""
+    start, end = date.fromisoformat(source['period_from']), date.fromisoformat(source['period_to'])
+    if s.scalar(select(BankStatementBatch.id).where(
+            BankStatementBatch.account_id == account.id, BankStatementBatch.status == 'committed',
+            BankStatementBatch.sha256 == digest).limit(1)):
+        return False
+    existing = Counter(s.scalars(select(BankStatementLine.fingerprint).join(BankStatementBatch).where(
+        BankStatementBatch.account_id == account.id, BankStatementBatch.status == 'committed',
+        BankStatementLine.include_in_daily.is_(True), BankStatementLine.date.between(start,end))))
+    incoming = Counter(_fingerprint(source['account_number'], r) for r in source['rows'])
+    return bool(incoming - existing)
+
+
+def _drive_token(scope, digest, account_id):
+    payload = json.dumps([*scope, digest, account_id]).encode()
+    return hmac.new(jwt_key().encode(), b'bank-drive:' + payload, sha256).hexdigest()
+
+
+@router.get('/api/bank-statements/drive/next')
+def next_drive_statement(request: Request):
+    # Permission checks before any remote read, then recheck in the active
+    # company. Never hold a database connection while downloading a workbook.
+    with unit() as s:
+        scope = _drive_scope(s, request)
+        known = set(s.scalars(select(BankStatementBatch.sha256).where(
+            BankStatementBatch.company_id == scope[0], BankStatementBatch.status == 'committed')))
+    best = None
+    for digest, source in read_statements(scope[2], known):
+        with unit() as s:
+            if _drive_scope(s, request) != scope:
+                raise HTTPException(409, 'Компания или папка изменилась. Проверьте выписку снова.')
+            account = _drive_account(s, source)
+            if not account or not _drive_current(s, account, source, digest):
+                continue
+            key = (source['period_to'], source['period_from'], digest)
+            if best is None or key < best[0]:
+                best = (key, dict(digest=digest, token=_drive_token(scope, digest, account.id),
+                    account_id=account.id, account_name=account.name, currency=account.currency,
+                    start=source['period_from'], end=source['period_to'], closing=source['closing_balance']))
+    return {'statement': best[1] if best else None}
+
+
+class DriveSelection(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    digest: str = Field(pattern=r'^[0-9a-f]{64}$')
+    token: str = Field(pattern=r'^[0-9a-f]{64}$')
+    account_id: StrictInt = Field(ge=1)
+
+
+@router.post('/api/bank-statements/drive/preview')
+def preview_drive_statement(data: DriveSelection, request: Request,
+                            fee_category_id: int | None = Query(default=None, ge=1)):
+    with unit() as s:
+        scope = _drive_scope(s, request)
+        if not hmac.compare_digest(data.token, _drive_token(scope, data.digest, data.account_id)):
+            raise HTTPException(409, 'Компания или папка изменилась. Проверьте выписку снова.')
+    match = next(read_statements(scope[2], set(), wanted=data.digest), None)
+    if not match:
+        raise HTTPException(409, 'Файл изменился или удалён с Диска. Проверьте папку снова.')
+    digest, source = match
+    name = f"Bank {source['period_from']} - {source['period_to']}.xlsx"
+    return _save_preview(request, source, digest, name, data.account_id, None, fee_category_id, drive_scope=scope)
+
+
 @router.post('/api/bank-statements/preview')
 async def preview(request: Request, account_id: int | None = None,
                   currency: str | None = Query(default=None, pattern=r'^(UZS|USD|EUR)$'),
@@ -984,9 +1087,19 @@ async def preview(request: Request, account_id: int | None = None,
         source = parse_xlsx_statement(raw) if filename.lower().endswith('.xlsx') else parse_bank_statement(raw)
     except StatementParseError as exc:
         raise HTTPException(422, str(exc)) from exc
-    digest = sha256(raw).hexdigest()
+    return _save_preview(request, source, sha256(raw).hexdigest(), filename, account_id, currency, fee_category_id)
+
+
+def _save_preview(request, source, digest, filename, account_id, currency, fee_category_id, *, drive_scope=None):
     with unit(True) as s:
         user, _ = session_user(s, request, ('pay_bank', 'import'))
+        if drive_scope:
+            if drive_scope != (s.info['company_id'], user.id, configured_folder(s)):
+                raise HTTPException(409, 'Компания или папка изменилась. Проверьте выписку снова.')
+            matched = _drive_account(s, source)
+            if not matched or matched.id != account_id or not _drive_current(s, matched, source, digest):
+                raise HTTPException(409, 'Выписка не прошла проверку компании и счёта.')
+            account_id, currency = matched.id, matched.currency
         if account_id is None:
             company_id = s.info['company_id']
             bound_ids = select(BankStatementBatch.account_id).where(
@@ -1080,7 +1193,11 @@ def commit(id: int, data: Confirmation, request: Request):
             BankStatementBatch.status == 'committed',
             BankStatementBatch.period_from > batch.period_from,
             BankStatementBatch.period_to <= batch.period_to).limit(1))
-        if covered:
+        rolling = s.scalar(select(BankStatementBatch.id).where(
+            BankStatementBatch.account_id == account.id, BankStatementBatch.company_id == batch.company_id,
+            BankStatementBatch.status == 'committed', BankStatementBatch.period_from < batch.period_from,
+            BankStatementBatch.period_to > batch.period_from, BankStatementBatch.period_to <= batch.period_to).limit(1))
+        if covered or rolling:
             raise HTTPException(409, 'Файл охватывает ранее проведённую выписку. Сначала проверьте объединение.')
         lines = list(s.scalars(select(BankStatementLine).where(BankStatementLine.batch_id == batch.id)
                                .order_by(BankStatementLine.line, BankStatementLine.id)))
@@ -1182,7 +1299,10 @@ def statement_settings(request: Request):
             _fee_category(s, fee_id)
         except (ValueError, HTTPException):
             fee_id = None
-        return {'fee_category_id': fee_id}
+        result = {'fee_category_id': fee_id}
+        if configured_folder(s):
+            result['drive_enabled'] = True
+        return result
 
 
 @router.get('/api/bank-statements/reprocess/batches')

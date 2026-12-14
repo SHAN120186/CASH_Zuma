@@ -247,6 +247,41 @@ class ExtendTests(SuspenseTests):
             result, _ = self.extend(draft['id'])
             self.assertEqual(result.status_code,409,result.text)
 
+    def test_rolling_export_cannot_omit_prior_rows_on_a_closed_day(self):
+        self.loaded(self.built(self.old_rows(), day_from=self.day(-4),day_to=self.day(-2)))
+        prior = self.old_rows()[-1]
+        additions = [dict(BUYER,doc='CREDIT2',day=self.day(-2),credit='14.50'),
+                     dict(SUPPLIER,doc='OUT2',day=self.day(-1),debit='12.25')]
+        def rolling(rows,opening='1000150.00'):
+            return self.loaded(self.built(rows,opening=opening,day_from=self.day(-3),
+                                           day_to=self.day(-1)),commit=False)
+        draft = rolling([prior]+additions,'1000000.00')
+        rejected, _ = self.extend(draft['id'])
+        self.assertEqual(rejected.status_code,409)
+
+    def test_rolling_opening_and_repeated_tail(self):
+        rows = self.old_rows()
+        rows[0]['day'] = rows[1]['day'] = self.day(-4)
+        old = self.loaded(self.built(rows, day_from=self.day(-4),day_to=self.day(-2)))
+        prior = rows[-1]
+        extra = [dict(BUYER,doc='CREDIT2',day=self.day(-2),credit='14.50'),
+                 dict(SUPPLIER,doc='OUT2',day=self.day(-1),debit='12.25')]
+        def rolling(items,opening='1000150.00'):
+            return self.loaded(self.built(items,opening=opening,day_from=self.day(-3),
+                                           day_to=self.day(-1)),commit=False)
+        for bad in (rolling([prior]+extra,'1000149.99'),rolling(extra),rolling([prior,prior]+extra)):
+            self.assertEqual(self.extend(bad['id'])[0].status_code,409)
+        valid = rolling([prior]+extra)
+        self.assertEqual(self.confirmed(valid,self.cat).status_code,409)
+        before = self.book()
+        preview,done = self.extend(valid['id'])
+        self.assertEqual(preview.status_code,200,preview.text)
+        self.assertEqual(done.status_code,200,done.text)
+        self.assertEqual(done.json()['target_id'],old['id'])
+        self.assertEqual(done.json()['added_lines'],2)
+        self.assertEqual(done.json()['closing'],'1000122.25')
+        self.assertEqual(before,self.book())
+
     def test_other_start_or_opening_is_refused(self):
         self.confirmed_old()
         draft = self.loaded(self.built(self.old_rows()[2:] + [dict(BUYER, doc='INC2', credit='300.00', day=self.day(-1))],

@@ -298,12 +298,32 @@ async function deleteStatement() {
   } finally {if (current === adminGeneration) adminBusy.value = false;}
 }
 
+const driveFile = ref(null), driveError = ref(false);
+let driveGeneration = 0;
+watch(() => [props.companyId, props.canImport], () => {
+  driveGeneration++;
+  driveFile.value = null;
+  driveError.value = false;
+});
+onUnmounted(() => { driveGeneration++; });
+async function findDriveStatement() {
+  if (!props.canImport) return;
+  const n = ++driveGeneration, company = props.companyId;
+  try {
+    const result = await props.api('/api/bank-statements/drive/next');
+    if (n !== driveGeneration || company !== props.companyId || !props.canImport) return;
+    driveFile.value = result?.statement || null;
+  } catch {
+    if (n === driveGeneration && company === props.companyId) driveError.value = true;
+  }
+}
 async function loadFeeSettings() {
   if (!props.canImport && !props.canPost) return;
   const current = ++settingsGeneration;
   try {
     const result = await props.api('/api/bank-statements/settings');
     if (current !== settingsGeneration || feeTouched) return;
+    if (result.drive_enabled === true) void findDriveStatement();
     const id = result.fee_category_id;
     if (id == null) {feeCategoryId.value = ''; feeSettingsError.value = ''; return;}
     if (!feeCategories.value.some(c => String(c.id) === String(id))) {
@@ -773,10 +793,15 @@ async function selectUploadAccount(event) {
   if (file && company === props.companyId && validSelection.value) await prepareUpload(file, accountId.value);
 }
 
-async function prepareUpload(file, selectedId) {
+async function loadFromDrive() {
+  if (!driveFile.value || busy.value || preview.value || !props.canImport) return;
+  await prepareUpload(null, '', driveFile.value);
+}
+
+async function prepareUpload(file, selectedId, drive = null) {
   if (busy.value || reprocessBusy.value || !props.canImport || !bankAccounts.value.length || (selectedId && !validSelection.value)) return;
   invalidate();
-  if (!/\.(xlsx?|html?)$/i.test(file.name) || !file.size) {
+  if (!drive && (!/\.(xlsx?|html?)$/i.test(file.name) || !file.size)) {
     error.value = tx('Выберите непустую банковскую выписку IABS в формате XLSX, XLS или HTML.');
     return;
   }
@@ -796,13 +821,17 @@ async function prepareUpload(file, selectedId) {
     const params = new URLSearchParams();
     if (selectedId) {params.set('account_id', selectedId); params.set('currency', currency.value);}
     if (feeId() !== null) params.set('fee_category_id', String(feeId()));
-    const result = await props.api(`/api/bank-statements/preview${params.size ? '?' + params : ''}`, {
+    const result = drive ? await props.api(`/api/bank-statements/drive/preview${params.size ? '?' + params : ''}`, {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({digest:drive.digest,token:drive.token,account_id:drive.account_id}),
+    }) : await props.api(`/api/bank-statements/preview${params.size ? '?' + params : ''}`, {
       method: 'POST', headers: {'Content-Type': 'application/octet-stream', 'X-Filename': encodeURIComponent(file.name)}, body: file,
     });
     if (operation !== resumeGeneration || current !== generation) return;
     if (!result?.id || result.status !== 'preview' || !result.statement || !Array.isArray(result.rows)) throw new Error(N_('Некорректный ответ сервера'));
     const matched = bankAccounts.value.find(a => String(a.id) === String(result.account?.id));
-    if (!matched || matched.currency !== result.account?.currency || (selectedId && selectedId !== String(matched.id))) {
+    if (!matched || matched.currency !== result.account?.currency || (selectedId && selectedId !== String(matched.id))
+        || (drive && (String(matched.id) !== String(drive.account_id) || matched.currency !== drive.currency))) {
       throw new Error(N_('Выбранный счёт или валюта изменились. Загрузите выписку снова.'));
     }
     if (!selectedId) {
@@ -815,14 +844,15 @@ async function prepareUpload(file, selectedId) {
     }
     preview.value = result;
     savedRefresh.value += 1;
-    autoCommit = processUploaded.value && ready.value
+    if (drive) driveFile.value = null;
+    autoCommit = (drive || processUploaded.value) && ready.value
       && result.full_reconciliation === true
       && result.posting_summary?.pending?.count === 0
       && repeatedRows.value === 0
       && !extendPlan.value;
   } catch (e) {
     if (operation !== resumeGeneration || (current !== undefined && current !== generation)) return;
-    if (!selectedId && e.status === 409 && e.message === N_('Выберите банковский счёт для этой выписки.')) pendingFile.value = file;
+    if (!drive && !selectedId && e.status === 409 && e.message === N_('Выберите банковский счёт для этой выписки.')) pendingFile.value = file;
     else error.value = tx(e.message);
   }
   finally {if (operation === resumeGeneration && (current === undefined || current === generation)) busy.value = false;}
@@ -891,6 +921,13 @@ async function postPreview() {
         <input ref="fileInput" hidden type="file" accept=".xlsx,.xls,.html,.htm" :disabled="busy || reprocessBusy || !uploadAccounts.length" @change="upload($event, true)">
       </div>
       <p v-if="canImport && !uploadAccounts.length" class="sub">{{tx('Для загрузки выписки нужен действующий банковский счёт.')}}</p>
+      <div v-if="canImport && driveFile && !preview && !postingResult && !pendingFile" class="drive-offer">
+        <div><strong>{{driveFile.account_name}}</strong> · {{formatShortDate(driveFile.start)}} – {{formatShortDate(driveFile.end)}}
+          <div>{{tx('Остаток на конец {date}', {date:formatShortDate(driveFile.end)})}} <b class="num">{{money(driveFile.closing,driveFile.currency)}} {{driveFile.currency}}</b></div>
+        </div>
+        <button type="button" :disabled="busy || reprocessBusy || !uploadAccounts.length" @click="loadFromDrive">{{tx('Загрузить из BANK')}}</button>
+      </div>
+      <p v-if="canImport && driveError" class="sub" role="status">{{tx('Не удалось проверить папку выписок. Загрузка с компьютера доступна.')}}</p>
       <div v-if="pendingFile" class="bank-fields">
         <label>{{tx('Выберите банковский счёт для этой выписки.')}}<select :value="''" :disabled="busy || reprocessBusy" @change="selectUploadAccount"><option value="" disabled>{{tx('Выберите счёт')}}</option><option v-for="a in uploadAccounts" :key="a.id" :value="String(a.id)">{{a.name}} · {{a.currency}}</option></select></label>
         <span>{{pendingFile.name}}</span>
@@ -1181,6 +1218,7 @@ async function postPreview() {
 </template>
 
 <style scoped>
+.drive-offer{margin:12px 0;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:14px 16px;line-height:1.55;background:var(--soft,#f2f4ff);border-radius:12px;overflow-wrap:anywhere}
 .statement-outcome{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
 .statement-outcome span{padding:7px 12px;background:var(--soft,#f3f5fa);border-radius:10px}
 .statement-outcome b{margin-left:6px;font-variant-numeric:tabular-nums}

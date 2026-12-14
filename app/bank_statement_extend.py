@@ -9,8 +9,8 @@ closed. No operation is created, changed or reversed here: the new lines are pos
 «Повторная проверка» of the statement, with every usual check.
 
 Refused unless the new file really is the old one plus later movements: same card, account number and currency,
-the same opening at the confirmed start (earlier history is checked but never imported), verified totals,
-every old line present (fingerprint and
+the same opening at the shared start (a prefix in either file is verified and never imported twice), verified totals,
+every old line in the intersection present (fingerprint and
 occurrence), the days before the old last day identical one by one. The old last day may hold more lines in the new
 file (the old file was taken while that day went on). Any other change of a past day by the bank stops the action.
 """
@@ -90,7 +90,7 @@ def _plan(s, draft, user):
     if (target.account_number, target.currency, target.owner_inn, target.company_id) != (
             draft.account_number, draft.currency, draft.owner_inn, draft.company_id):
         raise HTTPException(409, f'Новый файл относится к другому банковскому счёту, чем выписка № {target.id}.')
-    if target.period_from < draft.period_from or (
+    if (target.period_from < draft.period_from and draft.period_from >= target.period_to) or (
             target.period_from == draft.period_from and target.opening != draft.opening):
         raise HTTPException(409, f'Новый файл должен начинаться с того же дня и того же остатка, что и выписка № {target.id} '
                                  f'({target.period_from:%d.%m.%Y}, {money(target.opening)}).')
@@ -98,6 +98,17 @@ def _plan(s, draft, user):
         raise HTTPException(409, f'Новый файл короче выписки № {target.id}: заменить ею выписку нельзя.')
     old = _lines(s, target.id)
     fresh = _lines(s, draft.id)
+    overlap = old
+    if target.period_from < draft.period_from:
+        # A rolling export starts inside the confirmed period. Require a
+        # complete earlier day, a common movement, and an exact opening bridge.
+        if not _verified_rows(target, old) or not _verified_rows(draft, fresh):
+            raise HTTPException(409, 'Остатки или обороты нового файла не подтверждены. Исправьте файл до загрузки.')
+        credit, debit = _turnover(
+            [line for line in old if line.date < draft.period_from])
+        overlap = [line for line in old if line.date >= draft.period_from]
+        if not overlap or target.opening + credit - debit != draft.opening:
+            raise HTTPException(409, 'Новый файл не подтверждает остаток на начало общего периода.')
     if draft.period_from < target.period_from:
         if not _verified_rows(target, old) or not _verified_rows(draft, fresh):
             raise HTTPException(409, 'Остатки или обороты нового файла не подтверждены. Исправьте файл до загрузки.')
@@ -109,18 +120,18 @@ def _plan(s, draft, user):
             raise HTTPException(409, 'В черновике есть строки, уже связанные с операциями. Обновите черновик и повторите.')
         fresh = [line for line in fresh if line.date >= target.period_from]
     key = lambda line: (line.fingerprint, line.occurrence)
-    # Every line of the confirmed statement is in the new file. Days before its last day are identical; its last
+    # Every previously confirmed line in the overlap is in the new file. Days before its last day are identical; its last
     # day may have gone on after the old file was taken (later movements of that day), and the new days follow.
     before_last = Counter(key(line) for line in fresh if line.date < target.period_to)
-    old_before_last = Counter(key(line) for line in old if line.date < target.period_to)
-    lost = Counter(key(line) for line in old) - Counter(key(line) for line in fresh)
+    old_before_last = Counter(key(line) for line in overlap if line.date < target.period_to)
+    lost = Counter(key(line) for line in overlap) - Counter(key(line) for line in fresh)
     if lost or before_last != old_before_last:
         extra = sum((before_last - old_before_last).values())
         raise HTTPException(409, f'Банк изменил строки прошлых дней выписки № {target.id}: в новом файле нет '
                                  f'{sum(lost.values())} и есть {extra} других строк за '
                                  f'{target.period_from:%d.%m.%Y}–{target.period_to:%d.%m.%Y}. '
                                  'Продлить выписку нельзя: проверьте файл с бухгалтером.')
-    kept = Counter(key(line) for line in old)
+    kept = Counter(key(line) for line in overlap)
     new = []
     for line in fresh:
         if kept[key(line)]:
@@ -129,7 +140,7 @@ def _plan(s, draft, user):
             new.append(line)
     if not new:
         raise HTTPException(409, f'Новый файл не добавляет строк к выписке № {target.id}.')
-    if draft.period_from < target.period_from:
+    if draft.period_from != target.period_from:
         # An additional identical occurrence on the last day cannot be
         # distinguished from an accidental repeat of an already booked debit.
         previous = {line.fingerprint for line in old}
@@ -138,7 +149,8 @@ def _plan(s, draft, user):
         credit, debit = _turnover(new)
         if target.closing + credit - debit != draft.closing:
             raise HTTPException(409, 'Остатки или обороты нового файла не подтверждены. Исправьте файл до загрузки.')
-    if any(line.ledger_id is not None or line.request_id is not None for line in new):
+    if any(line.ledger_id is not None or (line.request_id is not None and line.status != 'auto_pay_candidate')
+           for line in new):
         raise HTTPException(409, 'В черновике есть строки, уже связанные с операциями. Обновите черновик и повторите.')
     later = s.scalar(select(BankStatementBatch.id).where(
         BankStatementBatch.status == 'committed', BankStatementBatch.account_id == account.id,
@@ -226,6 +238,7 @@ def extend_commit(id: int, data: ExtendConfirm, request: Request):
         for index, line in enumerate(new, 1):
             line.batch_id = target.id
             line.line = start + index
+            line.request_id = None  # a draft suggestion is recomputed under the confirmed batch
             line.status = 'review'; line.reason = ''; line.classification = ''
             line.review_note = ''; line.reviewed_by = None; line.reviewed_at = None
         target.period_to = draft.period_to

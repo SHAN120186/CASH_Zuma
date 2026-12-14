@@ -1,4 +1,11 @@
 export default {
+  "Загрузить из BANK": "BANK dan yuklash",
+  "Не удалось проверить папку выписок. Загрузка с компьютера доступна.": "Ko‘chirmalar jildini tekshirib bo‘lmadi. Kompyuterdan yuklash mumkin.",
+  "Компания или папка изменилась. Проверьте выписку снова.": "Kompaniya yoki jild o‘zgardi. Ko‘chirmani qayta tekshiring.",
+  "Папка выписок не подключена.": "Ko‘chirmalar jildi ulanmagan.",
+  "Выписка не прошла проверку компании и счёта.": "Ko‘chirma kompaniya va hisob tekshiruvidan o‘tmadi.",
+  "Файл изменился или удалён с Диска. Проверьте папку снова.": "Fayl o‘zgargan yoki Diskdan o‘chirilgan. Jildni qayta tekshiring.",
+  "Новый файл не подтверждает остаток на начало общего периода.": "Yangi fayl umumiy davr boshidagi qoldiqni tasdiqlamaydi.",
   "Часть оплаты {number}": "{number} uchun qisman to‘lov",
   "Заявка {number} закроется": "{number} ariza yopiladi",
   "Закрыто заявок": "Yopilgan arizalar",
