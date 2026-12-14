@@ -632,7 +632,15 @@ test('bank reconciliation in Operations respects accountant rights, section read
  assert.match(text(view.container),/Операции для проверки бухгалтера/);
  view.state.companyId=3;view.state.boot={...bootstrapBody(accountant),accounts:[{id:22,name:'Synthetic account UZGERMED',kind:'bank',currency:'UZS'}]};view.state.user=accountant;await settle();
  assert.ok(calls.some(c=>c.url==='/api/bank-statements/reviews'&&c.company==='3'));
- assert.doesNotMatch(text(view.container),/Synthetic account ZUMA/);assert.match(text(view.container),/Synthetic account UZGERMED/);
+ assert.doesNotMatch(text(view.container),/Synthetic account (ZUMA|UZGERMED)|Фактические поступления, расходы и переводы/);
+ assert.ok(find(view.container,n=>n.tag==='button'&&n.props['aria-label']==='Справка'));
+ assert.equal(find(view.container,n=>n.tag==='button'&&text(n).trim()==='Справка'),undefined);
+ assert.equal(find(view.container,n=>n.tag==='button'&&n.props['aria-label']==='Обновить данные'),undefined);
+ // The single account has no caption. Verify the actual preview target after switching company.
+ const file=find(view.container,n=>n.tag==='input'&&n.props?.type==='file');
+ await file.props.onChange({target:{files:[{name:'synthetic.xlsx',size:30}],value:'file'}});await settle();
+ const previews=calls.filter(c=>c.url.startsWith('/api/bank-statements/preview'));
+ assert.deepEqual(previews,[{url:'/api/bank-statements/preview?account_id=22&currency=UZS',company:'3'}]);
 });
 
 test('sales overview does not fetch or show bank statement totals',async t=>{

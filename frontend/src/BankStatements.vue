@@ -875,10 +875,8 @@ async function postPreview() {
       <div v-if="canImport" class="bank-fields">
         <button type="button" :disabled="busy || reprocessBusy || !uploadAccounts.length" @click="fileInput?.click()">{{tx('Загрузить выписку')}}</button>
         <input ref="fileInput" hidden type="file" accept=".xlsx,.xls,.html,.htm" :disabled="busy || reprocessBusy || !uploadAccounts.length" @change="upload($event, true)">
-        <span v-if="uploadAccounts.length === 1" class="sub">{{uploadAccounts[0].name}} · {{uploadAccounts[0].currency}}</span>
       </div>
       <p v-if="canImport && !uploadAccounts.length" class="sub">{{tx('Для загрузки выписки нужен действующий банковский счёт.')}}</p>
-      <p v-else-if="canImport && !preview && !postingResult && !pendingFile" class="sub">{{tx('Форматы XLSX, XLS и HTML. Выписка без расхождений проводится автоматически. Спорные строки можно открыть отдельно.')}}</p>
       <div v-if="pendingFile" class="bank-fields">
         <label>{{tx('Выберите банковский счёт для этой выписки.')}}<select :value="''" :disabled="busy || reprocessBusy" @change="selectUploadAccount"><option value="" disabled>{{tx('Выберите счёт')}}</option><option v-for="a in uploadAccounts" :key="a.id" :value="String(a.id)">{{a.name}} · {{a.currency}}</option></select></label>
         <span>{{pendingFile.name}}</span>
@@ -987,7 +985,7 @@ async function postPreview() {
           <span v-if="waitingOnly(a) > 0" class="sub"> {{tx('Ещё выписок, которые проведены полностью и ждут только этих строк: {m}. В них делать ничего не нужно.',{m:waitingOnly(a)})}}</span>
         </li></ul>
       </div>
-      <StatementPaidRequests :api="api" :company-id="companyId" :can-view="canReview || canPost" :can-move="canMoveOperations" @changed="refreshResolution(true,N_('Заявки закрыты учтёнными списаниями. Данные выписки и отчётов обновляются.'))" @open-operations-move="openOperationsMove($event.from_account_id, $event.to_account_id)"/>
+      <StatementPaidRequests compact :api="api" :company-id="companyId" :can-view="canReview || canPost" :can-move="canMoveOperations" @changed="refreshResolution(true,N_('Заявки закрыты учтёнными списаниями. Данные выписки и отчётов обновляются.'))" @open-operations-move="openOperationsMove($event.from_account_id, $event.to_account_id)"/>
       <p v-if="canImport && !canPost" class="sub">{{tx('Для проведения поступлений и комиссий требуется право записи операций.')}}</p>
       <p v-if="account && currency && !validSelection" class="error" role="alert">{{tx('Валюта выписки должна совпадать с валютой выбранного счёта.')}}</p>
 

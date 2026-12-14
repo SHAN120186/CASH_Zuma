@@ -41,6 +41,26 @@ test('opening a payment from a request focuses the exact saved debit without pos
 
 function event(f=file){return {target:{files:[f],value:'file'}}}
 
+test('operations keeps upload and paid-request search compact without changing the requests page',async t=>{
+  const paid=await compileComponent(new URL('../src/requests/StatementPaidRequests.vue',import.meta.url));
+  const panel=await compileComponent(new URL('../src/BankStatements.vue',import.meta.url),{
+    './requests/StatementPaidRequests.vue':paid,
+  });
+  const api=async url=>url.endsWith('/settings')?{fee_category_id:null}:{items:[]};
+  const view=mount(panel,{api,companyId:1,accounts,canImport:true,canPost:true});
+  const requests=mount(paid,{api,companyId:1,canView:true});
+  t.after(view.unmount);t.after(requests.unmount);await settle();
+  const header=find(view.container,n=>n.props?.class==='bank-fields');
+  assert.match(text(header),/Загрузить выписку/);
+  assert.doesNotMatch(text(header),/Synthetic bank|UZS/);
+  const shown=text(view.container);
+  assert.match(shown,/Найти оплаченные заявки/);
+  assert.match(shown,/Дополнительные действия/);
+  assert.doesNotMatch(shown,/Форматы XLSX|Проверяются все подтверждённые выписки/);
+  assert.match(text(requests.container),/Проверяются все подтверждённые выписки/);
+  assert.match(find(header,n=>n.tag==='input').props.accept,/\.xlsx/);
+});
+
 test('a cumulative file shows the verified window and same-day totals without a second import',async t=>{
   const calls=[];
   const api=async (url,options={})=>{

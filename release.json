@@ -1,7 +1,8 @@
 {
-  "version": "2.51.2",
-  "date": "2026-12-14",
+  "version": "2.51.3",
+  "date": "2026-12-15",
   "changes": [
+    "В «Операциях» убраны повторная справка, кнопка обновления и лишние подписи. Выбор счёта при неоднозначной загрузке сохранён.",
     "Выписку можно дополнить файлом с более ранней датой начала. Система проверяет входящий остаток, сохраняет старые связи и показывает разницу с журналом по дням до проведения.",
     "Если в заявке нет ИНН, при последнем согласовании система сверяет биржевой договор или таможенный расчёт с уже учтённым списанием. При однозначном совпадении заявка переходит в архив без повторного списания. Спорные заявки остаются в списке.",
     "Восстановлен личный архив отчётов в Telegram-боте: PDF и Excel сохраняются в выбранной компании; скачивание доступно только при соответствующих правах. При загрузке и каждом скачивании доступ проверяется заново.",
@@ -233,6 +234,7 @@
     "Длинные названия файлов и кнопки выбора шаблона переносятся на узком экране. В ТЭО дата архива отдельно обозначена и не подменяет начало финансового прогноза."
   ],
   "changes_uz": [
+    "«Operatsiyalar» bo‘limida takroriy yordam, yangilash tugmasi va ortiqcha izohlar olib tashlandi. Hisobni aniq topib bo‘lmasa, uni tanlash mumkin.",
     "Ko‘chirmani oldinroq boshlangan fayl bilan to‘ldirish mumkin. Tizim boshlang‘ich qoldiqni tekshiradi, avvalgi bog‘lanishlarni saqlaydi va o‘tkazishdan oldin jurnal bilan kunlik farqni ko‘rsatadi.",
     "Arizada STIR ko‘rsatilmagan bo‘lsa, oxirgi tasdiqlashda tizim birja shartnomasi yoki bojxona hisob-kitobini avval qayd etilgan to‘lov bilan solishtiradi. Aniq moslik topilsa, ariza pul qayta yechilmasdan arxivga o‘tadi. Noaniq arizalar ro‘yxatda qoladi.",
     "Telegram botdagi shaxsiy hisobot arxivi tiklandi: PDF va Excel tanlangan kompaniyada saqlanadi, yuklab olish uchun tegishli huquq talab qilinadi. Har bir yuklash va yuklab olishda ruxsat qayta tekshiriladi.",
