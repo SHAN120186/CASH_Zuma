@@ -1,7 +1,8 @@
 {
-  "version": "2.51.4",
+  "version": "2.51.5",
   "date": "2026-12-15",
   "changes": [
+    "При проведении выписки однозначная частичная оплата в сумах уменьшает остаток по утверждённой заявке. В назначении нужен номер CF, а получатель и счёт должны совпадать. В реестре видны оплаченная сумма и остаток. После доплаты заявка закрывается.",
     "В «Операциях» история выписок и ручная сверка открываются из верхней справки. Для обычной загрузки открывать их не требуется.",
     "В «Операциях» убраны повторная справка, кнопка обновления и лишние подписи. Выбор счёта при неоднозначной загрузке сохранён.",
     "Выписку можно дополнить файлом с более ранней датой начала. Система проверяет входящий остаток, сохраняет старые связи и показывает разницу с журналом по дням до проведения.",
@@ -235,6 +236,7 @@
     "Длинные названия файлов и кнопки выбора шаблона переносятся на узком экране. В ТЭО дата архива отдельно обозначена и не подменяет начало финансового прогноза."
   ],
   "changes_uz": [
+    "Ko‘chirma o‘tkazilganda so‘mdagi qisman to‘lov tasdiqlangan ariza qoldig‘ini kamaytiradi. To‘lov maqsadida CF raqami bo‘lishi, oluvchi va hisob mos kelishi kerak. Ro‘yxatda to‘langan summa va qoldiq ko‘rinadi. Qoldiq to‘langach, ariza yopiladi.",
     "«Operatsiyalar» bo‘limida ko‘chirmalar tarixi va qo‘lda solishtirish yuqoridagi yordam orqali ochiladi. Oddiy yuklash uchun ularni ochish shart emas.",
     "«Operatsiyalar» bo‘limida takroriy yordam, yangilash tugmasi va ortiqcha izohlar olib tashlandi. Hisobni aniq topib bo‘lmasa, uni tanlash mumkin.",
     "Ko‘chirmani oldinroq boshlangan fayl bilan to‘ldirish mumkin. Tizim boshlang‘ich qoldiqni tekshiradi, avvalgi bog‘lanishlarni saqlaydi va o‘tkazishdan oldin jurnal bilan kunlik farqni ko‘rsatadi.",

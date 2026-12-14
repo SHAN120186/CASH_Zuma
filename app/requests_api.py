@@ -151,6 +151,9 @@ def request_view(s, u, r, batch=None):
     if 'view' not in perms_of(u):
         data['budget'] = {'limit': None, 'hidden': True, 'over': data['budget']['over'], 'mode': data['budget']['mode']}
     data['actions'] = [] if (getattr(u,'_sections',None) or {}).get('requests')=='view' else request_actions(s, u, r, batch=batch, director_limit=data['director_limit'])
+    if data.get('installment') and r.status == 'approved':
+        data['actions'] = [item for item in data['actions']
+                           if item not in ('return','return_finance','close','delete','reschedule')]
     return data
 
 

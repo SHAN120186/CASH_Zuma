@@ -293,11 +293,13 @@ def require_settled_conversions(s, r):
     Нельзя убрать заявку, пока по ней действует оплата корпоративной картой (её сначала отменяют в карточке),
     и если это часть прежней частичной оплаты."""
     require_block_settled(s, r)
+    from .bank_statement_installments import require_no_open_parts
+    require_no_open_parts(s, r)
     plan = card_for(s, r.id)
     if plan is not None and plan.state == 'paid':
         raise HTTPException(409, 'Оплату корпоративной картой сначала отменяют в карточке заявки, затем заявку можно удалить.')
     if s.scalar(select(PaymentSplit.id).where(PaymentSplit.child_request_id == r.id).limit(1)) is not None:
-        raise HTTPException(409, 'Это часть оплаты валютной заявки: её не удаляют и не меняют отдельно.')
+        raise HTTPException(409, 'Это часть оплаты заявки: её не удаляют и не меняют отдельно.')
 
 
 def split_parent_participants(s, req, include_check):

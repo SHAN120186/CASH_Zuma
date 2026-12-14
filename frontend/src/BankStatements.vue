@@ -149,7 +149,13 @@ const labels = Object.freeze({
 });
 const label = value => tx(labels[value] || N_('Нужна проверка бухгалтера'));
 const pendingFullReconciliation = new Set(['income_candidate','income_matched_candidate','outgoing_candidate','fee_candidate','fee_existing','interest_candidate','interest_existing','other_matched_candidate','cash_funding_candidate']);
-const rowLabel = (row, fullReconciliation) => row.posting_state === 'pending' || (!row.posting_state && fullReconciliation !== true && pendingFullReconciliation.has(row.status)) ? tx('Остаётся на проверке') : label(row.status);
+const rowLabel = (row, fullReconciliation) => {
+  if (row.posting_state === 'pending' || (!row.posting_state && fullReconciliation !== true && pendingFullReconciliation.has(row.status))) return tx('Остаётся на проверке');
+  if (row.installment) return toCents(row.installment.remaining) === 0
+    ? tx('Заявка {number} закроется',{number:row.installment.number})
+    : tx('Часть оплаты {number}',{number:row.installment.number}) + ' · ' + tx('Осталось оплатить') + ' ' + money(row.installment.remaining,'UZS') + ' UZS';
+  return label(row.status);
+};
 const pendingRows = computed(() => rows.value.filter(row => row.posting_state
   ? row.posting_state === 'pending'
   : ['review', 'ambiguous_duplicate'].includes(row.status) || (preview.value?.full_reconciliation !== true && pendingFullReconciliation.has(row.status))));
@@ -646,7 +652,8 @@ watch(() => [preview.value, repeatedRows.value, props.companyId, props.canPost],
   extendPlan.value = null; extendError.value = '';
   if (draft?.id && draft.status === 'preview' && repeated > 0 && props.canPost) checkExtend();
 });
-const closingRequests = computed(() => rows.value.filter(row => ['auto_pay_candidate', 'paid_match'].includes(row.status)).length);
+const closingRequests = computed(() => rows.value.filter(row => row.status === 'auto_pay_candidate'
+  && row.posting_state !== 'pending' && (!row.installment || toCents(row.installment.remaining) === 0)).length);
 async function checkExtend() {
   const current = extendGeneration, id = preview.value.id;
   extendChecking.value = true;
@@ -892,6 +899,16 @@ async function postPreview() {
       <p v-if="error" class="error" role="alert">{{error}}</p><p v-if="notice && !postingResult" role="status">{{notice}}</p>
       <button v-if="uncertain && canImport" type="button" class="secondary tiny" :disabled="busy || reprocessBusy" @click="refreshUncertain">{{tx('Обновить состояние выписки')}}</button>
       <template v-if="postingResult">
+        <div class="statement-outcome" role="status">
+          <span>{{tx('Закрыто заявок')}} <b>{{postingResult.auto_paid ?? 0}}</b></span>
+          <span v-if="postingResult.partial_payments?.length">{{tx('Частично оплачено')}} <b>{{postingResult.partial_payments.length}}</b></span>
+          <span v-if="postingResult.transit_count">{{tx('Деньги в пути')}} <b>{{postingResult.transit_count}}</b></span>
+          <span v-if="postingResult.suspense?.count || postingResult.review">{{tx('На разбор')}} <b>{{(postingResult.suspense?.count ?? 0) + (postingResult.review ?? 0)}}</b></span>
+        </div>
+        <p v-for="part in postingResult.partial_payments" :key="part.number" class="num">
+          <b>{{part.number}}</b> · {{tx('Оплачено {paid} из {total}', {paid:money(part.paid),total:money(part.original)})}} {{postingResult.currency}}
+          · <b>{{tx('Осталось оплатить')}} {{money(part.remaining)}} {{postingResult.currency}}</b>
+        </p>
         <p v-if="postingResult.posting_summary?.posted?.count > 0" role="status">{{tx('Проверенные строки обработаны. Новые операции отражены в остатке и Cash Flow.')}}</p>
         <p v-else-if="postingResult.posting_summary?.posted?.count === 0" role="status">{{tx('Сверка сохранена. Новых операций за это подтверждение нет.')}}</p>
         <p v-else role="status">{{tx('Сверка сохранена.')}}</p>
@@ -1154,6 +1171,9 @@ async function postPreview() {
           <button type="button" :disabled="busy || reprocessBusy || !reprocessPreview.preview_token || !reprocessHasWork" @click="commitOldBatch">{{tx('Подтвердить повторную обработку')}}</button>
         </div>
         <BankStatementPostingSummary v-if="reprocessResult" :summary="reprocessResult.posting_summary" :currency="reprocessResult.currency" :result="true" :full-reconciliation="reprocessResult.full_reconciliation"/>
+        <p v-for="part in reprocessResult?.partial_payments" :key="part.number" class="num">
+          {{part.number}} · {{tx('Частично оплачена')}} · <b>{{tx('Осталось оплатить')}} {{money(part.remaining)}} {{reprocessResult.currency}}</b>
+        </p>
       </details>
       </details>
     </div>
@@ -1161,6 +1181,9 @@ async function postPreview() {
 </template>
 
 <style scoped>
+.statement-outcome{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+.statement-outcome span{padding:7px 12px;background:var(--soft,#f3f5fa);border-radius:10px}
+.statement-outcome b{margin-left:6px;font-variant-numeric:tabular-nums}
 .bank-tools:not([open]){display:none}
 .bank-tools{scroll-margin-top:85px}
 tr[data-bank-line]:focus{outline:2px solid var(--accent,#6539d5);outline-offset:-2px}

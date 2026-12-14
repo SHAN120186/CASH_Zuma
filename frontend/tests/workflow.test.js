@@ -1,5 +1,11 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+test('bank parts identify the unpaid parent, the paid part and final settlement', () => {
+  const installment = {original:'10000000.00',paid:'6000000.00',remaining:'4000000.00'};
+  assert.equal(stageLabel({status:'approved',installment}),'Частично оплачена');
+  assert.equal(stageLabel({status:'paid',installment:{parent_number:'CF-00001'}}),'Часть оплаты CF-00001');
+  assert.equal(stageLabel({status:'paid',installment:{...installment,remaining:'0.00'}}),'Оплачена');
+});
 import {STATUS, ACTION_LABELS, COMMENT_REQUIRED, DOC_KINDS, REQUIRED_DOCS, LEAD_DAYS, steps, stageLabel, decisionOptions,
         canDecide, accountsFor, budgetRows, budgetNote, minDue, missingDocs, periodLabel, fileProblem, MAX_DOC_BYTES, DOC_ACCEPT, financeAuthorRoute} from '../src/requests/workflow.js';
 

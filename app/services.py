@@ -579,14 +579,20 @@ def request_list_evidence(s,requests):
     if paid:
         queries.append(select(literal('payment'),Ledger.id,literal('request'),cast(Ledger.request_id,String),
             literal(''),literal(None),literal(None),cast(Ledger.date,String)).where(Ledger.request_id.in_(paid)))
-    documents=[];journal=[];paid_dates={}
+    from .bank_statement_installments import add_part,part_query
+    from .treasury_models import PaymentSplit
+    queries.append(part_query(ids).with_only_columns(
+        literal('part'),PaymentSplit.child_request_id,literal('request'),cast(PaymentSplit.parent_request_id,String),
+        literal(''),literal(None),literal(None),cast(PaymentSplit.amount,String),maintain_column_froms=True))
+    documents=[];journal=[];paid_dates={};parts={}
     for kind,identity,entity,entity_id,action,user_id,created_at,detail in s.execute(union_all(*queries)):
         if kind=='document':
             documents.append(SimpleNamespace(id=identity,request_id=int(entity_id),kind=action,active=True))
         elif kind=='payment':paid_dates.setdefault(int(entity_id),date.fromisoformat(detail))
+        elif kind=='part':add_part(parts,int(entity_id),identity,int(detail))
         else:journal.append(SimpleNamespace(id=identity,entity=entity,entity_id=entity_id,action=action,
             user_id=user_id,created_at=created_at,detail=detail))
-    return documents,journal,paid_dates
+    return documents,journal,paid_dates,parts
 
 
 def request_participant_history(s,ids,*,journal_rows=None):
@@ -723,7 +729,10 @@ def request_batch(s,requests,*,documents=None,journal_rows=None,references=None)
     totals=request_budget_totals(s,category_ids,months)
     docs=defaultdict(list);paid_dates=None
     if documents is None and journal_rows is None:
-        documents,journal_rows,paid_dates=request_list_evidence(s,requests)
+        documents,journal_rows,paid_dates,parts=request_list_evidence(s,requests)
+    else:
+        from .bank_statement_installments import request_parts
+        parts=request_parts(s,ids)
     if documents is None:
         documents=s.scalars(select(RequestDocument).where(RequestDocument.request_id.in_(ids),RequestDocument.active.is_(True)).order_by(RequestDocument.id))
     for d in documents:
@@ -739,7 +748,7 @@ def request_batch(s,requests,*,documents=None,journal_rows=None,references=None)
     participant_history,paid_audits=request_participant_history(s,ids,journal_rows=journal_rows)
     # 2.39.0: кто перевёл заявку в валюту на проверке — одним запросом на список, а не по заявке.
     extra={'hidden_funding_banks':hidden_funding_banks} if hidden_funding_banks is not None else {}
-    return {**extra,'accounts':accounts,'categories':categories,'fundings':fundings,'hidden_accounts':hidden_accounts,'participant_history':participant_history,'departments':departments if departments is not None else department_catalog(s)['items'],**totals,'documents':docs,'paid_dates':paid_dates,'paid_audits':paid_audits}
+    return {**extra,'parts':parts,'accounts':accounts,'categories':categories,'fundings':fundings,'hidden_accounts':hidden_accounts,'participant_history':participant_history,'departments':departments if departments is not None else department_catalog(s)['items'],**totals,'documents':docs,'paid_dates':paid_dates,'paid_audits':paid_audits}
 
 
 def batch_budget_state(batch,r,account,extra=0,exclude_request=None):
@@ -776,7 +785,10 @@ def request_json(s,r,accounts=None,categories=None,users=None,batch=None):
     required=REQUIRED_DOCUMENTS_BY_CHANNEL.get(a.kind,REQUIRED_DOCUMENTS)
     present={d.kind for d in docs}
     card_base=batch_budget_state(batch,r,a,0,exclude_request=r.id) if batch is not None else None
+    from .bank_statement_installments import request_parts,part_view
+    parts = batch.get('parts',{}) if batch is not None else request_parts(s,[r.id])
     return {'id':r.id,'number':f'CF-{r.id:05d}','creator_id':r.creator_id,'category_id':c.id,'category':c.name,
+            'installment':part_view(r,parts),
             'cash_funding':funding_json(s,funding,accounts=batch['accounts'] if batch else None,categories=batch['categories'] if batch else None),
             'account_id':a.id,'account':a.name,'account_kind':a.kind,'channel':a.kind,'currency':a.currency,'company_id':a.company_id,
             'counterparty':r.counterparty,'counterparty_inn':r.counterparty_inn,'amount':money(r.amount),'date':str(r.due_date),'status':r.status,'purpose':r.purpose,

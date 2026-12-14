@@ -1,4 +1,10 @@
 export default {
+  "Часть оплаты {number}": "{number} uchun qisman to‘lov",
+  "Заявка {number} закроется": "{number} ariza yopiladi",
+  "Закрыто заявок": "Yopilgan arizalar",
+  "Частично оплачено": "Qisman to‘langan",
+  "На разбор": "Tekshirish kerak",
+  "Оплачено {paid} из {total}": "{total} dan {paid} to‘landi",
   "История и сверка выписок": "Ko‘chirmalar tarixi va solishtirish",
   "Скрыть историю и сверку": "Tarix va solishtirishni yashirish",
   "За несколько дней остаток рассчитывается от начала выписки по строкам банка. Прочерк означает, что данных для сверки недостаточно.": "Bir necha kunlik qoldiq ko‘chirma boshidan bank qatorlari bo‘yicha hisoblanadi. Chiziqcha solishtirish uchun ma’lumot yetarli emasligini bildiradi.",

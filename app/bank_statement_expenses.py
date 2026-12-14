@@ -175,8 +175,18 @@ def expense_annotations(s, batch, lines, user):
 
 def annotate_expense_rows(s, batch, lines, rows, user):
     annotations = expense_annotations(s, batch, lines, user)
+    named_parts = {row['request_id'] for row in rows if row.get('installment')}
+    parts = {req.id: (req, cat) for req, cat in s.execute(select(PaymentRequest, Category).join(
+        Category, Category.id == PaymentRequest.category_id).where(
+        PaymentRequest.id.in_(named_parts), PaymentRequest.account_id == batch.account_id,
+        Category.company_id == batch.company_id)) if can_view_request(s, user, req)} if named_parts else {}
     for row in rows:
         row.update(annotations.get(row['id'], {}))
+        if row.get('installment') and row.get('request_id') in parts:
+            req, cat = parts[row['request_id']]
+            row.update(expense_kind='request', expense_reason=None, expense_evidence='unique_request',
+                       expense_request_id=req.id, expense_request_status=req.status,
+                       expense_category_id=cat.id, expense_category_name=cat.name, expense_category_code=cat.code)
         if row.get('cash_funding') and row.get('status') in ('cash_funding_candidate', 'cash_funding_matched'):
             row.update(expense_kind='bank_fee' if row['cash_funding']['component'] == 'fee' else 'internal_transfer',
                        expense_reason=None, expense_evidence='existing_cash_funding',
@@ -197,6 +207,7 @@ def sanitize_request_fields(s, rows, user):
         if row.get('request_id') is not None and row['request_id'] not in visible:
             row['request_id'] = None
             row.pop('request_version', None)
+            row.pop('installment', None)
             # A category that came with a hidden request must not disclose its
             # article through a legacy field while the new metadata is safe.
             row.pop('category_id', None)

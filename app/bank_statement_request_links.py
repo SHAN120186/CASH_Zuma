@@ -120,7 +120,7 @@ def _active_entries(s, ids):
             if entry.id not in deleted} if ids else {}
 
 
-def _blocked_requests(s, ids):
+def _blocked_requests(s, ids, *, allow_parent_parts=False):
     """One read per kind of request link for the whole statement, not per request."""
     if not ids:
         return {}
@@ -143,7 +143,8 @@ def _blocked_requests(s, ids):
     mark(s.scalars(select(CurrencyConversion.request_id).where(CurrencyConversion.request_id.in_(ids),
                                                               CurrencyConversion.state != 'cancelled')), fx)
     mark(s.scalars(select(CardPayment.request_id).where(CardPayment.request_id.in_(ids))), fx)
-    mark(s.scalars(select(PaymentSplit.parent_request_id).where(PaymentSplit.parent_request_id.in_(ids))), fx)
+    if not allow_parent_parts:
+        mark(s.scalars(select(PaymentSplit.parent_request_id).where(PaymentSplit.parent_request_id.in_(ids))), fx)
     mark(s.scalars(select(PaymentSplit.child_request_id).where(PaymentSplit.child_request_id.in_(ids))), fx)
     return blocked
 

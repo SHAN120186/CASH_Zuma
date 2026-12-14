@@ -627,6 +627,11 @@ def requests_list(request:Request,date_from:Optional[date]=None,date_to:Optional
         if currency:query=query.where(Account.currency==currency)
         # Presentation archive only: payment rights, reserves and bot queues are unchanged.
         if archive!='all':
+            # Show the business request once. Individual bank legs remain
+            # accessible from the ledger and the original request history.
+            from .treasury_models import PaymentSplit
+            query=query.where(or_(Account.currency!='UZS',
+                                  PaymentRequest.id.not_in(select(PaymentSplit.child_request_id))))
             cutoff=now()-timedelta(days=1)
             # Read closure times once for this company. A correlated aggregate
             # rescanned the entire journal for each closed request before paging.
@@ -830,6 +835,9 @@ def decide(id:int,data:DecisionIn,request:Request):
         if own_only and r.creator_id!=u.id and data.action!='return_finance':raise HTTPException(403,'Доступны только собственные заявки.')
         check_request_version(r,data.version)
         stage=approval_stage(r);before=request_state(r);note=data.note.strip();action_name=data.action
+        if r.status=='approved' and data.action in ('return','return_finance','close','reschedule'):
+            from .bank_statement_installments import require_no_open_parts
+            require_no_open_parts(s,r)
         from .cash_funding import require_unfunded,require_settled_cash_receipt
         if data.action=='close':
             require_settled_cash_receipt(s,r)
@@ -1145,6 +1153,8 @@ def reverse_ledger_entry(s,u,t,reason,allow_archived=False,*,defer_balance_check
         linked=get(s,PaymentRequest,t.request_id)
         from .bank_statement_historical_requests import historical_original_status
         original_status=historical_original_status(s,t)
+        from .bank_statement_installments import undo_part
+        undo_part(s,u,linked,t)
         if linked.status!='deleted':linked.status=original_status or 'approved'
         log(s,u,'Отмена оплаты заявки','request',t.request_id,f'Сторно операции {id}');t.request_id=None
     if t.receipt_id:
@@ -1349,7 +1359,12 @@ def statement_admin_delete(id:int,data:BankStatementDeleteIn,request:Request):
         # Its own pending debits must not survive as artificial reservation holds.
         removed=[]
         try:
-            for entry in sorted(ledger.values(),key=lambda e:(e.kind not in ('out','transfer'),e.date,e.id)):
+            # Reverse final payments before their parts. Otherwise the parent
+            # is still closed when a part tries to restore the unpaid reserve.
+            from .bank_statement_installments import request_parts
+            parts=request_parts(s,[e.request_id for e in ledger.values() if e.request_id])
+            for entry in sorted(ledger.values(),key=lambda e:(e.kind not in ('out','transfer'),
+                    'parent' in parts.get(e.request_id,{}),e.date,e.id)):
                 if str(entry.id) in registry:continue
                 before={k:str(getattr(entry,k)) for k in ('account_id','to_account_id','category_id','kind','amount','date','counterparty','reference','note','request_id','receipt_id')}
                 inverse=reverse_ledger_entry(s,u,entry,data.reason.strip(),allow_archived=True,defer_balance_checks=True)

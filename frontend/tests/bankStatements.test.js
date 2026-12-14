@@ -764,6 +764,30 @@ test('blocked account shortcut opens only the marked statement for preview',asyn
 
 
 
+test('a confirmed bank part shows remaining debt and does not count the request as closed', async t => {
+  const commits = [];
+  const part = {number:'CF-00009',original:'10000000.00',paid:'6000000.00',remaining:'4000000.00'};
+  const api = async (url, opts={}) => {
+    if (url.includes('/preview?')) return {...statement,rows:[{...statement.rows[0],posting_state:'ready',installment:part}]};
+    if (url.endsWith('/commit')) {
+      commits.push(JSON.parse(opts.body));
+      return {...statement,status:'committed',auto_paid:0,partial_payments:[part],review:0,suspense:{count:1}};
+    }
+    return url.endsWith('/settings') ? {fee_category_id:null} : {items:[]};
+  };
+  const view = mount(component, {api,companyId:1,accounts,canImport:true,canPost:true});
+  t.after(view.unmount);
+  await settle();
+  await view.state.upload(event(), true);
+  await settle();
+  const summary = text(view.container).replace(/\s/g,'');
+  assert.equal(commits.length,1);
+  assert.match(summary,/Закрытозаявок0/);
+  assert.match(summary,/Частичнооплачено1/);
+  assert.match(summary,/Наразбор1/);
+  assert.match(summary,/CF-00009.*Осталосьоплатить4000000UZS/);
+});
+
 test('upload auto-posts a reconciled statement once and leaves an inconsistent one in preview', async t => {
   for (const clean of [true, false]) {
     const commits = [];

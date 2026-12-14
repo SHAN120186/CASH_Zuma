@@ -60,7 +60,7 @@ DEBIT_STATUSES = ('review', 'reviewed', 'outgoing_candidate')
 
 
 def classify_unallocated_out(s, batch, lines, account, user, outgoing_category_id=None,
-                             unallocated=False, *, rule_context=None):
+                              unallocated=False, *, rule_context=None, installments=False):
     """Return non-mutating decisions for potentially independent bank debits.
 
     With ``unallocated=True``, candidates can be previewed without creating the
@@ -176,6 +176,10 @@ def classify_unallocated_out(s, batch, lines, account, user, outgoing_category_i
     # Requests the link «Заявки, уже оплаченные банком» refuses (currency plan, conversion, split, cash funding…).
     from .bank_statement_request_links import _blocked_requests
     unlinkable = _blocked_requests(s, sorted({req.id for req in requests} | set(named_requests)))
+    parts = {}
+    if installments:
+        from .bank_statement_installments import plan_parts
+        parts = plan_parts(s, batch, account, user, lines, previous, named_requests)
     named_paid = [key for key, req in named_requests.items() if req.status == 'paid']
     named_proven = set(s.scalars(select(BankStatementLine.request_id).join(
         BankStatementBatch, BankStatementBatch.id == BankStatementLine.batch_id).where(
@@ -264,8 +268,9 @@ def classify_unallocated_out(s, batch, lines, account, user, outgoing_category_i
         # this very debit; one the link could not accept afterwards waits for a person, as before 2.44.0.
         numbers = request_numbers(line.purpose)
         named = [named_requests.get(key) for key in sorted(numbers)]
-        if line.request_id or any(req is None or (req.status == 'paid' and req.id not in named_proven)
-                                  or (req.status != 'paid' and not linkable(req, line)) for req in named):
+        part = parts.get(line.id) if not hint else None
+        if not part and (line.request_id or any(req is None or (req.status == 'paid' and req.id not in named_proven)
+                                  or (req.status != 'paid' and not linkable(req, line)) for req in named)):
             result['reason'] = 'Возможно списание по заявке: требуется проверка.'; continue
         if any(req.status != 'paid' for req in named):
             hint = REQUEST
@@ -273,13 +278,14 @@ def classify_unallocated_out(s, batch, lines, account, user, outgoing_category_i
         # treating a same-account/INN/amount request as an unrelated debit just
         # because its planned date is outside an arbitrary time window.
         similar = [req for req in requests if req.amount == line.amount
+                   and not (part and req.id == part['request_id'])
                    and (not req.counterparty_inn or not line.correspondent_inn or pays_inn(line, req.counterparty_inn))
                    and req.id not in grouped_requests and not already_paid_by_another_bank_document(req,line)]
         # A similar request keeps the line on review, as before 2.44.0, whenever the debit could not be linked to it
         # afterwards without a second expense: it is paid without a bank line proving the payment (this debit may be
         # that payment), not approved yet or approved after the bank date (the link refuses an earlier debit), has
         # no INN, or is one the link refuses (currency plan, conversion, split, cash funding).
-        if any(not linkable(req, line) for req in similar):
+        if (part and similar) or any(not linkable(req, line) for req in similar):
             result['reason'] = 'Похожая заявка требует проверки перед списанием.'; continue
         if similar:
             hint = REQUEST
@@ -330,6 +336,9 @@ def classify_unallocated_out(s, batch, lines, account, user, outgoing_category_i
             result['reason'] = 'Похожая операция на другую дату требует проверки.'; continue
         if any(entry.account_id == account.id and entry.reference == 'BANK-' + line.fingerprint for entry in ledger):
             result['reason'] = 'Номер банковской операции уже занят и требует проверки.'; continue
+        if part:
+            result.update(status='auto_pay_candidate', **part)
+            continue
         if hint:
             result['suspense_hint'] = hint
         # A line posted «На разбор» keeps «Не распределено»: a rule never decides for the person (and only that

@@ -35,6 +35,7 @@ from .bank_statement_incoming import opening_matches, classify_incoming, process
 from .bank_statement_fees import classify_fee, post_fee, prepare_fee_context
 from .bank_statement_existing import classify_existing, process_existing
 from .bank_statement_unallocated_out import classify_unallocated_out, process_unallocated_out
+from .bank_statement_installments import guard_groups, payment_result, post_part
 from .bank_statement_unallocated import category_id as unallocated_category_id, ensure_category
 from .category_catalog import catalog
 from .bank_statement_guard import (matching_payment_date, accounted_line_ids, settle_marks, set_statement_reconciliation,
@@ -517,6 +518,17 @@ def _earlier_waiting_view(s, batch, account, site_opening):
     return {**waiting_view(waiting), 'explains': opening_carry(s, batch, account, waiting=waiting) is not None}
 
 
+def _transit_count(s, lines):
+    """Count confirmed transfers still in transit, never infer one from text or a fee."""
+    from .db import CashFunding
+    ids = {data['funding_id'] for line in lines if (data := funding_binding(line))
+           and data['component'] in ('net', 'gross')}
+    if not ids:
+        return 0
+    return len(list(s.scalars(select(CashFunding.id).where(
+        CashFunding.id.in_(ids), CashFunding.state == 'in_transit'))))
+
+
 def _suspense_summary(s, lines):
     """2.44.0: how much of the statement is posted «На разбор» (the article «Не распределено») and waits for a person."""
     from .bank_statement_suspense import suspense_totals
@@ -571,7 +583,8 @@ def _evaluate(s, batch, lines, account, user, fee_category_id, *, reprocess=Fals
     incoming = classify_incoming(s, batch, lines, account, user, unallocated=True, rule_context=rules)
     existing = classify_existing(s, batch, lines, account, user, opening_ok)
     cash_funding = classify_cash_funding(s, batch, lines, account, user, opening_ok)
-    outgoing = classify_unallocated_out(s, batch, lines, account, user, unallocated=True, rule_context=rules)
+    outgoing = classify_unallocated_out(s, batch, lines, account, user, unallocated=True,
+                                        rule_context=rules, installments=True)
     fee_context = prepare_fee_context(s, batch, lines, account, fee_category_id)
     interest_context = prepare_fee_context(s, batch, lines, account, None, charge_kind='interest')
     payment_candidates = classify_reprocess_payments(s, batch, lines, account, user) if reprocess else {}
@@ -596,7 +609,7 @@ def _evaluate(s, batch, lines, account, user, fee_category_id, *, reprocess=Fals
                     decision = classify_interest(s, batch, line, account, user, opening_ok, context=interest_context)
         if line.id not in cash_funding and (decision is None or decision.get('status') == 'review') and existing.get(line.id, {}).get('status') == 'other_matched_candidate':
             decision = existing[line.id]
-        if line.id not in cash_funding and (decision is None or decision.get('status') == 'review') and outgoing.get(line.id, {}).get('status') == 'outgoing_candidate':
+        if line.id not in cash_funding and (decision is None or decision.get('status') == 'review') and outgoing.get(line.id, {}).get('status') in ('outgoing_candidate', 'auto_pay_candidate'):
             decision = outgoing[line.id]
         elif decision is None and line.id in outgoing:
             decision = outgoing[line.id]
@@ -605,7 +618,7 @@ def _evaluate(s, batch, lines, account, user, fee_category_id, *, reprocess=Fals
                         if key in ('status', 'reason', 'category_id', 'category_source', 'category_name', 'category_code', 'receipt_id', 'ledger_id', 'attach_receipt',
                                    'request_id', 'request_version', 'category_rule_ids', 'category_rule_status',
                                    'category_rule_revision', 'category_rule_budget_policy', 'category_rule_budget_over', 'intended_category_id', 'cash_funding',
-                                   'other_card', 'other_card_reason', 'suspense_hint')})
+                                   'other_card', 'other_card_reason', 'suspense_hint', 'installment')})
         if not reprocess and row['status'] == 'review' and line.reason == PREDATES_APPROVAL:
             # Just classified: the request number explains this debit best.
             row['reason'] = PREDATES_APPROVAL
@@ -647,6 +660,7 @@ def _evaluate(s, batch, lines, account, user, fee_category_id, *, reprocess=Fals
     _hold_manual_elsewhere(s, batch, lines, account, user, rows)
     if held:
         _hold_confirmed(lines, rows, held)
+    guard_groups(rows)
     summary = _posting_summary(s, batch, lines, account, rows)
     # 2.45.0: «сверена» means the book equals the bank; a statement accepted over lines still waiting in earlier
     # statements is posted but not reconciled yet.
@@ -837,7 +851,9 @@ def _apply_signed(s, batch, lines, account, user, fee_category_id, evaluated, pa
                     continue
                 try:
                     with s.begin_nested():
-                        if not pay_requests:
+                        if shown.get('installment'):
+                            post_part(s, account, user, line, shown)
+                        elif not pay_requests:
                             process_reprocess_payments(s, batch, lines, account, user, {line.id: shown})
                         else:
                             req = get(s, PaymentRequest, shown['request_id'])
@@ -849,6 +865,10 @@ def _apply_signed(s, batch, lines, account, user, fee_category_id, evaluated, pa
                             entry = post_ledger(s, user, payment_op, bank_statement_fact=True)
                             line.request_id = req.id; line.ledger_id = entry.id; line.status = 'auto_paid'; line.reason = ''
                 except HTTPException as exc:
+                    if shown.get('installment'):
+                        # Roll back the group. Never fall back to a second,
+                        # uncategorised debit for a failed request payment.
+                        raise _Unreconciled() from exc
                     line.status = 'review'; line.reason = str(exc.detail)[:160]
                     line.request_id = line.ledger_id = None
                     refused[line.id] = (shown.get('request_id'), str(exc.detail))
@@ -1116,7 +1136,8 @@ def commit(id: int, data: Confirmation, request: Request):
             json.dumps({'sha256': batch.sha256, 'rows': len(lines), 'statuses': dict(counts)}, ensure_ascii=False))
         created = {line.id for line in lines if line.status in CREATED_BANK_STATUSES}
         summary = _posting_summary(s, batch, lines, account, [_line_data(line) for line in lines], posted_ids=created, scope='result')
-        return {'id': batch.id, 'status': batch.status, 'auto_paid': sum(line.status=='auto_paid' for line in lines),
+        return {'id': batch.id, 'status': batch.status, **payment_result(s, lines),
+                'transit_count': _transit_count(s, lines),
                 'linked_paid': sum(line.status=='paid_match' for line in lines),
                 'auto_income': sum(line.status=='auto_income_posted' for line in lines),
                 'income_linked': sum(line.status=='income_matched' for line in lines),
@@ -1234,7 +1255,8 @@ def reprocess_commit(id: int, data: ReprocessConfirm, request: Request):
         created = {line.id for line in changed if line.status in CREATED_BANK_STATUSES}
         linked = sum(line.status in ('income_matched', 'fee_matched', 'interest_matched', 'other_matched', FUNDING_MATCHED) for line in changed)
         summary = _posting_summary(s, batch, lines, account, [_line_data(line) for line in lines], posted_ids=created, scope='result')
-        return {'posted': len(created), 'linked': linked,
+        return {'posted': len(created), 'linked': linked, **payment_result(s, changed),
+                'transit_count': _transit_count(s, lines),
                 'auto_interest': sum(line.status == 'auto_interest_posted' for line in changed),
                 'interest_linked': sum(line.status == 'interest_matched' for line in changed),
                 'full_reconciliation': fully_reconciled, 'posting_summary': summary,

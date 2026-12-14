@@ -58,6 +58,8 @@ export const DECISIONS = Object.keys(ACTION_LABELS);
 export const COMMENT_REQUIRED = ['return', 'return_finance', 'close', 'reschedule'];
 
 export function stageLabel(r) {
+  if (r.status === 'approved' && r.installment?.remaining) return tx('Частично оплачена');
+  if (r.status === 'paid' && r.installment?.parent_number) return tx('Часть оплаты {number}', {number:r.installment.parent_number});
   if (r.cash_funding?.completed) return tx('Касса пополнена');
   if (r.status !== 'pending') return tx(STATUS[r.status] || r.status);
   return tx(WAITING[r.approval_stage] || N_('Ожидает: согласования'));

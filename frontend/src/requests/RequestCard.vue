@@ -230,8 +230,12 @@ onUnmounted(() => document.removeEventListener('keydown', onKey));
         <div class="rq-head">
           <span class="pill" :class="PILL[r.status]">{{ stageLabel(r) }}</span>
           <span v-if="r.overdue" class="pill bad">{{ tx('Срок оплаты прошёл') }}</span>
-          <b class="num rq-amount">{{ money(r.amount) }} <small>{{ r.currency }}</small></b>
+          <b class="num rq-amount">{{ money(r.status==='paid' && r.installment?.original || r.amount) }} <small>{{ r.currency }}</small></b>
         </div>
+        <p v-if="r.installment?.original" class="num">
+          {{tx('Оплачено {paid} из {total}',{paid:money(r.installment.paid),total:money(r.installment.original)})}} {{r.currency}}
+          <b v-if="r.status==='approved'"> · {{tx('Осталось оплатить')}} {{money(r.installment.remaining)}} {{r.currency}}</b>
+        </p>
         <div class="trk" :aria-label="tx('Этапы заявки')"><template v-for="(s, i) in steps(r)" :key="i"><span v-if="i" class="ln"></span>
           <span class="st" :class="s.c === 'skip' ? 'skip' : s.c"><u>{{ MK[s.c] }}</u>{{ s.l }}</span></template></div>
         <p class="sub rq-route">{{ financeAuthor ? tx('Маршрут: проверка бухгалтера → директор → оплата.') : tx('Маршрут: проверка бухгалтера → финансовый директор → директор по политике статьи → оплата.') }} {{ tx(r.route?.reason) }}</p>
