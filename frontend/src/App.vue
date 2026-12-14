@@ -164,6 +164,12 @@ const moneyShort=(v,cur=currency.value)=>formatAmount(toCents(v),cur), moneyTitl
 const costGroups={fixed:N_('Постоянные затраты'),variable:N_('Переменные затраты'),other:N_('Прочие затраты')};
 const auditRefresh=ref(0),homeRefresh=ref(0);
 const bankDraft=ref(null), bankStatementsPanel=ref(null);
+async function showStatementTools(){
+ const panel=bankStatementsPanel.value;
+ helpOpen.value=false;
+ await nextTick();
+ if(page.value==='ledger' && panel===bankStatementsPanel.value) panel?.openTools();
+}
 function alreadyPaid(id){
  if(saving.value || modal.value?.paymentRequestId!==id)return;
  modal.value=null;
@@ -772,6 +778,8 @@ onMounted(async()=>{const epoch=companyEpoch;try{const r=await api('/api/me');if
      <BankStatements :active-currency="currency" ref="bankStatementsPanel" v-if="has('ledger')&&companyId" :key="`bank-statements-${companyId}`" :api="api" :company-id="companyId" :accounts="boot.accounts" :categories="boot.categories" :can-import="has('pay_bank')||has('import')" :can-review="has('pay_bank')" :can-link-existing-bank-facts="user.holding_role==='admin'&&has('write')" :can-allocate="has('pay_bank')||has('write')" :can-post="has('write')||has('pay_bank')" :can-manage-fee="has('write')" :can-delete-statements="user.holding_role==='admin'" :can-resolve-exceptions="user.holding_role==='admin'&&has('pay_bank')&&has('write')" :can-view-cash-flow="canNavigate('report')" :can-view-history="!!user.permissions?.some(p => p === 'pay_bank' || p === 'import')" :can-move-operations="canMoveOperations" @cash-flow="openStatementCashFlow" @changed="bankStatementsChanged" @draft-change="bankDraft=$event">
       <template #comparison>
        <StatementPeriod v-if="canCompareBank && bankDraft" :key="`statement-period-${companyId}-${bankDraft?.id || 0}`" :draft="bankDraft" :api="api" :company-id="companyId" :accounts="boot.accounts" :currency="bankDraft.account.currency" :today="boot.today" :refresh="homeRefresh" @open-request="openRequest"/>
+       <StatementPeriod v-else-if="canCompareBank" :key="`statement-period-${companyId}`" :api="api" :company-id="companyId" :accounts="boot.accounts" :currency="currency" :today="boot.today" :refresh="homeRefresh" @open-request="openRequest"/>
+       <DailyReconciliation v-if="canViewDailyReconciliation" :key="`reconciliation-${companyId}`" :api="api" :company-id="companyId" :currency="currency" :today="boot.today" :refresh="homeRefresh" @open-request="openRequest"/>
       </template>
      </BankStatements>
      <label v-if="user.holding_role==='admin'" class="sub"><input type="checkbox" v-model="showDeletedOperations" @change="listPage=1;load()"> {{tx('Показать удалённые операции')}}</label>
@@ -780,11 +788,6 @@ onMounted(async()=>{const epoch=companyEpoch;try{const r=await api('/api/me');if
       <tr v-for="r in visibleRows" :key="r.id"><td :data-l="tx('Дата')">{{r.date}}<small>{{r.reference}}</small></td><td :data-l="tx('Операция')"><span class="pill" :class="{in:'good',out:'bad',transfer:'plan'}[r.kind]">{{{in:tx('Поступление'),out:tx('Расход'),transfer:tx('Перевод')}[r.kind]}}</span><small v-if="r.deleted">{{tx('Удалена')}}</small><small v-if="r.reversed||r.reversal_of">{{tx('Сторно')}}</small></td><td :data-l="tx('Контрагент')">{{r.counterparty||tx('Между своими счетами')}}<small>{{r.category}}</small></td><td :data-l="tx('Счёт')">{{r.account}}<template v-if="r.to_account"> → {{r.to_account}}</template></td><td class="num" :data-l="tx('Сумма')"><b :class="{pos:r.kind==='in'}">{{r.kind==='in'?'+':r.kind==='out'?'−':''}}{{money(r.amount)}}</b> {{r.currency}}</td><td :data-l="tx('Документы')"><button class="secondary tiny" @click="docs(r)"><AppIcon name="file"/> {{tx('Документы')}}</button></td><td data-l=""><button v-if="r.can_edit&&user.holding_role==='admin'" class="secondary tiny" @click="editOperation(r)">{{tx('Изменить')}}</button><button v-if="has('budget')&&r.can_reverse!==false&&!r.deleted&&!r.reversed&&!r.reversal_of" class="ghost tiny" @click="reverse(r)">{{tx('Сторно')}}</button><button v-if="r.can_delete&&user.holding_role==='admin'" class="ghost tiny" @click="deleteOperation(r)">{{tx('Удалить')}}</button></td></tr>
      </tbody></table></div>
      <section v-else-if="!busy" class="empty-state card"><div class="empty-icon" aria-hidden="true"><AppIcon name="ledger"/></div><h2>{{search?tx('Ничего не найдено'):tx('Пока нет операций в {currency}',{currency})}}</h2><p>{{search?tx('Попробуйте другой запрос или сбросьте поиск.'):!has('write')?tx('Операции появятся после первых поступлений, расходов или переводов по вашим счетам.'):currentAccounts.length?tx('Добавьте поступление, расход или перевод между счетами.'):tx('Сначала добавьте счёт в этой валюте и укажите начальный остаток.')}}</p><div class="actions"><button v-if="search" class="secondary" @click="search=''">{{tx('Сбросить поиск')}}</button><button v-else-if="has('write')" @click="currentAccounts.length?transaction():go('accounts')">{{currentAccounts.length?tx('Новая операция'):tx('Перейти к счетам')}}</button><button v-if="!search" v-for="c in otherCurrencies" :key="c" class="secondary" @click="switchCurrency(c)">{{tx('Показать {currency}',{currency:c})}}</button></div></section>
-     <details v-if="(canCompareBank && !bankDraft) || canViewDailyReconciliation" class="card ledger-reports">
-      <summary class="card-h">{{tx('Сверка и отчёты по выпискам')}}</summary>
-     <StatementPeriod v-if="canCompareBank && !bankDraft" :key="`statement-period-${companyId}`" :api="api" :company-id="companyId" :accounts="boot.accounts" :currency="currency" :today="boot.today" :refresh="homeRefresh" @open-request="openRequest"/>
-     <DailyReconciliation v-if="canViewDailyReconciliation" :key="`reconciliation-${companyId}`" :api="api" :company-id="companyId" :currency="currency" :today="boot.today" :refresh="homeRefresh" @open-request="openRequest"/>
-     </details>
     </template>
 
     <!-- Заявки -->
@@ -919,7 +922,7 @@ onMounted(async()=>{const epoch=companyEpoch;try{const r=await api('/api/me');if
  <!-- Справка -->
  <template v-if="user&&helpOpen">
   <div class="scrim" @click="helpOpen=false"></div>
-  <section class="drawer" role="dialog" aria-modal="true" aria-labelledby="help-title" v-modal-focus @keydown.esc="helpOpen=false"><header><h2 id="help-title">{{tx('Справка · {title}',{title})}}</h2><button class="icon-btn" :aria-label="tx('Закрыть справку')" @click="helpOpen=false"><AppIcon name="x"/></button></header><div class="bd"><template v-for="s in helpSections" :key="s[0]"><h4>{{s[0]}}</h4><p>{{s[1]}}</p></template></div><div class="ft"><button class="ghost tiny" @click="helpOpen=false;showRelease=true">{{tx('Версия {version} · Что нового',{version:release.version})}}</button></div></section>
+  <section class="drawer" role="dialog" aria-modal="true" aria-labelledby="help-title" v-modal-focus @keydown.esc="helpOpen=false"><header><h2 id="help-title">{{tx('Справка · {title}',{title})}}</h2><button class="icon-btn" :aria-label="tx('Закрыть справку')" @click="helpOpen=false"><AppIcon name="x"/></button></header><div class="bd"><button v-if="page==='ledger' && bankStatementsPanel" type="button" class="secondary" @click="showStatementTools">{{tx('История и сверка выписок')}}</button><template v-for="s in helpSections" :key="s[0]"><h4>{{s[0]}}</h4><p>{{s[1]}}</p></template></div><div class="ft"><button class="ghost tiny" @click="helpOpen=false;showRelease=true">{{tx('Версия {version} · Что нового',{version:release.version})}}</button></div></section>
  </template>
 
  <!-- Заявка: форма и карточка -->
@@ -931,6 +934,5 @@ onMounted(async()=>{const epoch=companyEpoch;try{const r=await api('/api/me');if
  <div v-if="documents" class="modal-backdrop"><section class="modal"><div class="section-head"><h2>{{tx('Документы · {reference}',{reference:documents.ledger.reference})}}</h2><button class="ghost icon-btn" :aria-label="tx('Закрыть')" @click="documents=null"><AppIcon name="x"/></button></div><p v-for="d in documents.rows" :key="d.url"><a v-if="d.can_download" data-ledger-document :href="companyUrl(d.url)">{{d.filename}} ↓</a><span v-else>{{d.filename}}</span></p><p v-if="!documents.rows.length" class="sub">{{tx('Документов пока нет.')}}</p><label v-if="documents.ledger.can_attach_document" class="button" style="margin-top:12px">{{tx('Прикрепить PDF / изображение')}}<input type="file" accept=".pdf,.png,.jpg,.jpeg" @change="attach" :disabled="saving" hidden></label><p class="sub" style="margin-top:12px">{{tx('До 10 МБ. Документы доступны только авторизованным пользователям с правом просмотра реестра.')}}</p></section></div>
 </template>
 <style>
-.ledger-reports > summary.card-h{display:list-item;cursor:pointer;font-weight:600;padding:12px 18px}
 .global-operation{position:fixed;right:18px;bottom:18px;width:min(390px,calc(100vw - 36px));z-index:120;background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:0 12px 8px;box-shadow:0 8px 32px rgba(var(--shade-rgb),.18)}.global-operation>.operation-progress{margin:10px 0 5px}.global-form-feedback{position:fixed;left:18px;bottom:18px;width:min(390px,calc(100vw - 36px));max-height:50vh;overflow:auto;z-index:120;background:var(--surface);border:1px solid var(--bad);border-radius:14px;padding:16px;box-shadow:0 8px 32px rgba(var(--shade-rgb),.18)}.global-form-feedback>strong{color:var(--bad)}.global-form-feedback p,.global-form-feedback small{font-size:12px;color:var(--muted)}.global-form-feedback ul{padding-left:18px;margin:8px 0}.global-form-feedback li{margin:6px 0}.global-form-feedback li button{padding:4px 0;white-space:normal;text-align:left}.global-form-feedback small{display:block}.form-field-invalid{border-color:var(--bad)!important;outline-color:var(--bad)!important;background:var(--bad-soft)!important}@media(max-width:820px){.global-form-feedback{bottom:14px;left:14px;width:calc(100vw - 28px);max-height:38vh}.global-operation{right:14px;bottom:14px;width:calc(100vw - 28px)}}
 </style>

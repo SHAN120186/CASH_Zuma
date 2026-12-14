@@ -636,6 +636,15 @@ test('bank reconciliation in Operations respects accountant rights, section read
  assert.ok(find(view.container,n=>n.tag==='button'&&n.props['aria-label']==='Справка'));
  assert.equal(find(view.container,n=>n.tag==='button'&&text(n).trim()==='Справка'),undefined);
  assert.equal(find(view.container,n=>n.tag==='button'&&n.props['aria-label']==='Обновить данные'),undefined);
+ assert.doesNotMatch(text(view.container),/Сверка и отчёты по выпискам|Дополнительные действия/);
+ const tools=find(view.container,n=>n.tag==='details' && n.props.class==='bank-tools');
+ assert.ok(tools && !tools.open);
+ find(view.container,n=>n.tag==='button' && n.props['aria-label']==='Справка').props.onClick();await settle();
+ const openTools=find(view.container,n=>n.tag==='button' && text(n).trim()==='История и сверка выписок');
+ await openTools.props.onClick();await settle();
+ assert.equal(view.state.helpOpen,false);
+ assert.equal(tools.open,true);
+ tools.open=false;
  // The single account has no caption. Verify the actual preview target after switching company.
  const file=find(view.container,n=>n.tag==='input'&&n.props?.type==='file');
  await file.props.onChange({target:{files:[{name:'synthetic.xlsx',size:30}],value:'file'}});await settle();

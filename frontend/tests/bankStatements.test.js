@@ -55,7 +55,8 @@ test('operations keeps upload and paid-request search compact without changing t
   assert.doesNotMatch(text(header),/Synthetic bank|UZS/);
   const shown=text(view.container);
   assert.match(shown,/Найти оплаченные заявки/);
-  assert.match(shown,/Дополнительные действия/);
+  assert.doesNotMatch(shown,/Дополнительные действия/);
+  assert.ok(!view.state.moreTools.open);
   assert.doesNotMatch(shown,/Форматы XLSX|Проверяются все подтверждённые выписки/);
   assert.match(text(requests.container),/Проверяются все подтверждённые выписки/);
   assert.match(find(header,n=>n.tag==='input').props.accept,/\.xlsx/);

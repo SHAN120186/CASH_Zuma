@@ -626,7 +626,14 @@ async function openOperationsMove(sourceId, targetId = null) {
   if (moreTools.value) moreTools.value.open = true;
   return await operationsMove.value?.openOperationsMove(sourceId, targetId) ?? false;
 }
-defineExpose({openPaymentSource, openOperationsMove});
+function openTools() {
+  const panel = moreTools.value;
+  if (!panel) return;
+  panel.open = true;
+  panel.querySelector('summary')?.focus({preventScroll:true});
+  panel.scrollIntoView?.({block:'start'});
+}
+defineExpose({openPaymentSource, openOperationsMove, openTools});
 
 // 2.46.0: «Заменить выписку» — the new bank file repeats a confirmed statement and adds later days.
 const extendPlan = ref(null), extendError = ref(''), extendBusy = ref(false);
@@ -959,7 +966,6 @@ async function postPreview() {
         <p>{{tx('Владелец счёта')}}: {{preview.statement.owner_name || '—'}} · {{tx('ИНН')}}: {{preview.statement.owner_inn || '—'}}</p>
         <BankDraftSelection v-if="canImport && preview.status==='preview' && preview.id" :key="companyId + ':' + preview.id" :api="api" :batch-id="preview.id" :disabled="busy || reprocessBusy || reviewBusy !== null"/>
         <BankPaymentDate v-if="preview.can_correct_payment_date && !busy" :key="companyId + ':' + preview.id" :api="api" :batch-id="preview.id" @corrected="paymentDateCorrected"/>
-        <slot name="comparison"/>
         <BankStatementIncome :statement="preview.statement" :rows="rows" :currency="currency"/>
         <p v-if="preview.opening_matches === true && preview.earlier_waiting?.explains" class="sub">{{tx('Начальный остаток отличается от учёта ровно на строки прошлых выписок, которые ждут проверки ({count}).',{count:preview.earlier_waiting.count})}}</p>
         <p v-else-if="preview.opening_matches === true" class="good-text">{{tx('Начальный остаток выписки совпадает с остатком на сайте: {amount} {currency}.',{amount:money(preview.site_opening),currency})}}</p>
@@ -990,7 +996,8 @@ async function postPreview() {
       <p v-if="account && currency && !validSelection" class="error" role="alert">{{tx('Валюта выписки должна совпадать с валютой выбранного счёта.')}}</p>
 
       <details ref="moreTools" class="bank-tools">
-        <summary>{{tx('Дополнительные действия')}}</summary>
+        <summary>{{tx('Скрыть историю и сверку')}}</summary>
+        <slot name="comparison"/>
       <BankOperationsMove ref="operationsMove" :api="api" :accounts="accounts" :company-id="companyId" :can-move="canMoveOperations" @changed="refreshResolution(true,N_('Операции перенесены на другой банк. Данные выписок и отчётов обновляются.'))"/>
       <SavedBankStatements :api="api" :company-id="companyId" :can-resume="canImport" :busy="busy || reprocessBusy" :refresh-key="savedRefresh" @resume="resumeSaved"/>
       <details v-if="!preview" class="bank-help">
@@ -1154,6 +1161,8 @@ async function postPreview() {
 </template>
 
 <style scoped>
+.bank-tools:not([open]){display:none}
+.bank-tools{scroll-margin-top:85px}
 tr[data-bank-line]:focus{outline:2px solid var(--accent,#6539d5);outline-offset:-2px}
 .bank-help{margin:8px 0 12px}.bank-help summary{cursor:pointer;font-weight:600;font-size:13px}.bank-help p{max-width:85ch}
 .bank-tools{margin-top:16px}.bank-tools>summary,.statement-source>summary{padding:8px 0;cursor:pointer;font-weight:600}.review-list>summary{cursor:pointer;font-weight:600}

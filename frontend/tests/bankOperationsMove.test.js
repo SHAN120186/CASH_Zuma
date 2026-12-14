@@ -261,7 +261,7 @@ test('the form sits inside the extra tools on «Операции», and the hidd
   const app = readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   assert.ok(statements.indexOf('<BankOperationsMove') > 0);
   assert.ok(statements.indexOf('<BankOperationsMove') > statements.indexOf('ref="moreTools"'));
-  assert.match(statements, /defineExpose\(\{openPaymentSource, openOperationsMove\}\)/);
+  assert.match(statements, /defineExpose\(\{openPaymentSource, openOperationsMove, openTools\}\)/);
   assert.match(app, /:can-move-operations="canMoveOperations"/);
   assert.match(app, /canMoveOperations=computed\(\(\)=>\(has\('approve'\)&&has\('request_edit'\)\)\|\|has\('pay_bank'\)\)/);
   assert.match(app, /a\.hidden_from_list&&a\.kind==='bank'[^>]*@click="openOperationsMove\(a\)"/);

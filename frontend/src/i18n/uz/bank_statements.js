@@ -1,4 +1,6 @@
 export default {
+  "История и сверка выписок": "Ko‘chirmalar tarixi va solishtirish",
+  "Скрыть историю и сверку": "Tarix va solishtirishni yashirish",
   "За несколько дней остаток рассчитывается от начала выписки по строкам банка. Прочерк означает, что данных для сверки недостаточно.": "Bir necha kunlik qoldiq ko‘chirma boshidan bank qatorlari bo‘yicha hisoblanadi. Chiziqcha solishtirish uchun ma’lumot yetarli emasligini bildiradi.",
   "По строкам выписки": "Ko‘chirma qatorlari bo‘yicha",
   "Из-за разных дат в группе платежей {amount}": "To‘lovlar guruhidagi sanalar farqi tufayli {amount}",
