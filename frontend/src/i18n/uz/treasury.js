@@ -288,6 +288,8 @@ export default {
   'Служебная статья конвертации валют ставится только этапами конвертации в валютной заявке.': 'Valyuta konvertatsiyasining xizmat moddasi faqat valyuta arizasidagi konvertatsiya bosqichlarida qoʻyiladi.',
   'Конвертация валют — перевод между счетами, а не плановая статья.': 'Valyuta konvertatsiyasi — hisoblar orasidagi oʻtkazma, reja moddasi emas.',
   'Оплату корпоративной картой сначала отменяют в карточке заявки, затем заявку можно удалить.': 'Korporativ karta toʻlovi avval ariza kartochkasida bekor qilinadi, soʻng arizani oʻchirish mumkin.',
+  'Это часть оплаты заявки: её не удаляют и не меняют отдельно.': 'Bu ariza toʻlovining bir qismi: u alohida oʻchirilmaydi va oʻzgartirilmaydi.',
+  'Заявка частично оплачена. Сначала проверьте связанные банковские платежи.': 'Ariza qisman toʻlangan. Avval bogʻlangan bank toʻlovlarini tekshiring.',
   'Это часть оплаты валютной заявки: её не удаляют и не меняют отдельно.': 'Bu valyuta arizasi toʻlovining bir qismi: u alohida oʻchirilmaydi va oʻzgartirilmaydi.',
   'По заявке уже есть частичная оплата: счёт и валюту заявки менять нельзя.': 'Ariza boʻyicha qisman toʻlov bor: ariza hisobi va valyutasini oʻzgartirib boʻlmaydi.',
   // 2.38.0: оплата картой без остатков в заявке и конвертация в карточке утверждённой валютной заявки.

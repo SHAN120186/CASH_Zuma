@@ -87,6 +87,24 @@ class InstallmentTests(api.BankStatementTests):
         self.check_book(0, 2)
         self.assertEqual(self.row(self.rid)['installment']['paid'], '10000000.00')
 
+    def test_uzs_part_cannot_be_removed_or_closed_separately(self):
+        self.signed(self.draft([self.part()]))
+        with unit() as s:
+            child = s.scalar(select(PaymentSplit.child_request_id).where(
+                PaymentSplit.parent_request_id == self.rid))
+            version = s.get(PaymentRequest, child).version
+        finance = self.stage_user('finance')
+        for action, payload in (
+            ('delete', {'reason': 'Проверка удаления части оплаты'}),
+            ('decision', {'action': 'close', 'note': 'Проверка закрытия части оплаты'}),
+        ):
+            with self.subTest(action=action):
+                response = self.post(f'/api/requests/{child}/{action}', dict(payload, version=version), *finance)
+                self.assertEqual(response.status_code, 409, response.text)
+                self.assertEqual(response.json()['detail'],
+                                 'Это часть оплаты заявки: её не удаляют и не меняют отдельно.')
+                self.check_book(400000000, 1)
+
     def test_two_parts_same_file(self):
         draft = self.draft([self.part(), self.part('4000000.00', '22', line=7)])
         self.assertEqual([r.get('installment', {}).get('remaining') for r in draft['rows']],
@@ -197,3 +215,7 @@ class InstallmentTests(api.BankStatementTests):
 def load_tests(loader, tests, pattern):
     return unittest.TestSuite(InstallmentTests(name) for name in loader.getTestCaseNames(InstallmentTests)
                               if name in vars(InstallmentTests))
+
+
+def tearDownModule():
+    api.tearDownModule()

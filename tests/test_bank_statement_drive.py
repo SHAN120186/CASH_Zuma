@@ -134,3 +134,7 @@ class DriveTests(api.BankStatementTests):
 def load_tests(loader, tests, pattern):
     return unittest.TestSuite(DriveTests(name) for name in loader.getTestCaseNames(DriveTests)
                               if name in vars(DriveTests))
+
+
+def tearDownModule():
+    api.tearDownModule()

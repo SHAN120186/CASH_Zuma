@@ -287,19 +287,27 @@ def require_block_settled(s, r):
             raise HTTPException(409, 'Сумы по заявке находятся на блочном счёте. Сначала учтите зачисление валюты или верните сумы на расчётный счёт.')
 
 
+def require_not_payment_part(s, request):
+    """Часть платежа защищена одинаково при правке, закрытии и удалении."""
+    if s.scalar(select(PaymentSplit.id).where(PaymentSplit.child_request_id == request.id).limit(1)) is None:
+        return
+    if get(s, Account, request.account_id).currency == 'UZS':
+        raise HTTPException(409, 'Это часть оплаты заявки: её не удаляют и не меняют отдельно.')
+    raise HTTPException(409, 'Это часть оплаты валютной заявки: её не удаляют и не меняют отдельно.')
+
+
 def require_settled_conversions(s, r):
     """Проверки перед удалением или закрытием заявки (вызывается из main.py).
 
     Нельзя убрать заявку, пока по ней действует оплата корпоративной картой (её сначала отменяют в карточке),
-    и если это часть прежней частичной оплаты."""
+    и если это часть оплаты по выписке или прежней валютной заявки."""
     require_block_settled(s, r)
     from .bank_statement_installments import require_no_open_parts
     require_no_open_parts(s, r)
     plan = card_for(s, r.id)
     if plan is not None and plan.state == 'paid':
         raise HTTPException(409, 'Оплату корпоративной картой сначала отменяют в карточке заявки, затем заявку можно удалить.')
-    if s.scalar(select(PaymentSplit.id).where(PaymentSplit.child_request_id == r.id).limit(1)) is not None:
-        raise HTTPException(409, 'Это часть оплаты заявки: её не удаляют и не меняют отдельно.')
+    require_not_payment_part(s, r)
 
 
 def split_parent_participants(s, req, include_check):
@@ -379,9 +387,7 @@ def after_request_saved(s, user, request, data, *, provided=True):
     save_card_plan(s, user, request, data, provided=provided)
     from .treasury_plan import forget_stale_plan
     forget_stale_plan(s, request)
-    link = s.scalar(select(PaymentSplit).where(PaymentSplit.child_request_id == request.id))
-    if link is not None:
-        raise HTTPException(409, 'Это часть оплаты валютной заявки: её не удаляют и не меняют отдельно.')
+    require_not_payment_part(s, request)
     child = s.scalar(select(PaymentRequest).join(PaymentSplit, PaymentSplit.child_request_id == PaymentRequest.id)
                      .where(PaymentSplit.parent_request_id == request.id).limit(1))
     if child is not None and child.account_id != request.account_id:
