@@ -41,6 +41,39 @@ test('opening a payment from a request focuses the exact saved debit without pos
 
 function event(f=file){return {target:{files:[f],value:'file'}}}
 
+test('a cumulative file shows the verified window and same-day totals without a second import',async t=>{
+  const calls=[];
+  const api=async (url,options={})=>{
+    if(options.method==='POST') calls.push(url);
+    if(url.includes('/preview?')) return {...statement,opening_matches:false,
+      rows:[{...statement.rows[0],status:'ambiguous_duplicate'}]};
+    if(url.endsWith('/extend/preview')) return {
+      token:'test',draft_id:7,target_id:3,file_start:'2026-10-01',
+      old_period:['2026-10-18','2026-10-28'],new_period:['2026-10-18','2026-10-30'],
+      kept_lines:4,new_lines:2,last_day_added:1,opening:'60.00',new_closing:'90.00',
+      new_credit_total:'30.00',new_debit_total:'10.00',
+      days:[{date:'2026-10-28',added:1,bank:'100.00',book:'70.00',difference:'30.00'}]};
+    if(url.endsWith('/extend/commit'))return {target_id:3,added_lines:2,period_to:'2026-10-30'};
+    if(url.endsWith('/reprocess/preview'))return {posting_summary:{partial_allowed:true},preview_token:'recheck'};
+    if(url.endsWith('/reprocess/commit'))return {posted:2,review:0};
+    return url.endsWith('/settings')?{fee_category_id:null}:{items:[]};
+  };
+  const view=mount(component,{api,companyId:1,accounts,canImport:true,canPost:true});
+  t.after(view.unmount);await settle();await view.state.upload(event(),true);await settle();
+  const shown=text(view.container);
+  assert.match(shown,/Дополнить выписку № 3/);
+  assert.match(shown,/Входящий остаток проверен/);
+  assert.match(shown,/Остатки по дням до проведения/);
+  assert.match(shown,/Объединить и провести проверенные строки/);
+  assert.doesNotMatch(shown,/Начальный остаток не совпадает|Отметьте счёт и нажмите/);
+  assert.deepEqual(calls,['/api/bank-statements/preview?account_id=21&currency=UZS','/api/bank-statements/7/extend/preview']);
+  const merge=find(view.container,n=>n.tag==='button'&&text(n).includes('Объединить и провести'));
+  await Promise.all([merge.props.onClick(),merge.props.onClick()]);await settle();
+  assert.deepEqual(calls.slice(2),['/api/bank-statements/7/extend/commit',
+    '/api/bank-statements/3/reprocess/preview','/api/bank-statements/3/reprocess/commit']);
+  assert.match(text(view.container),/Проведено строк: 2/);
+});
+
 test('the draft opens only pending rows and can restore all rows without posting', async t => {
   const writes=[];
   const api=async (url,options={})=>{

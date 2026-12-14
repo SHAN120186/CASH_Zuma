@@ -53,6 +53,50 @@ def balances(s, accounts, day):
     return result
 
 
+def _bank_day(batch, rows, day):
+    """Reconstruct a single verified file from the bank's opening, never from the book."""
+    from .bank_statement_extend import _verified_rows
+    if (not batch.source_ready or not _verified_rows(batch, rows)
+            or any(line.uncertain or not line.include_in_daily for line in rows)
+            or len({line.fingerprint for line in rows}) != len(rows)):
+        return None, None
+    opening = batch.opening
+    change = 0
+    for line in rows:
+        amount = line.amount if line.direction == 'in' else -line.amount
+        if line.date < day:
+            opening += amount
+        elif line.date == day:
+            change += amount
+    return opening, opening + change
+
+
+def _group_timing(s, rows, backed, day):
+    """Book minus bank for confirmed groups spread over several dates, without changing the book."""
+    from .bank_statement_line_group import group_binding
+    # Only complete, valid groups can explain a difference. Their operations can cover several lines.
+    groups = {}
+    by_id = {line.id: line for line in rows}
+    for line in rows:
+        group = group_binding(line)
+        if group and set(group['line_ids']) <= backed:
+            groups[tuple(sorted(group['line_ids']))] = group
+    if not groups:
+        return 0
+    ids = {key for group in groups.values() for key in group['ledger_ids']}
+    entries = {e.id: e for e in s.scalars(select(Ledger).where(Ledger.id.in_(ids)))}
+    result = 0
+    for keys, group in groups.items():
+        legs = [by_id[key] for key in keys]
+        if (any(line.uncertain or line.direction != legs[0].direction for line in legs)
+                or not set(group['ledger_ids']) <= entries.keys()):
+            continue
+        booked = sum(entries[k].amount for k in group['ledger_ids'] if entries[k].date <= day)
+        bank = sum(line.amount for line in legs if line.date <= day)
+        result += (booked - bank) * (1 if legs[0].direction == 'in' else -1)
+    return result
+
+
 def build(s, day, currency):
     accounts = list(s.scalars(select(Account).where(Account.currency == currency)))
     by_account = {a.id: a for a in accounts}
@@ -61,8 +105,9 @@ def build(s, day, currency):
         BankStatementBatch.status == 'committed', BankStatementBatch.currency == currency,
         BankStatementBatch.period_from <= day, BankStatementBatch.period_to >= day)))
     batch_ids = [b.id for b in batches]
-    lines = list(s.scalars(select(BankStatementLine).where(
-        BankStatementLine.batch_id.in_(batch_ids), BankStatementLine.date == day))) if batch_ids else []
+    period_rows = list(s.scalars(select(BankStatementLine).where(
+        BankStatementLine.batch_id.in_(batch_ids)))) if batch_ids else []
+    lines = [line for line in period_rows if line.date == day]
     banks, problems, statement_rows = [], [], []
     for a in accounts:
         if a.kind != 'bank':
@@ -70,20 +115,25 @@ def build(s, day, currency):
         account_batches = [b for b in batches if b.account_id == a.id]
         account_lines = [line for line in lines if line.account_id == a.id]
         included = [line for line in account_lines if line.include_in_daily]
-        backed = accounted_line_ids(s, included, a)
+        period = [line for line in period_rows if line.account_id == a.id]
+        counted = [line for line in period if line.include_in_daily]
+        backed = accounted_line_ids(s, counted, a)
         pending = [line for line in included if line.id not in backed or line.uncertain]
         uncertain = any(line.uncertain for line in account_lines)
-        # A multi-day statement does not prove an individual day's opening or
-        # closing. Never invent it from the application's own ledger.
+        # Keep the bank's one-day anchor. Never sum two overlapping snapshots.
         exact = [b for b in account_batches if b.period_from == day and b.period_to == day
                  and b.source_ready and b.balance_matches and b.declared_totals_match is not False]
         anchors = {(b.opening, b.closing) for b in exact}
-        bank_opening, bank_closing = next(iter(anchors)) if len(anchors) == 1 else (None, None)
+        bank_opening, bank_closing = next(iter(anchors)) if len(anchors) == len(account_batches) == 1 else (None, None)
+        derived = len(account_batches) == 1 and account_batches[0].period_from != account_batches[0].period_to
+        if derived:
+            bank_opening, bank_closing = _bank_day(account_batches[0], period, day)
+        timing = _group_timing(s, counted, backed, day) if bank_opening is not None else 0
         credit = sum(line.amount for line in included if line.direction == 'in')
         debit = sum(line.amount for line in included if line.direction == 'out')
         valid_totals = bank_opening is not None and bank_opening+credit-debit == bank_closing
         ledger = values[a.id]
-        complete = bool(account_batches and valid_totals and not pending and not uncertain
+        complete = bool(account_batches and valid_totals and not pending and not uncertain and not timing
                         and ledger['opening'] == bank_opening and ledger['closing'] == bank_closing)
         banks.append({'id': a.id, 'name': a.name, **{k: money(v) for k, v in ledger.items()},
             'available': bool(account_batches), 'bank_opening': money(bank_opening) if bank_opening is not None else None,
@@ -91,6 +141,7 @@ def build(s, day, currency):
             'credit': money(credit) if account_batches else None, 'debit': money(debit) if account_batches else None, 'statement_count': len(account_batches),
             'line_count': len(included), 'pending_count': len(pending), 'uncertain': uncertain,
             'difference': money(ledger['closing']-bank_closing) if bank_closing is not None else None,
+            'calculated_from_lines': derived and valid_totals, 'group_timing': money(timing),
             'reconciled': complete})
         for line in included:
             entry = {'id': line.id, 'batch_id': line.batch_id, 'account': a.name,
@@ -168,7 +219,7 @@ def reconciliation_day(request: Request, date: date, currency: str = Query(patte
         if company_id is None:
             raise HTTPException(403, 'Выберите компанию.')
         stamp = revision(s)
-        key = f'dailyrec:1:{company_id}:{date}:{currency}'
+        key = f'dailyrec:2:{company_id}:{date}:{currency}'
         cached = s.get(Setting, key)
         if cached:
             try:

@@ -631,49 +631,61 @@ defineExpose({openPaymentSource, openOperationsMove});
 // 2.46.0: «Заменить выписку» — the new bank file repeats a confirmed statement and adds later days.
 const extendPlan = ref(null), extendError = ref(''), extendBusy = ref(false);
 const repeatedRows = computed(() => rows.value.filter(row => row.status === 'ambiguous_duplicate').length);
-watch(() => [preview.value?.id, preview.value?.status, repeatedRows.value], ([id, status, repeated]) => {
+let extendGeneration = 0;
+const extendChecking = ref(false);
+watch(() => [preview.value, repeatedRows.value, props.companyId, props.canPost], ([draft, repeated]) => {
+  ++extendGeneration;
+  extendChecking.value = false;
   extendPlan.value = null; extendError.value = '';
-  if (id && status === 'preview' && repeated > 0 && props.canPost) checkExtend();
+  if (draft?.id && draft.status === 'preview' && repeated > 0 && props.canPost) checkExtend();
 });
 const closingRequests = computed(() => rows.value.filter(row => ['auto_pay_candidate', 'paid_match'].includes(row.status)).length);
 async function checkExtend() {
-  if (!preview.value?.id || preview.value.status !== 'preview' || extendBusy.value) return;
-  extendBusy.value = true; extendError.value = ''; extendPlan.value = null;
+  const current = extendGeneration, id = preview.value.id;
+  extendChecking.value = true;
   try {
-    const plan = await props.api(`/api/bank-statements/${encodeURIComponent(preview.value.id)}/extend/preview`, {method: 'POST'});
+    const plan = await props.api(`/api/bank-statements/${encodeURIComponent(id)}/extend/preview`, {method: 'POST'});
+    if (current !== extendGeneration || plan?.draft_id !== id) return;
     extendPlan.value = plan?.token && plan.target_id && Array.isArray(plan.old_period) && Array.isArray(plan.new_period) ? plan : null;
   } catch (exc) {
-    extendError.value = exc?.message || tx('Не удалось проверить замену выписки.');
-  } finally { extendBusy.value = false; }
+    if (current === extendGeneration) extendError.value = exc?.message || tx('Не удалось проверить замену выписки.');
+  } finally { if (current === extendGeneration) extendChecking.value = false; }
 }
 async function commitExtend() {
   const plan = extendPlan.value;
-  if (!plan?.token || extendBusy.value) return;
+  if (!plan?.token || plan.draft_id !== preview.value?.id || !props.canPost || busy.value || extendChecking.value || extendBusy.value) return;
+  const company = props.companyId;
+  let scope = generation;
+  const current = () => company === props.companyId && scope === generation && props.canPost;
   extendBusy.value = true; extendError.value = '';
   try {
     const result = await props.api(`/api/bank-statements/${encodeURIComponent(plan.draft_id)}/extend/commit`, {
       method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({token: plan.token, confirm: true})});
-    invalidate(); extendPlan.value = null; savedRefresh.value += 1;
+    if (!current() || preview.value?.id !== plan.draft_id || result.target_id !== plan.target_id) return;
+    invalidate(); scope = generation; extendPlan.value = null; savedRefresh.value += 1;
     notice.value = tx('Выписка № {id} заменена новым файлом: добавлено строк {count}, период до {date}.',
       {id: result.target_id, count: result.added_lines, date: result.period_to});
     // 2.47.0: one action — the new lines are posted at once by the usual recheck (with every usual check).
     try {
       const check = await props.api(`/api/bank-statements/${encodeURIComponent(result.target_id)}/reprocess/preview`, {
         method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({fee_category_id: feeId()})});
+      if (!current()) return;
       if (check?.posting_summary?.partial_allowed === true && check.preview_token) {
         const done = await props.api(`/api/bank-statements/${encodeURIComponent(result.target_id)}/reprocess/commit`, {
           method: 'POST', headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({fee_category_id: feeId(), preview_token: check.preview_token, confirm: true})});
+        if (!current()) return;
         notice.value += ' ' + tx('Проведено строк: {posted}. Осталось разобрать: {review}.', {posted: done.posted ?? 0, review: done.review ?? 0});
       } else {
         notice.value += ' ' + tx('Новые строки пока не проведены: учёт за эти дни не совпадает с банком. Откройте «Повторная проверка» этой выписки.');
       }
     } catch (exc) {
+      if (!current()) return;
       notice.value += ' ' + tx('Новые строки пока не проведены. Откройте «Повторная проверка» этой выписки.');
     }
     emit('changed');
   } catch (exc) {
-    extendError.value = exc?.message || tx('Не удалось заменить выписку.');
+    if (current()) extendError.value = exc?.message || tx('Не удалось заменить выписку.');
   } finally { extendBusy.value = false; }
 }
 
@@ -704,6 +716,8 @@ async function resumeSaved(item) {
     if (result?.id !== item.id || result.status !== 'preview' || !result.preview_token || !Array.isArray(result.rows) || !result.statement || typeof result.full_reconciliation !== 'boolean' || String(result.account?.id) !== String(accountId.value) || result.account?.currency !== currency.value || !validSelection.value) throw Object.assign(new Error(tx('Не удалось проверить сохранённую выписку. Обновите список и откройте проверку снова.')), {safeMessage:true});
     preview.value = result; uncertain.value = false;
     notice.value = tx('Сохранённая проверка открыта. Сверка обновлена; проверьте счёт и валюту перед подтверждением.');
+    // Start the overlap check before releasing the resumed draft's busy state.
+    await nextTick();
   } catch (e) {
     if (!inScope() || (current !== undefined && current !== generation)) return;
     preview.value = null;
@@ -809,7 +823,7 @@ async function postStatement() {
 }
 
 async function postPreview() {
-  if (!ready.value || busy.value || reprocessBusy.value || reviewBusy.value !== null) return;
+  if (!ready.value || busy.value || reprocessBusy.value || reviewBusy.value !== null || extendPlan.value || extendChecking.value || extendBusy.value) return;
   const current = generation, id = preview.value.id;
   busy.value = true; error.value = ''; notice.value = '';
   try {
@@ -889,31 +903,40 @@ async function postPreview() {
           <div><span>{{tx('Списания по выписке')}}</span><b>{{money(preview.statement.debit_total)}} {{currency}}</b></div>
           <div><span>{{tx('Остаток на конец {date}', {date:formatShortDate(preview.statement.period_to)})}}</span><b>{{money(preview.statement.closing_balance)}} {{currency}}</b></div>
         </div>
-        <p v-if="hasSummaryCounts" class="big-line">{{tx('Проведётся строк: {ready}. Заявок закроется: {requests}. Останется разобрать: {pending}.',{ready:postingSummary.ready.count,requests:closingRequests,pending:postingSummary.pending.count})}}</p>
-        <p v-if="hasSummaryCounts && suspenseReady > 0" class="sub">{{tx('Из них «На разбор»: {count}. Программа не знает, что это, и проведёт их в «Не распределено»: остаток по учёту сойдётся с банком, а указать, что это, можно после.',{count:suspenseReady})}}</p>
+        <p v-if="hasSummaryCounts && !extendPlan && !extendChecking" class="big-line">{{tx('Проведётся строк: {ready}. Заявок закроется: {requests}. Останется разобрать: {pending}.',{ready:postingSummary.ready.count,requests:closingRequests,pending:postingSummary.pending.count})}}</p>
+        <p v-if="hasSummaryCounts && !extendPlan && !extendChecking && suspenseReady > 0" class="sub">{{tx('Из них «На разбор»: {count}. Программа не знает, что это, и проведёт их в «Не распределено»: остаток по учёту сойдётся с банком, а указать, что это, можно после.',{count:suspenseReady})}}</p>
         <p v-if="preview.opening_matches === true && preview.earlier_waiting?.explains" class="sub" role="status">{{postingSummary?.partial_allowed === true ? tx('Начальный остаток отличается от учёта ровно на строки прошлых выписок, которые ждут проверки: {count} (списания {debit}, поступления {credit} {currency}). Выписка проводится; счёт сверится с банком, когда их разберут.',{count:preview.earlier_waiting.count,debit:money(preview.earlier_waiting.debit_total),credit:money(preview.earlier_waiting.credit_total),currency}) : tx('Начальный остаток отличается от учёта ровно на строки прошлых выписок, которые ждут проверки: {count} (списания {debit}, поступления {credit} {currency}).',{count:preview.earlier_waiting.count,debit:money(preview.earlier_waiting.debit_total),credit:money(preview.earlier_waiting.credit_total),currency})}}</p>
         <p v-if="preview.opening_matches === true && preview.earlier_waiting?.explains && Number(postingSummary?.carried ?? 0) > 0" class="sub">{{tx('По учёту денег меньше, чем в банке: поступления прошлых выписок на {amount} {currency} ещё на проверке. Списание, на которое не хватит денег по учёту, останется на проверке.',{amount:money(postingSummary.carried),currency})}}</p>
         <div v-if="preview.status === 'preview' && repeatedRows > 0 && canPost && !extendError" class="bank-preview">
-          <p class="sub">{{tx('В этом файле {count} строк уже есть в подтверждённой выписке. Если банк дал файл за весь период, замените старую выписку этим файлом: разобранные строки и связи сохранятся, добавятся только новые дни.',{count:repeatedRows})}}</p>
-          <p v-if="!extendPlan && extendBusy" role="status">{{tx('Проверяю…')}}</p>
+          <p v-if="extendChecking" role="status">{{tx('Проверяю…')}}</p>
           <template v-if="extendPlan">
-            <p role="status">{{tx('Выписка № {id} ({from} — {to}) будет заменена файлом по {end}. Останутся без изменений строк: {kept}. Добавятся строк: {added} (поступления {credit}, списания {debit} {currency}).',{id:extendPlan.target_id,from:extendPlan.old_period[0],to:extendPlan.old_period[1],end:extendPlan.new_period[1],kept:extendPlan.kept_lines,added:extendPlan.new_lines,credit:money(extendPlan.new_credit_total),debit:money(extendPlan.new_debit_total),currency})}}</p>
-            <button type="button" :disabled="extendBusy" @click="commitExtend">{{tx('Заменить и провести')}}</button>
+            <h3>{{tx('Дополнить выписку № {id} по {date}', {id:extendPlan.target_id,date:formatShortDate(extendPlan.new_period[1])})}}</h3>
+            <p v-if="extendPlan.file_start && extendPlan.file_start < extendPlan.old_period[0]" class="sub">{{tx('Строки до {date} останутся вне объединения. Входящий остаток проверен и совпадает: {amount} {currency}.',{date:formatShortDate(extendPlan.old_period[0]),amount:money(extendPlan.opening),currency})}}</p>
+            <p role="status">{{tx('Уже учтено строк: {kept}. Добавится: {added}, включая {late} за {date}.',{kept:extendPlan.kept_lines,added:extendPlan.new_lines,late:extendPlan.last_day_added,date:formatShortDate(extendPlan.old_period[1])})}}</p>
+            <p>{{tx('Новые поступления {credit}, списания {debit}. По банку на конец {date} — {amount} {currency}.',{credit:money(extendPlan.new_credit_total),debit:money(extendPlan.new_debit_total),date:formatShortDate(extendPlan.new_period[1]),amount:money(extendPlan.new_closing),currency})}}</p>
+            <details v-if="extendPlan.days?.length"><summary>{{tx('Остатки по дням до проведения')}}</summary>
+              <div class="table-scroll"><table><thead><tr><th>{{tx('Дата')}}</th><th>{{tx('Новых строк')}}</th><th>{{tx('По банку')}}</th><th>{{tx('По журналу')}}</th><th>{{tx('Банк минус журнал')}}</th></tr></thead>
+              <tbody><tr v-for="day in extendPlan.days" :key="day.date"><td>{{formatShortDate(day.date)}}</td><td>{{day.added}}</td><td>{{money(day.bank)}}</td><td>{{money(day.book)}}</td><td>{{money(day.difference)}}</td></tr></tbody></table></div>
+            </details>
+            <p class="sub">{{tx('Связи сохранятся. Спорные строки останутся на проверке.')}}</p>
+            <button type="button" :disabled="busy || extendBusy || reprocessBusy" @click="commitExtend">{{tx('Объединить и провести проверенные строки')}}</button>
           </template>
         </div>
         <p v-if="preview.status === 'preview' && repeatedRows > 0 && extendError" class="sub">{{tx('Заменить старую выписку этим файлом нельзя: {reason}',{reason:tx(extendError)})}}</p>
-        <label v-if="ready && !extendPlan" class="confirm"><input type="checkbox" :checked="accountConfirmed" @change="accountConfirmed = $event.target.checked === true" :disabled="busy || reprocessBusy || reviewBusy !== null"> {{nothingToPost ? tx('Подтверждаю счёт {account} ({currency}). Все строки останутся на проверке.',{account:preview.account.name,currency}) : tx('Подтверждаю счёт {account} ({currency}).',{account:preview.account.name,currency})}}</label>
-        <div v-if="ready && !extendPlan" class="actions"><button type="button" :disabled="!accountConfirmed || busy || reprocessBusy || reviewBusy !== null" @click="postStatement">{{nothingToPost ? tx('Подтвердить выписку') : tx('Провести выписку')}}</button></div>
-        <p v-if="ready && nothingToPost" class="sub">{{tx('Проводить пока нечего. Подтверждённая выписка нужна, чтобы следующая сверилась с банком.')}}</p>
-        <p v-else-if="ready" class="sub">{{tx('Отметьте счёт и нажмите «Провести выписку»: проведутся проверенные строки. Спорные строки останутся бухгалтеру.')}}</p>
-        <p v-else-if="canPost && !uncertain && hasSummaryCounts && postingSummary.ready.count === 0 && postingSummary.linked.count === 0 && postingSummary.pending.count > 0" class="sub">{{tx('Черновик сохранён.')}}</p>
-        <p v-else-if="canPost && !uncertain" class="sub">{{tx('Черновик сохранён. Для проведения нужна повторная проверка.')}}</p>
-        <p v-if="preview.opening_matches === false" class="error" role="alert">{{tx('Начальный остаток не совпадает: на сайте {amount} {currency}. Готовность каждой строки показана ниже; счёт остаётся несверенным.',{amount:preview.site_opening == null ? '—' : money(preview.site_opening),currency})}}</p>
-        <p v-if="preview.opening_matches === false && preview.earlier_waiting?.count > 0" class="sub">{{tx('Строки прошлых выписок, которые ждут проверки ({count}), эту разницу не объясняют: часть из них уже записана вручную или разница другая.',{count:preview.earlier_waiting.count})}}</p>
-        <p v-if="preview.opening_matches === false && preview.earlier_waiting?.doubtful > 0" class="sub">{{tx('Сначала разберите возможные повторы в прошлых выписках: {count}.',{count:preview.earlier_waiting.doubtful})}}</p>
-        <p v-if="postingSummary?.blocking_reason" class="error" role="alert">{{tx(postingSummary.blocking_reason)}}</p>
+        <label v-if="ready && !extendPlan && !extendChecking" class="confirm"><input type="checkbox" :checked="accountConfirmed" @change="accountConfirmed = $event.target.checked === true" :disabled="busy || reprocessBusy || reviewBusy !== null"> {{nothingToPost ? tx('Подтверждаю счёт {account} ({currency}). Все строки останутся на проверке.',{account:preview.account.name,currency}) : tx('Подтверждаю счёт {account} ({currency}).',{account:preview.account.name,currency})}}</label>
+        <div v-if="ready && !extendPlan && !extendChecking" class="actions"><button type="button" :disabled="!accountConfirmed || busy || reprocessBusy || reviewBusy !== null" @click="postStatement">{{nothingToPost ? tx('Подтвердить выписку') : tx('Провести выписку')}}</button></div>
+        <template v-if="!extendPlan && !extendChecking">
+          <p v-if="ready && nothingToPost" class="sub">{{tx('Проводить пока нечего. Подтверждённая выписка нужна, чтобы следующая сверилась с банком.')}}</p>
+          <p v-else-if="ready" class="sub">{{tx('Отметьте счёт и нажмите «Провести выписку»: проведутся проверенные строки. Спорные строки останутся бухгалтеру.')}}</p>
+          <p v-else-if="canPost && !uncertain && hasSummaryCounts && postingSummary.ready.count === 0 && postingSummary.linked.count === 0 && postingSummary.pending.count > 0" class="sub">{{tx('Черновик сохранён.')}}</p>
+          <p v-else-if="canPost && !uncertain" class="sub">{{tx('Черновик сохранён. Для проведения нужна повторная проверка.')}}</p>
+          <p v-if="preview.opening_matches === false" class="error" role="alert">{{tx('Начальный остаток не совпадает: на сайте {amount} {currency}. Готовность каждой строки показана ниже; счёт остаётся несверенным.',{amount:preview.site_opening == null ? '—' : money(preview.site_opening),currency})}}</p>
+          <p v-if="preview.opening_matches === false && preview.earlier_waiting?.count > 0" class="sub">{{tx('Строки прошлых выписок, которые ждут проверки ({count}), эту разницу не объясняют: часть из них уже записана вручную или разница другая.',{count:preview.earlier_waiting.count})}}</p>
+          <p v-if="preview.opening_matches === false && preview.earlier_waiting?.doubtful > 0" class="sub">{{tx('Сначала разберите возможные повторы в прошлых выписках: {count}.',{count:preview.earlier_waiting.doubtful})}}</p>
+        </template>
+        <p v-if="postingSummary?.blocking_reason && !extendPlan && !extendChecking" class="error" role="alert">{{tx(postingSummary.blocking_reason)}}</p>
         <p v-if="preview.statement.ready !== true || preview.statement.balance_matches !== true || preview.statement.declared_totals_match === false" class="error" role="alert">{{tx('Остатки или обороты выписки не подтверждены. Исправьте файл до загрузки.')}}</p>
-        <button v-if="pendingRows.length" type="button" class="secondary" @click="showPendingRows">{{tx('Показать спорные строки ({count})',{count:pendingRows.length})}}</button>
+        <button v-if="pendingRows.length && !extendPlan && !extendChecking" type="button" class="secondary" @click="showPendingRows">{{tx('Показать спорные строки ({count})',{count:pendingRows.length})}}</button>
         <details ref="draftRowsPanel" class="statement-source"><summary>{{pendingOnly ? tx('Строки на проверке') : tx('Все строки выписки')}}</summary>
         <button v-if="pendingOnly" type="button" class="secondary tiny" @click="pendingOnly = false">{{tx('Показать все строки')}}</button>
         <div class="table-scroll"><table><thead><tr><th>{{tx('Дата')}}</th><th>{{tx('Контрагент / документ')}}</th><th>{{tx('Назначение')}}</th><th>{{tx('Движение')}}</th><th>{{tx('Результат сверки')}}</th></tr></thead><tbody>
@@ -933,7 +956,7 @@ async function postPreview() {
             </div></td></tr>
         </tbody></table></div>
         </details>
-        <details class="bank-help">
+        <details v-if="!extendPlan && !extendChecking" class="bank-help">
         <summary>{{tx('Подробности сверки')}}</summary>
         <p>{{tx('Владелец счёта')}}: {{preview.statement.owner_name || '—'}} · {{tx('ИНН')}}: {{preview.statement.owner_inn || '—'}}</p>
         <BankDraftSelection v-if="canImport && preview.status==='preview' && preview.id" :key="companyId + ':' + preview.id" :api="api" :batch-id="preview.id" :disabled="busy || reprocessBusy || reviewBusy !== null"/>

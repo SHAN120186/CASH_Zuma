@@ -1052,6 +1052,16 @@ def commit(id: int, data: Confirmation, request: Request):
                     BankStatementBatch.sha256 == batch.sha256, BankStatementBatch.status == 'committed'))
         if existing:
             raise HTTPException(409, 'Эта выписка уже загружена для выбранного счёта.')
+        # A cumulative file with a prefix can contain historical movements outside
+        # the active statement. Never let a stale client post it as a second batch.
+        covered = s.scalar(select(BankStatementBatch.id).where(
+            BankStatementBatch.account_id == account.id,
+            BankStatementBatch.company_id == batch.company_id,
+            BankStatementBatch.status == 'committed',
+            BankStatementBatch.period_from > batch.period_from,
+            BankStatementBatch.period_to <= batch.period_to).limit(1))
+        if covered:
+            raise HTTPException(409, 'Файл охватывает ранее проведённую выписку. Сначала проверьте объединение.')
         lines = list(s.scalars(select(BankStatementLine).where(BankStatementLine.batch_id == batch.id)
                                .order_by(BankStatementLine.line, BankStatementLine.id)))
         _classify(s, lines, account, _previous_fingerprints(s, batch), user)

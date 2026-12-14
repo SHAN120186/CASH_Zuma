@@ -4,6 +4,9 @@
 // stages, states, document kinds), audit action names and business-plan diagnostics.
 // Telegram bot messages, Excel/PDF/Word contents and parsing keywords are not translated.
 export default {
+  "Файл охватывает ранее проведённую выписку. Сначала проверьте объединение.": "Fayl avval o‘tkazilgan ko‘chirmani qamrab oladi. Avval birlashtirishni tekshiring.",
+  "Остаток нового файла на начало проведённой выписки не совпадает с её начальным остатком.": "Yangi fayldagi qoldiq o‘tkazilgan ko‘chirmaning boshlang‘ich qoldig‘iga mos kelmaydi.",
+  "В новом файле есть дополнительный повтор ранее учтённой строки. Требуется проверка.": "Yangi faylda avval hisobga olingan qator yana takrorlangan. Tekshirish kerak.",
   "Продлить можно только черновиком выписки.": "Faqat ko‘chirma qoralamasi bilan uzaytirish mumkin.",
   "Продлить выписку может загрузивший файл сотрудник или администратор.": "Ko‘chirmani faylni yuklagan xodim yoki administrator uzaytirishi mumkin.",
   "Остатки или обороты нового файла не подтверждены. Исправьте файл до загрузки.": "Yangi faylning qoldiqlari yoki aylanmalari tasdiqlanmagan. Yuklashdan oldin faylni tuzating.",

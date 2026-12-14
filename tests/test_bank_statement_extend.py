@@ -131,6 +131,122 @@ class ExtendTests(SuspenseTests):
         self.assertEqual(seen.status_code, 409, seen.text)
         self.assertIn('Банк изменил строки прошлых дней', seen.json()['detail'])
 
+    def wider(self, opening='999990.00', extra=()):
+        rows = [dict(BUYER, doc='PREFIX', credit='10.00', day=self.day(-5)),
+                *self.old_rows(), *extra,
+                dict(BUYER, doc='LATE', credit='30.00', day=self.day(-2)),
+                dict(SUPPLIER, doc='NEW', debit='20.00', day=self.day(-1))]
+        return self.loaded(self.built(rows, opening=opening, day_from=self.day(-5), day_to=self.day()), commit=False)
+
+    def test_earlier_start_checks_bridge_preserves_history_and_replays_once(self):
+        old = self.confirmed_old()
+        draft = self.wider()
+        before = self.book()
+        seen, done = self.extend(draft['id'])
+        self.assertEqual(seen.status_code, 200, seen.text)
+        plan = seen.json()
+        self.assertEqual((plan['kept_lines'],plan['new_lines'],plan['last_day_added']), (3,2,1))
+        self.assertEqual(plan['new_period'], [str(self.day(-3)),str(self.day())])
+        self.assertEqual([d['added'] for d in plan['days']], [1,1,0])
+        self.assertEqual([d['bank'] for d in plan['days']], ['1000150.00','1000130.00','1000130.00'])
+        self.assertEqual(plan['days'][0]['difference'], '-20.00')
+        self.assertEqual((plan['new_credit_total'],plan['new_debit_total']), ('30.00','20.00'))
+        self.assertEqual(done.status_code, 200, done.text)
+        self.assertEqual(self.book(), before)
+        self.assertEqual(self.extend(draft['id'])[0].status_code, 409)
+        with unit() as s:
+            b = s.get(BankStatementBatch,old['id'])
+            self.assertEqual((b.opening,b.credit_total,b.debit_total,b.closing),(100000000,23000,10000,100013000))
+            docs = list(s.scalars(select(BankStatementLine.document_number).where(BankStatementLine.batch_id==b.id)))
+            self.assertCountEqual(docs, ['WAIT1','INC1','OUT1','LATE','NEW'])
+        first = self.reprocess(old['id'],self.recheck(old['id']))
+        self.assertEqual((first.status_code,first.json()['posted']), (200,2),first.text)
+        self.assertEqual(self.book(),before+1000)
+        self.reprocess(old['id'],self.recheck(old['id']))
+        self.assertEqual(self.book(),before+1000)
+
+    def test_earlier_file_with_different_balance_at_boundary_is_rejected(self):
+        self.confirmed_old()
+        seen, _ = self.extend(self.wider('999990.01')['id'])
+        self.assertEqual(seen.status_code,409,seen.text)
+        self.assertIn('начальным остатком',seen.json()['detail'])
+
+    def test_earlier_start_cannot_bypass_extension_via_ordinary_commit(self):
+        self.confirmed_old()
+        draft = self.wider()
+        before = self.book()
+        blocked = self.confirmed(draft, self.cat)
+        self.assertEqual(blocked.status_code, 409, blocked.text)
+        self.assertIn('объединение', blocked.json()['detail'])
+        self.assertEqual(self.book(), before)
+
+    def test_daily_bank_values_after_extension_include_idle_days_and_require_verified_rows(self):
+        from app.daily_reconciliation import build
+        old = self.confirmed_old()
+        _, done = self.extend(self.wider()['id'])
+        self.assertEqual(done.status_code, 200)
+        with unit() as s:
+            s.info['company_id'] = self.company
+            def bank(offset):
+                return next(row for row in build(s, self.day(offset), 'UZS')['banks'] if row['id'] == self.acc)
+            added, idle = bank(-2), bank(0)
+            self.assertEqual((added['bank_opening'], added['bank_closing']), ('1000150.00','1000150.00'))
+            self.assertTrue(added['calculated_from_lines'])
+            self.assertEqual((idle['bank_opening'], idle['bank_closing']), ('1000130.00','1000130.00'))
+            self.assertFalse(idle['reconciled'])
+            s.get(BankStatementBatch, old['id']).closing += 1
+            self.assertIsNone(bank(0)['bank_closing'])
+
+    def test_daily_group_timing_preserves_the_real_balance_and_validates_the_whole_group(self):
+        from app.daily_reconciliation import build
+        from app.bank_statement_line_group import group_note
+        old = self.confirmed_old()
+        with unit(True) as s:
+            s.info['company_id'] = self.company
+            rows = list(s.scalars(select(BankStatementLine).where(
+                BankStatementLine.batch_id == old['id'], BankStatementLine.direction == 'out'
+            ).order_by(BankStatementLine.date)))
+            first, second = rows
+            entry = s.get(Ledger, second.ledger_id)
+            entry.amount = first.amount + second.amount
+            for row in rows:
+                row.ledger_id = entry.id
+                row.status = 'other_matched'
+                row.review_note = group_note([entry.id], [first.id, second.id], entry.amount)
+            s.flush()
+            def daily(day):
+                return next(b for b in build(s, day, 'UZS')['banks'] if b['id'] == self.acc)
+            before = daily(first.date)
+            self.assertEqual((before['difference'], before['group_timing']), ('50.00', '50.00'))
+            self.assertFalse(before['reconciled'])
+            after = daily(second.date)
+            self.assertEqual((after['difference'], after['group_timing']), ('0.00', '0.00'))
+            self.assertFalse(after['reconciled'])  # The actual opening still differs.
+            second.review_note = ''
+            s.flush()
+            broken = daily(first.date)
+            self.assertEqual((broken['group_timing'], broken['pending_count']), ('0.00', 1))
+
+    def test_changed_journal_invalidates_daily_preview(self):
+        self.confirmed_old()
+        draft = self.wider()
+        path = f"/api/bank-statements/{draft['id']}/extend"
+        plan = self.client.post(path+'/preview', headers=self.h).json()
+        with unit(True) as s:
+            s.info['company_id'] = self.company
+            s.get(Account, self.acc).opening += 1
+        result = self.client.post(path+'/commit', headers=self.h,
+                                  json={'token': plan['token'], 'confirm': True})
+        self.assertEqual(result.status_code, 409, result.text)
+        self.assertIn('изменились', result.json()['detail'])
+
+    def test_earlier_file_cannot_change_closed_days_or_repost_last_payment(self):
+        self.confirmed_old()
+        for row in (dict(BUYER,doc='EARLY',credit='10.00',day=self.day(-3)), self.old_rows()[-1]):
+            draft = self.wider(extra=[row])
+            result, _ = self.extend(draft['id'])
+            self.assertEqual(result.status_code,409,result.text)
+
     def test_other_start_or_opening_is_refused(self):
         self.confirmed_old()
         draft = self.loaded(self.built(self.old_rows()[2:] + [dict(BUYER, doc='INC2', credit='300.00', day=self.day(-1))],

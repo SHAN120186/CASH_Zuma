@@ -36,9 +36,12 @@ onUnmounted(()=>generation++);
      <div>{{tx('Удержания посредников')}}<b>{{money(data.partner_fees)}}</b></div>
      <div>{{tx('Проценты')}}<b>{{money(data.interest)}}</b></div>
     </div>
-    <h3>{{tx('Банк и выписка')}}</h3><p class="sub">{{tx('Для проверки дневного остатка нужна выписка за один день. Прочерк означает, что подтверждённых данных нет.')}}</p>
+    <h3>{{tx('Банк и выписка')}}</h3><p class="sub">{{tx('За несколько дней остаток рассчитывается от начала выписки по строкам банка. Прочерк означает, что данных для сверки недостаточно.')}}</p>
     <div class="table-scroll"><table><thead><tr><th>{{tx('Счёт')}}</th><th>{{tx('Начало дня')}}</th><th>{{tx('Поступления')}}</th><th>{{tx('Списания')}}</th><th>{{tx('Остаток на сайте')}}</th><th>{{tx('Остаток по выписке')}}</th><th>{{tx('Разница')}}</th><th>{{tx('Статус')}}</th></tr></thead><tbody>
-     <tr v-for="bank in data.banks" :key="bank.id"><td>{{bank.name}}</td><td>{{money(bank.opening)}}</td><td>{{money(bank.credit)}}</td><td>{{money(bank.debit)}}</td><td>{{money(bank.closing)}}</td><td>{{money(bank.bank_closing)}}</td><td>{{money(bank.difference)}}</td><td>{{bank.reconciled?tx('Сверено'):bank.available?tx('Требует проверки'):tx('Нет выписки')}}</td></tr>
+     <tr v-for="bank in data.banks" :key="bank.id"><td>{{bank.name}}</td><td>{{money(bank.opening)}}</td><td>{{money(bank.credit)}}</td><td>{{money(bank.debit)}}</td><td>{{money(bank.closing)}}</td>
+       <td>{{money(bank.bank_closing)}}<small v-if="bank.calculated_from_lines">{{tx('По строкам выписки')}}</small></td>
+       <td>{{money(bank.difference)}}<small v-if="Number(bank.group_timing)">{{tx('Из-за разных дат в группе платежей {amount}', {amount:money(bank.group_timing)})}}</small></td>
+       <td>{{bank.reconciled?tx('Сверено'):bank.available?tx('Требует проверки'):tx('Нет выписки')}}</td></tr>
     </tbody></table></div>
     <h3>{{tx('Касса')}}</h3><div class="summary"><div v-for="cash in data.cash" :key="cash.id">{{cash.name}}<b>{{money(cash.closing)}} {{currency}}</b><small>{{tx('Поступления')}}: {{money(cash.incoming)}} · {{tx('Списания')}}: {{money(cash.outgoing)}}</small></div></div>
     <details><summary>{{tx('Наличные в пути и выдача по заявкам')}} · {{data.fundings.length}}</summary><div class="table-scroll"><table><thead><tr><th>{{tx('Заявка')}}</th><th>{{tx('Контрагент')}}</th><th>{{tx('Деньги в пути')}}</th><th>{{tx('Получено в кассу')}}</th><th>{{tx('Выдано по заявкам')}}</th><th>{{tx('Осталось от пополнения')}}</th></tr></thead><tbody><tr v-for="item in data.fundings" :key="item.request_id"><td><button class="secondary tiny" @click="emit('open-request',{id:item.request_id})">{{item.request_id}}</button></td><td>{{item.counterparty}}</td><td>{{money(item.in_transit)}}</td><td>{{money(item.received?item.net:'0')}}</td><td>{{money(item.issued)}}</td><td>{{money(item.remaining)}}</td></tr></tbody></table></div></details>
