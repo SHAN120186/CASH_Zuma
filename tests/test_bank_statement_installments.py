@@ -3,11 +3,11 @@ from datetime import timedelta
 from decimal import Decimal
 import unittest
 
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 from tests import test_bank_statement_api as api
 from app import clock
-from app.db import Account, Ledger, PaymentRequest, unit
+from app.db import Account, Ledger, PaymentRequest, engine, unit
 from app.services import account_balance, effective_cashflows
 from app.treasury_models import PaymentSplit
 
@@ -104,6 +104,33 @@ class InstallmentTests(api.BankStatementTests):
                 self.assertEqual(response.json()['detail'],
                                  'Это часть оплаты заявки: её не удаляют и не меняют отдельно.')
                 self.check_book(400000000, 1)
+
+    def test_card_loads_all_parts_in_the_existing_query_budget(self):
+        self.signed(self.draft([self.part('2000000.00'), self.part('4000000.00', '22', line=7)]))
+        with unit() as s:
+            children = list(s.scalars(select(PaymentSplit.child_request_id).where(
+                PaymentSplit.parent_request_id == self.rid)))
+        self.assertEqual(len(children), 2)
+
+        def installment(rid):
+            selects = []
+            def record(conn, cursor, statement, parameters, context, many):
+                if statement.lstrip().lower().startswith('select'):
+                    selects.append(statement)
+            event.listen(engine, 'before_cursor_execute', record)
+            try:
+                card = self.client.get(f'/api/requests/{rid}', headers=self.h)
+            finally:
+                event.remove(engine, 'before_cursor_execute', record)
+            self.assertEqual(card.status_code, 200, card.text)
+            self.assertLessEqual(len(selects), 5)
+            return card.json()['installment']
+
+        partial = installment(self.rid)
+        self.assertEqual((partial['paid'], partial['remaining']), ('6000000.00', '4000000.00'))
+        for rid in children:
+            self.assertEqual(installment(rid), {'parent_number': f'CF-{self.rid:05d}'})
+        self.check_book(400000000, 2)
 
     def test_two_parts_same_file(self):
         draft = self.draft([self.part(), self.part('4000000.00', '22', line=7)])

@@ -7,7 +7,7 @@ from datetime import date
 from typing import Literal, Optional
 from fastapi import APIRouter, Request, HTTPException, Query
 from pydantic import BaseModel, Field, ConfigDict
-from sqlalchemy import select, func, literal, union_all
+from sqlalchemy import select, func, literal, union_all, true, case
 from .db import (unit, now, User, Account, Category, PaymentRequest, RequestDocument, CalendarDay, Delegation, Audit)
 from .security import (session_user, perms_of, has_role, payment_channels, pay_right, ROLES, COMPANY_ROLES)
 from .services import (get, log, money, amount, today, approval_stage, round_participants, all_participants, route_complete,
@@ -176,6 +176,9 @@ PEOPLE_FIELDS = ('creator_id', 'last_editor_id', 'checked_by', 'finance_approved
 
 
 def card_reference_query(s, id):
+    from .bank_statement_installments import part_query
+    from .treasury_models import PaymentSplit
+    from .db import Ledger
     from .request_payment_account import HIDDEN_CARD_KEY
     query=request_reference_query([id],department_key=setting_key(s,'departments'),hidden_card_key=setting_key(s,HIDDEN_CARD_KEY))
     # As names_of: historical names may outlive company membership. Only names
@@ -183,7 +186,16 @@ def card_reference_query(s, id):
     for field in PEOPLE_FIELDS:
         person=User.__table__.alias('person_'+field)
         query=query.outerjoin(person,person.c.id==getattr(PaymentRequest,field)).add_columns(person.c.name)
-    return query
+    # One card only. Aggregate before joining, so multiple live parts cannot
+    # multiply the reference row. A child belongs to at most one parent.
+    totals = part_query([id]).with_only_columns(
+        func.sum(PaymentSplit.amount).label('part_total'),
+        func.max(case((PaymentSplit.child_request_id == id, PaymentSplit.parent_request_id))).label('part_parent'),
+        maintain_column_froms=True).subquery('card_parts')
+    payment_day = select(Ledger.date).where(Ledger.request_id == id).limit(1).scalar_subquery()
+    return query.outerjoin(totals, true()).add_columns(
+        totals.c.part_total, totals.c.part_parent,
+        case((PaymentRequest.status == 'paid', payment_day)).label('paid_day'))
 
 
 def card_evidence(s, id):
@@ -228,7 +240,15 @@ def request_card(id: int, request: Request):
             raise HTTPException(404,'Запись не найдена.')
         r=reference[0]
         docs,rows,names=card_evidence(s,id)
-        data = request_view(s, u, r, batch=request_batch(s,[r],documents=docs,journal_rows=rows,references=[reference]))
+        parts = {}
+        if reference.part_parent is not None:
+            parts[id] = {'parent': reference.part_parent}
+        elif reference.part_total is not None:
+            parts[id] = {'paid': int(reference.part_total)}
+        paid_dates = {id: reference.paid_day} if reference.paid_day else {}
+        batch = request_batch(s, [r], documents=docs, journal_rows=rows, references=[reference],
+                              parts=parts, paid_dates=paid_dates)
+        data = request_view(s, u, r, batch=batch)
         names.update({getattr(r,field):name for field,name in zip(PEOPLE_FIELDS,reference[9:]) if name is not None})
         show_ip = 'audit' in perms_of(u)
         data['people'] = {k: names.get(getattr(r, k), '') for k in ('creator_id', 'last_editor_id', 'checked_by', 'finance_approved_by', 'approved_by')}

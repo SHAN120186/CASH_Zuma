@@ -693,7 +693,7 @@ def request_reference_query(ids=None, *, department_key=None, hidden_card_key=No
     return query
 
 
-def request_batch(s,requests,*,documents=None,journal_rows=None,references=None):
+def request_batch(s,requests,*,documents=None,journal_rows=None,references=None,parts=None,paid_dates=None):
     """Prefetch data used by request cards, within the current company scope."""
     from .department_catalog import catalog as department_catalog
     from collections import defaultdict
@@ -727,10 +727,10 @@ def request_batch(s,requests,*,documents=None,journal_rows=None,references=None)
     if hidden_accounts is None:hidden_accounts=hidden_card_ids(s,[accounts.get(r.account_id) for r in requests])
     months={str(r.due_date)[:7] for r in requests}
     totals=request_budget_totals(s,category_ids,months)
-    docs=defaultdict(list);paid_dates=None
+    docs=defaultdict(list)
     if documents is None and journal_rows is None:
         documents,journal_rows,paid_dates,parts=request_list_evidence(s,requests)
-    else:
+    elif parts is None:
         from .bank_statement_installments import request_parts
         parts=request_parts(s,ids)
     if documents is None:
