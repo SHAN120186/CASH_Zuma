@@ -41,7 +41,7 @@ test('opening a payment from a request focuses the exact saved debit without pos
 
 function event(f=file){return {target:{files:[f],value:'file'}}}
 
-test('operations keeps upload and paid-request search compact without changing the requests page',async t=>{
+test('operations and requests share a compact search and avoid the repeated help text',async t=>{
   const paid=await compileComponent(new URL('../src/requests/StatementPaidRequests.vue',import.meta.url));
   const panel=await compileComponent(new URL('../src/BankStatements.vue',import.meta.url),{
     './requests/StatementPaidRequests.vue':paid,
@@ -58,8 +58,102 @@ test('operations keeps upload and paid-request search compact without changing t
   assert.doesNotMatch(shown,/Дополнительные действия/);
   assert.ok(!view.state.moreTools.open);
   assert.doesNotMatch(shown,/Форматы XLSX|Проверяются все подтверждённые выписки/);
-  assert.match(text(requests.container),/Проверяются все подтверждённые выписки/);
+  assert.doesNotMatch(text(requests.container),/Проверяются все подтверждённые выписки/);
+  assert.match(text(requests.container),/Найти оплаченные заявки/);
+  assert.match(text(header),/Сохранить черновик/);
   assert.match(find(header,n=>n.tag==='input').props.accept,/\.xlsx/);
+});
+
+test('choosing draft never posts a clean file, cancellation does not send the file', async t=>{
+  const writes=[];
+  const api=async(url,options={})=>{
+    if(options.method==='POST') writes.push(url);
+    if(url.includes('/preview?')) return statement;
+    return url.endsWith('/settings')?{fee_category_id:null}:{items:[]};
+  };
+  const view=mount(component,{api,companyId:1,accounts,canImport:true,canPost:true});
+  t.after(view.unmount); await settle();
+  const button=title=>find(view.container,n=>n.tag==='button'&&text(n).trim()===title);
+  const input=all(view.container,n=>n.tag==='input'&&n.props.type==='file')[1];
+  let opened=0;
+  input.click=()=>opened++;
+  button('Сохранить черновик').props.onClick();
+  assert.equal(opened,1);
+  await input.props.onChange(event());await settle();
+  assert.match(text(view.container),/Только черновик/);
+  button('Отмена').props.onClick();await settle();
+  assert.equal(view.state.stagedFile,null);
+  assert.deepEqual(writes,[]);
+  await input.props.onChange(event());await settle();
+  await button('Сохранить').props.onClick();await settle();
+  assert.match(text(view.container),/Черновик сохранён/);
+  assert.equal(view.state.ready,true);
+  assert.equal(button('Провести выписку').props.disabled,true);
+  button('Закрыть').props.onClick();await settle();
+  assert.equal(view.state.preview,null);
+  assert.deepEqual(writes,['/api/bank-statements/preview?account_id=21&currency=UZS']);
+});
+
+test('draft-only choice survives a bank selection and cannot post a previous preview', async t=>{
+  const writes=[];
+  const api=async(url,opts={})=>{
+    if(opts.method==='POST') {
+      writes.push(url);
+      if(url.includes('account_id=21'))return statement;
+      throw Object.assign(Error('Выберите банковский счёт для этой выписки.'),{status:409});
+    }
+    return url.endsWith('/settings')?{fee_category_id:null}:{items:[]};
+  };
+  const banks=[...accounts,{...accounts[0],id:23,name:'Other bank'}];
+  const view=mount(component,{api,companyId:1,accounts:banks,canImport:true,canPost:true});
+  t.after(view.unmount);await settle();
+  view.state.stageDraft(event());
+  await view.state.saveStaged();await settle();
+  assert.equal(view.state.pendingFile.name,file.name);
+  await view.state.selectUploadAccount({target:{value:'21'}});await settle();
+  assert.equal(view.state.ready,true);
+  assert.equal(view.state.preview.id,7);
+  view.state.accountConfirmed=true;
+  view.state.stageDraft(event({name:'next.xls',size:110}));await settle();
+  assert.doesNotMatch(text(view.container),/Провести выписку/);
+  await view.state.postStatement();
+  assert.deepEqual(writes,['/api/bank-statements/preview','/api/bank-statements/preview?account_id=21&currency=UZS']);
+  view.app._instance.props.companyId=2;await settle();
+  assert.equal(view.state.stagedFile,null);
+  assert.equal(view.state.preview,null);
+});
+
+test('an importer without posting rights can cancel before sending the file',async t=>{
+  const writes=[];
+  const api=async(url,opts={})=>{
+    if(opts.method==='POST') writes.push(url);
+    return url.endsWith('/settings')?{fee_category_id:null}:{items:[]};
+  };
+  const view=mount(component,{api,companyId:1,accounts,canImport:true,canPost:false});
+  t.after(view.unmount);await settle();
+  await find(view.container,n=>n.tag==='input'&&n.props.type==='file').props.onChange(event());
+  await settle();
+  assert.equal(view.state.stagedFile.name,file.name);
+  find(view.container,n=>n.tag==='button'&&text(n).trim()==='Отмена').props.onClick();
+  assert.deepEqual(writes,[]);
+});
+
+test('a drive draft does not inherit the direct upload intent', async t=>{
+  const writes=[];
+  const offer={account_id:21,account_name:accounts[0].name,start:'2026-10-29',end:'2026-10-30',
+    digest:'f'.repeat(64),token:'1'.repeat(64),currency:'UZS',closing:'90.00'};
+  const api=async(url,opts={})=>{
+    if(opts.method==='POST') writes.push(url);
+    if(url.endsWith('/settings'))return {fee_category_id:null,drive_enabled:true};
+    if(url.endsWith('/drive/next'))return {statement:offer};
+    if(url.includes('/drive/preview'))return statement;
+    return {items:[]};
+  };
+  const view=mount(component,{api,companyId:1,accounts,canImport:true,canPost:true});
+  t.after(view.unmount);await settle();
+  await view.state.loadFromDrive(false);await settle();
+  assert.equal(view.state.preview.id,7);
+  assert.deepEqual(writes,['/api/bank-statements/drive/preview']);
 });
 
 test('a cumulative file shows the verified window and same-day totals without a second import',async t=>{
@@ -146,12 +240,18 @@ test('the upload button opens the file picker and previews an XLSX without commi
   button.props.onClick();
   assert.equal(opened, 1);
 
-  await input.props.onChange(event({name:'Test.xlsx.exe', size:100}));
-  await input.props.onChange(event({name:'Empty.xlsx', size:0}));
+  const chooseAndSave=async f=>{
+    await input.props.onChange(event(f));
+    await settle();
+    assert.equal(requests.length,0);
+    await find(view.container,n=>n.tag==='button'&&text(n)==='Сохранить').props.onClick();
+    await settle();
+  };
+  await chooseAndSave({name:'Test.xlsx.exe', size:100});
+  await chooseAndSave({name:'Empty.xlsx', size:0});
   assert.equal(requests.length, 0);
   const workbook = {name:'Учебная выписка.XLSX', size:100};
-  await input.props.onChange(event(workbook));
-  await settle();
+  await chooseAndSave(workbook);
   assert.equal(requests.length, 1);
   const [{url, options}] = requests;
   assert.equal(url, '/api/bank-statements/preview?account_id=21&currency=UZS');

@@ -127,7 +127,9 @@ label{color:var(--mut)}
 .crumb b{color:var(--ink);font-weight:800;white-space:nowrap}
 .crumb i{font-style:normal;color:var(--mut2)}
 .page{padding:26px 28px 44px;max-width:1500px;min-width:0}
-.pg-head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:18px}
+.pg-head{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:18px}
+.pg-act:empty{display:none}
+.pg-act>.icon-btn{width:38px;height:38px;flex:0 0 38px}
 .pg-act{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 .pg-head .sub{margin-top:4px}
 .seg{display:inline-flex;background:var(--surface-muted);border-radius:11px;padding:3px;gap:2px}

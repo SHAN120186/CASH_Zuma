@@ -200,10 +200,11 @@ function openMove(item) {
 </script>
 
 <template>
- <section v-if="canView" class="paid-requests card" :aria-label="tx('Закрыть оплаченные по выпискам')">
-  <h3>{{tx('Закрыть оплаченные по выпискам')}}</h3>
-  <p v-if="!compact" class="sub">{{tx('Проверяются все подтверждённые выписки компании: банк уже списал деньги, а утверждённая заявка ещё ждёт оплаты. Однозначные пары закрываются одним подтверждением, спорные выбираются вручную.')}}</p>
-  <div class="form-actions"><button type="button" class="secondary" :disabled="busy" @click="check()">{{busy && !preview ? tx('Проверяем…') : tx(uncertain ? N_('Проверить выписки заново') : N_('Найти оплаченные заявки'))}}</button></div>
+ <section v-if="canView" class="paid-requests" :class="compact?'inline-search':'card'" :aria-label="tx('Закрыть оплаченные по выпискам')">
+  <div class="paid-heading">
+   <h3 v-if="!compact">{{tx('Закрыть оплаченные по выпискам')}}</h3>
+   <button type="button" class="secondary" :disabled="busy" @click="check()">{{busy && !preview ? tx('Проверяем…') : tx(uncertain ? N_('Проверить выписки заново') : N_('Найти оплаченные заявки'))}}</button>
+  </div>
   <p v-if="error" class="error" role="alert">{{tx(error)}}</p><p v-if="notice" role="status">{{notice}}</p>
   <ul v-if="failed.length" class="failed"><li v-for="item in failed" :key="item.line_id">{{tx('Не закрыта {number}:', {number: item.number})}} {{tx(item.reason)}}</li></ul>
   <template v-if="preview">
@@ -305,7 +306,14 @@ function openMove(item) {
 </template>
 
 <style scoped>
-.paid-requests{display:grid;gap:10px;margin:10px 0;min-width:0}
+.paid-requests{display:grid;gap:12px;margin:14px 0;min-width:0;padding:16px 18px}
+.paid-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.paid-heading button{min-height:40px;min-width:min(100%,222px);justify-content:center}
+.paid-requests.inline-search{display:contents}
+.inline-search>:not(.paid-heading){grid-column:1/-1;min-width:0}
+.inline-search .paid-heading{min-width:0}
+.inline-search .paid-heading button{width:100%;min-width:0;height:100%}
+@media(max-width:640px){.paid-requests{padding:14px}.paid-heading button{width:100%}}
 .paid-requests h3,.paid-requests h4,.paid-requests p{margin:0}
 .paid-requests td{white-space:normal;overflow-wrap:anywhere;max-width:340px}.paid-requests small{display:block}
 .paid-requests .review-actions{display:grid;gap:7px;max-width:640px}.paid-requests label{display:grid;gap:3px}

@@ -1,4 +1,5 @@
 export default {
+  "Только черновик. Остаток и заявки не изменятся.": "Faqat qoralama. Qoldiq va arizalar oʻzgarmaydi.",
   "Загрузить из BANK": "BANK dan yuklash",
   "Не удалось проверить папку выписок. Загрузка с компьютера доступна.": "Ko‘chirmalar jildini tekshirib bo‘lmadi. Kompyuterdan yuklash mumkin.",
   "Компания или папка изменилась. Проверьте выписку снова.": "Kompaniya yoki jild o‘zgardi. Ko‘chirmani qayta tekshiring.",

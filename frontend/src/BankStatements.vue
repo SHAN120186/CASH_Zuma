@@ -1,7 +1,7 @@
 <script setup>
 // Bank statement data stays separate from the existing cash ledger until the
 // server has validated the source and the operator confirms the account.
-import {ref, computed, watch, nextTick, onMounted, onUnmounted} from 'vue';
+import {ref, shallowRef, computed, watch, nextTick, onMounted, onUnmounted} from 'vue';
 import {tx, N_} from './i18n/index.js';
 import {toCents, formatCents, formatShortDate} from './overview/format.js';
 import BankStatementHistory from './BankStatementHistory.vue';
@@ -49,6 +49,13 @@ const adminBatches = ref([]), adminLoaded = ref(false), adminBusy = ref(false), 
 const deleteBatchId = ref(null), deletePreview = ref(null), deleteReason = ref(''), deleteConfirmed = ref(false), deleteUncertain = ref(false);
 const feeSettingsError = ref('');
 const reviewsLoaded = ref(false), uncertain = ref(false), fileInput = ref(null), pendingFile = ref(null);
+const draftInput = ref(null), stagedFile = shallowRef(null);
+const uploadLocked = computed(() => busy.value || reprocessBusy.value || extendBusy.value
+  || reviewBusy.value !== null || uncertain.value || !uploadAccounts.value.length);
+watch(() => [props.companyId, props.activeCurrency, props.canImport], () => {
+  stagedFile.value = null;
+  pendingFile.value = null;
+}, {flush:'sync'});
 const savedRefresh = ref(0);
 const postingResult = ref(null), reprocessResult = ref(null);
 // 2.50.0: the checkbox only confirms the account of THIS draft. Any other draft, a new check (token) or account
@@ -189,6 +196,7 @@ let adminGeneration = 0, resumeGeneration = 0, applyingResumeSelection = false, 
 
 function invalidate() {
   generation += 1;
+  stagedFile.value = null;
   preview.value = null;
   pendingFile.value = null;
   postingResult.value = null;
@@ -770,12 +778,36 @@ async function refreshUncertain() {
   await resumeSaved({id: preview.value.id, status: 'preview', account: preview.value.account});
 }
 
-const processUploaded = ref(false);
+// Only retain the intent while waiting for the user to resolve a bank account.
+// Concurrent file choices never upgrade a draft-only request to auto-posting.
+let pendingProcess = false;
+function stageDraft(event) {
+  const file = event.target.files?.[0];
+  event.target.value = '';
+  if (!file || !props.canImport || uploadLocked.value) return;
+  pendingFile.value = null;
+  stagedFile.value = file;
+}
+async function saveStaged() {
+  if (!stagedFile.value || uploadLocked.value || !props.canImport) return;
+  const file = stagedFile.value;
+  stagedFile.value = null;
+  await uploadFile(file, false);
+}
+function closeDraft() {
+  if (!preview.value || uncertain.value || busy.value || extendBusy.value || reprocessBusy.value || reviewBusy.value !== null) return;
+  ++resumeGeneration;
+  invalidate();
+  savedRefresh.value += 1;
+  notice.value = tx('Черновик сохранён.');
+}
 async function upload(event, process = false) {
   const file = event.target.files?.[0];
   event.target.value = '';
-  if (!file) return;
-  processUploaded.value = process;
+  return uploadFile(file, process);
+}
+async function uploadFile(file, process) {
+  if (!file || busy.value || reprocessBusy.value || stagedFile.value || uncertain.value) return;
   const selectedId = uploadAccounts.value.length === 1 ? String(uploadAccounts.value[0].id) : '';
   if (selectedId && accountId.value !== selectedId) {
     const company = props.companyId;
@@ -783,22 +815,22 @@ async function upload(event, process = false) {
     await nextTick();
     if (props.companyId !== company || accountId.value !== selectedId) return;
   }
-  return prepareUpload(file, selectedId);
+  return prepareUpload(file, selectedId, null, process);
 }
 
 async function selectUploadAccount(event) {
-  const file = pendingFile.value, company = props.companyId;
+  const file = pendingFile.value, company = props.companyId, process = pendingProcess;
   accountId.value = event.target.value;
   await nextTick();
-  if (file && company === props.companyId && validSelection.value) await prepareUpload(file, accountId.value);
+  if (file && company === props.companyId && validSelection.value) await prepareUpload(file, accountId.value, null, process);
 }
 
-async function loadFromDrive() {
-  if (!driveFile.value || busy.value || preview.value || !props.canImport) return;
-  await prepareUpload(null, '', driveFile.value);
+async function loadFromDrive(process = true) {
+  if (!driveFile.value || uploadLocked.value || preview.value || stagedFile.value || !props.canImport) return;
+  await prepareUpload(null, '', driveFile.value, process);
 }
 
-async function prepareUpload(file, selectedId, drive = null) {
+async function prepareUpload(file, selectedId, drive = null, process = false) {
   if (busy.value || reprocessBusy.value || !props.canImport || !bankAccounts.value.length || (selectedId && !validSelection.value)) return;
   invalidate();
   if (!drive && (!/\.(xlsx?|html?)$/i.test(file.name) || !file.size)) {
@@ -845,14 +877,17 @@ async function prepareUpload(file, selectedId, drive = null) {
     preview.value = result;
     savedRefresh.value += 1;
     if (drive) driveFile.value = null;
-    autoCommit = (drive || processUploaded.value) && ready.value
+    autoCommit = process === true && ready.value
       && result.full_reconciliation === true
       && result.posting_summary?.pending?.count === 0
       && repeatedRows.value === 0
       && !extendPlan.value;
   } catch (e) {
     if (operation !== resumeGeneration || (current !== undefined && current !== generation)) return;
-    if (!drive && !selectedId && e.status === 409 && e.message === N_('Выберите банковский счёт для этой выписки.')) pendingFile.value = file;
+    if (!drive && !selectedId && e.status === 409 && e.message === N_('Выберите банковский счёт для этой выписки.')) {
+      pendingProcess = process === true;
+      pendingFile.value = file;
+    }
     else error.value = tx(e.message);
   }
   finally {if (operation === resumeGeneration && (current === undefined || current === generation)) busy.value = false;}
@@ -867,7 +902,7 @@ async function postStatement() {
 }
 
 async function postPreview() {
-  if (!ready.value || busy.value || reprocessBusy.value || reviewBusy.value !== null || extendPlan.value || extendChecking.value || extendBusy.value) return;
+  if (stagedFile.value || !ready.value || busy.value || reprocessBusy.value || reviewBusy.value !== null || extendPlan.value || extendChecking.value || extendBusy.value) return;
   const current = generation, id = preview.value.id;
   busy.value = true; error.value = ''; notice.value = '';
   try {
@@ -916,21 +951,37 @@ async function postPreview() {
   <section class="card bank-statements" aria-labelledby="bank-statements-title">
     <div class="card-h"><h2 id="bank-statements-title">{{tx('Банковские выписки')}}</h2></div>
     <div class="card-b">
-      <div v-if="canImport" class="bank-fields">
-        <button type="button" :disabled="busy || reprocessBusy || !uploadAccounts.length" @click="fileInput?.click()">{{tx('Загрузить выписку')}}</button>
-        <input ref="fileInput" hidden type="file" accept=".xlsx,.xls,.html,.htm" :disabled="busy || reprocessBusy || !uploadAccounts.length" @change="upload($event, true)">
+      <div class="statement-toolbar" :style="{'--action-count': Number(canImport) + Number(canImport && canPost) + Number(canReview || canPost)}">
+        <div v-if="canImport" class="bank-fields">
+          <button type="button" :disabled="uploadLocked || !!stagedFile" @click="fileInput?.click()">{{tx('Загрузить выписку')}}</button>
+          <input ref="fileInput" hidden type="file" accept=".xlsx,.xls,.html,.htm" :disabled="uploadLocked || !!stagedFile" @change="canPost ? upload($event, true) : stageDraft($event)">
+          <button v-if="canPost" type="button" class="secondary" :disabled="uploadLocked || !!stagedFile" @click="draftInput?.click()">{{tx('Сохранить черновик')}}</button>
+          <input v-if="canPost" ref="draftInput" hidden type="file" accept=".xlsx,.xls,.html,.htm" :disabled="uploadLocked || !!stagedFile" @change="stageDraft">
+        </div>
+        <StatementPaidRequests compact :api="api" :company-id="companyId" :can-view="canReview || canPost" :can-move="canMoveOperations" @changed="refreshResolution(true,N_('Заявки закрыты учтёнными списаниями. Данные выписки и отчётов обновляются.'))" @open-operations-move="openOperationsMove($event.from_account_id, $event.to_account_id)"/>
+      </div>
+      <div v-if="stagedFile" class="draft-strip">
+        <div><strong>{{stagedFile.name}}</strong><div>{{tx('Только черновик. Остаток и заявки не изменятся.')}}</div></div>
+        <div class="actions">
+          <button type="button" class="secondary" @click="stagedFile = null">{{tx('Отмена')}}</button>
+          <button type="button" :disabled="uploadLocked" @click="saveStaged">{{tx('Сохранить')}}</button>
+        </div>
       </div>
       <p v-if="canImport && !uploadAccounts.length" class="sub">{{tx('Для загрузки выписки нужен действующий банковский счёт.')}}</p>
-      <div v-if="canImport && driveFile && !preview && !postingResult && !pendingFile" class="drive-offer">
+      <div v-if="canImport && driveFile && !preview && !postingResult && !pendingFile && !stagedFile" class="drive-offer">
         <div><strong>{{driveFile.account_name}}</strong> · {{formatShortDate(driveFile.start)}} – {{formatShortDate(driveFile.end)}}
           <div>{{tx('Остаток на конец {date}', {date:formatShortDate(driveFile.end)})}} <b class="num">{{money(driveFile.closing,driveFile.currency)}} {{driveFile.currency}}</b></div>
         </div>
-        <button type="button" :disabled="busy || reprocessBusy || !uploadAccounts.length" @click="loadFromDrive">{{tx('Загрузить из BANK')}}</button>
+        <div class="actions">
+          <button type="button" :disabled="uploadLocked" @click="loadFromDrive(true)">{{tx('Загрузить из BANK')}}</button>
+          <button v-if="canPost" type="button" class="secondary" :disabled="uploadLocked" @click="loadFromDrive(false)">{{tx('Сохранить черновик')}}</button>
+        </div>
       </div>
       <p v-if="canImport && driveError" class="sub" role="status">{{tx('Не удалось проверить папку выписок. Загрузка с компьютера доступна.')}}</p>
       <div v-if="pendingFile" class="bank-fields">
         <label>{{tx('Выберите банковский счёт для этой выписки.')}}<select :value="''" :disabled="busy || reprocessBusy" @change="selectUploadAccount"><option value="" disabled>{{tx('Выберите счёт')}}</option><option v-for="a in uploadAccounts" :key="a.id" :value="String(a.id)">{{a.name}} · {{a.currency}}</option></select></label>
         <span>{{pendingFile.name}}</span>
+        <button type="button" class="secondary" :disabled="busy" @click="pendingFile = null">{{tx('Отмена')}}</button>
       </div>
       <p v-if="busy" role="status">{{tx('Обрабатываем выписку…')}}</p>
       <p v-if="error" class="error" role="alert">{{error}}</p><p v-if="notice && !postingResult" role="status">{{notice}}</p>
@@ -952,8 +1003,14 @@ async function postPreview() {
         <BankStatementPostingSummary :summary="postingResult.posting_summary" :currency="postingResult.currency" :result="true" :full-reconciliation="postingResult.full_reconciliation"/>
         <details class="bank-help"><summary>{{tx('Подробности проведения')}}</summary><p>{{notice}}</p></details>
       </template>
-      <div v-if="preview" class="bank-preview">
-        <h3>{{tx('Проверка выписки')}} <small v-if="preview.status === 'preview' && preview.id">{{tx('Черновик № {id}',{id:preview.id})}}</small></h3>
+      <div v-if="preview && !stagedFile" class="bank-preview">
+        <div class="draft-heading">
+          <h3>{{tx('Проверка выписки')}} <small v-if="preview.status === 'preview' && preview.id">{{tx('Черновик № {id}',{id:preview.id})}}</small></h3>
+          <div v-if="preview.status === 'preview' && preview.id && !busy && !uncertain" class="actions">
+            <span>{{tx('Черновик сохранён.')}}</span>
+            <button type="button" class="secondary" :disabled="reprocessBusy || extendBusy || reviewBusy !== null" @click="closeDraft">{{tx('Закрыть')}}</button>
+          </div>
+        </div>
         <p>{{tx('Счёт в файле')}}: <b>{{preview.statement.account_number}}</b> · {{tx('Счёт на сайте')}}: <b>{{preview.account.name}} · {{preview.account.currency}}</b></p>
         <p>{{tx('Период')}}: {{formatShortDate(preview.statement.period_from)}} – {{formatShortDate(preview.statement.period_to)}}</p>
         <div class="bank-summary">
@@ -1045,7 +1102,6 @@ async function postPreview() {
           <span v-if="waitingOnly(a) > 0" class="sub"> {{tx('Ещё выписок, которые проведены полностью и ждут только этих строк: {m}. В них делать ничего не нужно.',{m:waitingOnly(a)})}}</span>
         </li></ul>
       </div>
-      <StatementPaidRequests compact :api="api" :company-id="companyId" :can-view="canReview || canPost" :can-move="canMoveOperations" @changed="refreshResolution(true,N_('Заявки закрыты учтёнными списаниями. Данные выписки и отчётов обновляются.'))" @open-operations-move="openOperationsMove($event.from_account_id, $event.to_account_id)"/>
       <p v-if="canImport && !canPost" class="sub">{{tx('Для проведения поступлений и комиссий требуется право записи операций.')}}</p>
       <p v-if="account && currency && !validSelection" class="error" role="alert">{{tx('Валюта выписки должна совпадать с валютой выбранного счёта.')}}</p>
 
@@ -1230,4 +1286,13 @@ tr[data-bank-line]:focus{outline:2px solid var(--accent,#6539d5);outline-offset:
 .bank-preview label.confirm{display:flex;align-items:center;gap:12px;padding:14px;border:1px solid var(--line,#dce0e8);border-radius:8px;font-weight:600;cursor:pointer}
 .confirm input[type=checkbox]{flex:0 0 auto;width:20px;height:20px}
 .bank-statements{margin:16px 0}.bank-fields{display:flex;gap:12px;flex-wrap:wrap;align-items:end}.bank-fields label,.bank-category{display:grid;gap:4px;min-width:170px}.bank-category{max-width:420px;margin-top:12px}.bank-preview,.review-list{margin-top:20px}.bank-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}.bank-summary div{display:grid;gap:4px;padding:10px;background:#f5f6fb;border-radius:8px}.bank-summary b{font-variant-numeric:tabular-nums}.good-text{color:#167145}.confirm{display:block;margin:10px 0}.table-scroll td{max-width:340px;white-space:normal;overflow-wrap:anywhere}.table-scroll small{display:block}.form-actions{margin-top:12px}.review-actions{display:grid;gap:7px;margin-top:8px;min-width:200px}.review-actions label{display:grid;gap:3px}
+.statement-toolbar{display:grid;grid-template-columns:repeat(var(--action-count),minmax(0,1fr));gap:12px;align-items:stretch}
+.statement-toolbar>.bank-fields{display:contents}
+.statement-toolbar>.bank-fields>button{min-width:0;min-height:40px;width:100%;justify-content:center;white-space:normal}
+.draft-heading,.draft-strip{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}
+.draft-heading h3{margin:0}
+.draft-heading .actions span{font-size:13px;color:var(--mut)}
+.draft-strip{padding:14px 16px;background:var(--surface-muted);border-radius:12px;margin-top:12px;overflow-wrap:anywhere}
+.draft-strip .actions,.draft-heading .actions,.drive-offer .actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+@media(max-width:800px){.statement-toolbar{grid-template-columns:1fr;gap:8px}.draft-strip .actions,.drive-offer .actions{width:100%}.draft-strip button,.drive-offer button{flex:1 1 auto;white-space:normal}}
 </style>

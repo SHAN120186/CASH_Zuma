@@ -1,7 +1,8 @@
 {
-  "version": "2.51.8",
+  "version": "2.51.9",
   "date": "2026-12-15",
   "changes": [
+    "Во всех компаниях в «Операциях» можно отдельно сохранить выписку в черновиках без проведения. Убраны повторная справка и лишние подписи. Кнопки загрузки и поиска оплаченных заявок выровнены.",
     "Карточка заявки получает сумму частичных оплат и дату окончательного платежа вместе с реквизитами. Для этого больше не нужны отдельные запросы к базе.",
     "При попытке удалить или закрыть отдельную часть платежа предупреждение теперь учитывает валюту заявки. Защита действует и для сумов, и для валютных платежей.",
     "В «Операциях» для подключённой компании можно загрузить выписку XLSX из папки BANK на Google Диске. Проверяются владелец, счёт и валюта. Программа сверяет общие дни двух файлов и предлагает добавить только новые строки.",
@@ -239,6 +240,7 @@
     "Длинные названия файлов и кнопки выбора шаблона переносятся на узком экране. В ТЭО дата архива отдельно обозначена и не подменяет начало финансового прогноза."
   ],
   "changes_uz": [
+    "Barcha kompaniyalarda «Operatsiyalar» boʻlimida koʻchirmani oʻtkazmasdan qoralama sifatida saqlash mumkin. Takroriy yordam tugmasi va ortiqcha izohlar olib tashlandi. Yuklash va toʻlangan arizalarni izlash tugmalari tekislandi.",
     "Ariza kartochkasi qisman toʻlovlar summasi va yakuniy toʻlov sanasini rekvizitlar bilan birga oladi. Buning uchun bazaga alohida soʻrovlar yuborilmaydi.",
     "Toʻlovning alohida qismini oʻchirish yoki yopishga uringanda ogohlantirish ariza valyutasini hisobga oladi. Himoya soʻmdagi va xorijiy valyutadagi toʻlovlarga amal qiladi.",
     "Ulangan kompaniya uchun «Operatsiyalar» bo‘limida Google Diskdagi BANK jildidan XLSX ko‘chirmani yuklash mumkin. Hisob egasi, raqami va valyutasi tekshiriladi. Dastur ikki fayldagi umumiy kunlarni solishtirib, faqat yangi qatorlarni qo‘shishni taklif qiladi.",
