@@ -40,6 +40,34 @@ test('a prepared draft compares automatically with one GET and opening its detai
   assert.deepEqual(calls,[[draftUrl,undefined]]);
 });
 
+test('statement and uncovered payments use public numbers while opening by immutable id', async t => {
+  const label = 'CF-U-2027-00001';
+  const opened = [];
+  const view = mount(component, {...props(async () => ({...report(), request_numbers:{42:label}})), draft,
+    onOpenRequest:request => opened.push(request.id)});
+  t.after(view.unmount);
+  await settle();
+  view.state.opened = true;
+  await settle();
+  const open = find(view.container, n => n.tag === 'button' && text(n) === label);
+  assert.ok(open);
+  assert.doesNotMatch(text(view.container), /CF-00042/);
+  open.props.onClick();
+  assert.deepEqual(opened, [42]);
+
+  const missing = mount(uncovered, {account, today:'2026-11-22', api:async () => ({
+    account, date_from:'2026-11-22', date_to:'2026-11-22', request_numbers:{42:label},
+    rows:[{request_id:42, counterparty:'Supplier', document_number:'11', amount:'1.20', date:'2026-11-22'}],
+  })});
+  t.after(missing.unmount);
+  missing.state.opened = true;
+  await settle();
+  await missing.state.load();
+  await settle();
+  assert.match(text(missing.container), /CF-U-2027-00001/);
+  assert.doesNotMatch(text(missing.container), /CF-00042/);
+});
+
 test('an owner-only draft confirms its account with a read-only GET and no file transfer', async t => {
   const calls=[];
   const view=mount(component,{...props(async (url,options)=>{

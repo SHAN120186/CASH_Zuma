@@ -18,14 +18,15 @@ class InstallmentTests(api.BankStatementTests):
         with unit(True) as s:
             s.get(Account, self.acc).opening = 1000000000
         self.budget('20000000')
-        self.rid = self.request('10000000').json()['id']
+        created = self.request('10000000').json()
+        self.rid, self.number = created['id'], created['number']
         with unit(True) as s:
             s.get(PaymentRequest, self.rid).counterparty_inn = '300000002'
         self.assertEqual(self.approve(self.rid).status_code, 200)
 
     def part(self, value='6000000.00', doc='21', line=6, **kw):
         return {**self.bank_row(number=doc, amount=value, date=str(clock.FROZEN), line=line),
-                'purpose': f'Оплата CF-{self.rid:05d}', **kw}
+                'purpose': f'Оплата {self.number}', **kw}
 
     def draft(self, rows, opening='10000000.00'):
         total = sum(Decimal(row['debit']) for row in rows)
@@ -129,7 +130,7 @@ class InstallmentTests(api.BankStatementTests):
         partial = installment(self.rid)
         self.assertEqual((partial['paid'], partial['remaining']), ('6000000.00', '4000000.00'))
         for rid in children:
-            self.assertEqual(installment(rid), {'parent_number': f'CF-{self.rid:05d}'})
+            self.assertEqual(installment(rid), {'parent_number': self.number})
         self.check_book(400000000, 2)
 
     def test_two_parts_same_file(self):
@@ -197,7 +198,7 @@ class InstallmentTests(api.BankStatementTests):
 
     def test_mismatched_payee_and_multiple_references_do_not_reduce_reserve(self):
         p = self.draft([self.part(correspondent_inn='300000003'),
-                        self.part('3000000.00','22',line=7,purpose=f'CF-{self.rid} и CF-00099')])
+                        self.part('3000000.00','22',line=7,purpose=f'{self.number} и CF-00099')])
         self.assertEqual([row['status'] for row in p['rows']], ['review','review'])
         self.signed(p)
         self.check_book(1000000000, 0)

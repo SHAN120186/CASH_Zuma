@@ -17,7 +17,7 @@ from .db import Account, Ledger, unit
 from .security import act_with_right, session_user
 from .services import get, log, money, today, validate_running_balance
 from .treasury import (Input, _free_reference, _visible, can_cancel_conversion, can_see_accounts, conversion_leftover,
-                       number, treasury_view)
+                       treasury_view)
 from .treasury_models import CurrencyConversion
 
 router = APIRouter()
@@ -81,7 +81,7 @@ def legacy_return(id: int, data: LegacyReturnIn, request: Request):
             entry = Ledger(account_id=block.id, to_account_id=source.id, kind='transfer', amount=left, date=data.date,
                            reference=_free_reference(s, block.id, f'FX-{conversion.id}-RETURN'),
                            counterparty='Возврат с блочного счёта',
-                           note=f'Возврат неиспользованных сумов по {number(req.id)}. {reason}', creator_id=user.id)
+                           note=f'Возврат неиспользованных сумов по {req.number}. {reason}', creator_id=user.id)
             s.add(entry)
             s.flush()
             validate_running_balance(s, block)

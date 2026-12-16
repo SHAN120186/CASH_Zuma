@@ -110,9 +110,9 @@ class ClosePaidTests(RequestLinkTests):
         twins = [self.approved_request('40', inn='300000006'), self.approved_request('40', inn='300000006')]
         wrong_inn = self.approved_request('30', inn='300000088', account=second_bank)
         named, named_line, _ = self.statement_row(second_bank, amount=3000, inn='300000008',
-                                                  purpose=f'Synthetic goods purchase CF-{wrong_inn:05d}')
+                                                  purpose=f'Synthetic goods purchase {self.row(wrong_inn)["number"]}')
         with unit(True) as s:
-            s.get(BankStatementLine, other_line).purpose = f'Synthetic goods purchase CF-{remote:05d}'
+            s.get(BankStatementLine, other_line).purpose = f'Synthetic goods purchase {s.get(PaymentRequest, remote).number}'
         before, balance = self.ledger_snapshot(), self.balance()
         preview = self.whole()
         expected = set()
@@ -219,7 +219,7 @@ class ClosePaidTests(RequestLinkTests):
             req.counterparty_inn = '300000005'
             req.due_date = date.fromisoformat(self.date) + timedelta(days=3)
         raw = self.statement(False, external=True).replace(b'Synthetic goods purchase',
-                                                            f'Synthetic goods purchase CF-{rid:05d}'.encode())
+                                                            f'Synthetic goods purchase {req.number}'.encode())
         batch = self.posted(raw)
         self.waits(batch)
         self.assertEqual(self.approve(rid).status_code, 200)

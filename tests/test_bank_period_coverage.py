@@ -41,7 +41,9 @@ class BankPeriodCoverageTests(BankStatementTests):
         self.assertEqual(self.ledger('10', 'out', reference='NOT-A-REQUEST').status_code, 200)
         previous = date.fromisoformat(self.date) - timedelta(days=1)
         self.saved(period_from=previous, period_to=previous)
-        rows = self.coverage(previous, self.date).json()['rows']
+        result = self.coverage(previous, self.date).json()
+        self.assertEqual(result['request_numbers'], {str(rid): self.row(rid)['number']})
+        rows = result['rows']
         self.assertEqual([(row['request_id'], row['date'], row['document_number'], row['amount']) for row in rows],
                          [(rid, self.date, 'A-01', '500.00')])
         self.assertEqual(self.coverage(previous, previous).json()['rows'], [])

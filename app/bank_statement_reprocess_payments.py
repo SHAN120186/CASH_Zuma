@@ -12,7 +12,7 @@ from sqlalchemy import select
 
 from .bank_statement_line_group import payee_inns, pays_inn
 from .bank_statement_models import BankStatementBatch, BankStatementLine
-from .bank_statement_request_number import (REQUEST_ID, PREDATES_APPROVAL, named_before_approval,
+from .bank_statement_request_number import (PREDATES_APPROVAL, named_before_approval,
     number_matches, request_numbers)
 from .db import Ledger, PaymentRequest
 from .requests_api import can_view_request
@@ -86,14 +86,14 @@ def classify_reprocess_payments(s, batch, lines, account, user, context=None):
             continue
         choices = pairs[line.id]
         if len(choices) != 1 or reverse[choices[0].id] != 1:
-            numbers = request_numbers(line.purpose)
+            numbers = request_numbers(line.purpose, s)
             named = by_id.get(next(iter(numbers))) if len(numbers) == 1 else None
             if (not choices and named is not None and named_before_approval(line, named)
                     and can_view_request(s, user, named)):
                 result[line.id] = {'status': 'review', 'reason': PREDATES_APPROVAL}
             continue
         req = choices[0]
-        bank_ids = {int(value) for value in REQUEST_ID.findall(line.purpose or '')}
+        bank_ids = request_numbers(line.purpose, s)
         if (len(bank_ids) > 1 or bank_ids and req.id not in bank_ids or req.status != 'approved' or
                 req.id in old_request_ids or not can_view_request(s, user, req)):
             continue

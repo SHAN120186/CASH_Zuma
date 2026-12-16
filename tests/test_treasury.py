@@ -188,7 +188,7 @@ class TreasuryTests(base.SiteTests):
     def test_card_view_shows_fee_plan_without_card_balances(self):
         rid = self.card_request()
         view = self.treasury(rid)
-        self.assertEqual((view['kind'], view['request_id'], view['number'], view['status']), ('card', rid, f'CF-{rid:05d}', 'approved'))
+        self.assertEqual((view['kind'], view['request_id'], view['number'], view['status']), ('card', rid, self.row(rid)['number'], 'approved'))
         card = view['card']
         self.assertEqual((card['state'], card['account_id'], card['currency'], card['fee_percent'], card['fee_amount'],
                           card['fee_category_id'], card['fee_category'], card['amount'], card['total'], card['actual_fee']),
@@ -232,7 +232,7 @@ class TreasuryTests(base.SiteTests):
         [entry] = self.entries(self.card)
         # Без номера чека операция получает служебный номер карты и заявки.
         self.assertEqual((entry.kind, entry.amount, entry.category_id, entry.request_id, entry.reference, str(entry.date), entry.counterparty),
-                         ('out', 100000000, self.cat, rid, f'CARD-CF-{rid:05d}', self.date, 'Supplier'))
+                         ('out', 100000000, self.cat, rid, 'CARD-' + self.row(rid)['number'], self.date, 'Supplier'))
         self.assertEqual(card['payment_ledger_id'], entry.id)
         self.assertEqual(self.balance(self.card), 500000000 - 100000000)
         plan = self.plan_of(rid)
@@ -551,7 +551,7 @@ class TreasuryTests(base.SiteTests):
         cid = conversion['id']
         expected = {'date': self.date, 'state': 'done', 'from_account': 'Сумовой расчётный счёт', 'to_account': 'Валютный счёт USD',
                     'currency': 'USD', 'currency_amount': '5000.00', 'uzs_amount': '64000000.00', 'rate': '12800.00',
-                    'fee_amount': '50000.00', 'reference': 'FX-DEAL-1', 'request_id': rid, 'number': f'CF-{rid:05d}'}
+                    'fee_amount': '50000.00', 'reference': 'FX-DEAL-1', 'request_id': rid, 'number': self.row(rid)['number']}
         self.assertEqual({k: conversion[k] for k in expected}, expected)
         self.assertIsInstance(conversion['version'], int)
         with unit() as s:

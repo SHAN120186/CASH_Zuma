@@ -7,6 +7,7 @@ const props = defineProps({api:Function, account:Object, today:String, refresh:N
 const emit = defineEmits(['open-request']);
 const opened = ref(false), from = ref(props.today), to = ref(props.today);
 const rows = ref(null), loading = ref(false), error = ref(''), limit = ref(30);
+const requestNumbers = ref({});
 const days = computed(() => (Date.parse(to.value) - Date.parse(from.value)) / 86400000 + 1);
 const valid = computed(() => Number.isInteger(days.value) && days.value >= 1 && days.value <= 92);
 const amount = value => formatCents(toCents(value), props.account.currency);
@@ -14,6 +15,7 @@ let epoch = 0;
 function clear() {
   epoch++;
   rows.value = null;
+  requestNumbers.value = {};
   loading.value = false;
   limit.value = 30;
   error.value = '';
@@ -31,6 +33,7 @@ async function load() {
     if (epoch !== current) return;
     if (result.account?.id !== props.account.id || result.account?.currency !== props.account.currency ||
         result.date_from !== from.value || result.date_to !== to.value || !Array.isArray(result.rows)) throw Error(tx('Некорректный ответ сервера'));
+    requestNumbers.value = result.request_numbers ?? {};
     rows.value = result.rows;
   } catch (e) {
     if (epoch === current) error.value = e.message || tx('Ошибка загрузки');
@@ -59,7 +62,7 @@ async function load() {
      <ul><li v-for="row in rows.slice(0,limit)" :key="row.request_id">
       <span><b>{{row.counterparty}}</b><small>{{row.date}}<template v-if="row.document_number"> · {{tx('Документ сайта №{number}',{number:row.document_number})}}</template></small></span>
       <strong>{{amount(row.amount)}} {{account.currency}}</strong>
-      <button type="button" class="secondary tiny" @click="emit('open-request',{id:row.request_id})">{{'CF-'+String(row.request_id).padStart(5,'0')}}</button>
+      <button type="button" class="secondary tiny" @click="emit('open-request',{id:row.request_id})">{{requestNumbers[row.request_id] ?? 'CF-'+String(row.request_id).padStart(5,'0')}}</button>
      </li></ul>
      <button v-if="rows.length>limit" type="button" class="secondary tiny" @click="limit+=30">{{tx('Показать ещё')}}</button>
     </template>

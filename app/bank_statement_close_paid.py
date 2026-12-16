@@ -46,7 +46,7 @@ from .bank_statement_identity import bank_moves
 from .bank_statement_models import BankStatementBatch, BankStatementLine
 from .bank_statement_reprocess_payments import classify_reprocess_payments, process_reprocess_payments
 from .bank_statement_request_links import (AMBIGUOUS, LINK_ACTION, NOT_MUTUAL, OPEN_STATUSES, _active_entries,
-    _blocked_requests, _candidates, _link_audits, _link_one, _number, can_link, can_unlink)
+    _blocked_requests, _candidates, _link_audits, _link_one, can_link, can_unlink)
 from .bank_statement_request_number import PREDATES_APPROVAL, request_numbers
 from .bank_statement_unallocated import category_id as unallocated_id
 from .db import Account, Audit, Category, Ledger, PaymentRequest, unit
@@ -138,7 +138,7 @@ def _skip(batch, account, reason):
 
 
 def _candidate(req, names):
-    return {'request_id': req.id, 'number': _number(req.id), 'request_version': req.version,
+    return {'request_id': req.id, 'number': req.number, 'request_version': req.version,
             'counterparty': req.counterparty, 'counterparty_inn': req.counterparty_inn, 'amount': money(req.amount),
             'due_date': str(req.due_date), 'category_name': names.get(req.category_id, ''),
             'approved_on': str(local_date(req.approved_at)) if req.approved_at else None}
@@ -237,7 +237,7 @@ def _context(s, user, eligible, approved, visible, names):
     # The payer check is needed only for requests that may pair: the same amount, or named by its CF number.
     candidates = [line for batch, _ in eligible for line in lines[batch.id] if _is_posted(line) or _is_open(line)]
     amounts = {line.amount for line in candidates}
-    named = {number for line in candidates for number in request_numbers(line.purpose)}
+    named = {number for line in candidates for number in request_numbers(line.purpose, s)}
     touched = {account.id for _, account in eligible}
     relevant = [req for req in approved if req.account_id in touched and req.id in visible
                 and (req.amount in amounts or req.id in named)]
@@ -298,11 +298,11 @@ def _context(s, user, eligible, approved, visible, names):
 
 # ---------------------------------------------------------------- rows of a payer
 
-def _match_row(batch, account, line, reason, ctx):
+def _match_row(s, batch, account, line, reason, ctx):
     """A review line for the existing /match route (its candidates are what that route accepts)."""
     if line.status != 'review':
         return None
-    numbers = request_numbers(line.purpose)
+    numbers = request_numbers(line.purpose, s)
     found = [req for req in ctx['requests'].get(account.id, []) if req.id in ctx['visible']
              and req.amount == line.amount and payee_candidate(line, req, False)
              and (not numbers or numbers == {req.id}) and not debit_predates_approval(line, req)
@@ -350,10 +350,10 @@ def _pay_rows(s, user, ctx, pay, pay_context, skipped, blocked, manual):
                 stop = (PREDATES_APPROVAL if early else '') or ctx['blocked'].get(req.id) or ctx['payer'].get(req.id) or ''
                 if summary['partial_allowed'] or stop:
                     rows.append({'kind': 'pay', **_place(batch, account), **_line_fields(line), 'ledger_id': None,
-                        'request_id': req.id, 'number': _number(req.id), 'request_version': decision['request_version'],
+                        'request_id': req.id, 'number': req.number, 'request_version': decision['request_version'],
                         'request_counterparty': req.counterparty, 'due_date': str(req.due_date),
                         'approved_on': str(local_date(req.approved_at)) if req.approved_at else None,
-                        'basis': 'cf_number' if request_numbers(line.purpose) == {req.id} else 'amount_inn_date',
+                        'basis': 'cf_number' if request_numbers(line.purpose, s) == {req.id} else 'amount_inn_date',
                         'from_category_id': None, 'from_category_name': '', 'category_id': req.category_id,
                         'category_name': ctx['names'].get(req.category_id, ''),
                         'status': 'blocked' if stop else 'ready', 'reason': stop,
@@ -363,7 +363,7 @@ def _pay_rows(s, user, ctx, pay, pay_context, skipped, blocked, manual):
             if decision.get('reason') == PREDATES_APPROVAL:
                 blocked.append(_blocked({'kind': 'pay', **_place(batch, account), **_line_fields(line)}, PREDATES_APPROVAL))
                 continue
-            row = _match_row(batch, account, line, NOT_AUTOMATIC if summary['partial_allowed'] else NOT_RECONCILED, ctx)
+            row = _match_row(s, batch, account, line, NOT_AUTOMATIC if summary['partial_allowed'] else NOT_RECONCILED, ctx)
             if row:
                 choices.append((line, row))
         # 2.41.3: nor is a person offered to pay it a second time.
@@ -386,7 +386,7 @@ def _rows(s, user, eligible, approved, visible, accounts, categories):
         for row in _candidates(s, user, batch, account, ctx):
             line = lines[row['line_id']]
             link_rows.append({**row, 'kind': 'link', **_place(batch, account),
-                              'basis': 'cf_number' if request_numbers(line.purpose) == {row['request_id']} else 'amount_inn',
+                              'basis': 'cf_number' if request_numbers(line.purpose, s) == {row['request_id']} else 'amount_inn',
                               '_line': line, '_batch': batch, '_account': account})
     skipped, blocked, manual = [], [], []
     pay_rows = _pay_rows(s, user, ctx, pay, pay_context, skipped, blocked, manual)
@@ -452,7 +452,7 @@ def _rows(s, user, eligible, approved, visible, accounts, categories):
     for row in pay_rows:
         if row['status'] == 'ready':
             continue
-        match = (_match_row(row['_batch'], row['_account'], row['_line'], row['reason'], ctx)
+        match = (_match_row(s, row['_batch'], row['_account'], row['_line'], row['reason'], ctx)
                  if row['reason'] in MANUAL_REASONS else None)
         if match:
             manual.append(match)
@@ -515,7 +515,7 @@ def _stuck(s, accounts, hidden, approved, visible, categories, exclude):
             action = 'change_bank'
         else:
             action = 'check'
-        found[req.id] = {'request_id': req.id, 'number': _number(req.id), 'request_version': req.version,
+        found[req.id] = {'request_id': req.id, 'number': req.number, 'request_version': req.version,
             'counterparty': req.counterparty, 'counterparty_inn': req.counterparty_inn, 'amount': money(req.amount),
             'currency': mine.currency, 'due_date': str(req.due_date), 'request_account_id': mine.id,
             'request_account_name': mine.name, 'line_account_id': theirs.id, 'line_account_name': theirs.name,
@@ -528,7 +528,7 @@ def _stuck(s, accounts, hidden, approved, visible, categories, exclude):
         if (entry.id in gone or entry.id in reversed_ids or entry.account_id != row.account_id or theirs is None
                 or theirs.kind != 'bank'):
             continue
-        numbers = request_numbers(row.purpose)
+        numbers = request_numbers(row.purpose, s)
         # 2.44.0: a payment through the treasury is addressed to the payee named in its purpose.
         for req in [req for inn in sorted(payee_inns(row)) for req in index.get((entry.amount, inn), ())]:
             if (req.account_id == entry.account_id or accounts[req.account_id].currency != theirs.currency
@@ -540,7 +540,7 @@ def _stuck(s, accounts, hidden, approved, visible, categories, exclude):
                 continue
             add(req, row, entry, 'posted')
     for row in review:
-        numbers = request_numbers(row.purpose)
+        numbers = request_numbers(row.purpose, s)
         req = by_id.get(next(iter(numbers))) if len(numbers) == 1 else None
         theirs = accounts.get(row.account_id)
         if (req is None or theirs is None or theirs.kind != 'bank' or req.account_id == row.account_id
@@ -575,7 +575,7 @@ def _linked(s, user, accounts, names):
                 or detail.get('ledger_id') != entry.id or entry.request_id != req.id or req.status != 'paid'
                 or not can_view_request(s, user, req)):
             continue
-        rows.append({'line_id': line.id, 'ledger_id': entry.id, 'request_id': req.id, 'number': _number(req.id),
+        rows.append({'line_id': line.id, 'ledger_id': entry.id, 'request_id': req.id, 'number': req.number,
             'request_version': req.version, 'batch_id': line.batch_id, 'account_name': account.name,
             'currency': account.currency, 'date': str(line.date), 'document_number': line.document_number,
             'counterparty': line.correspondent_name, 'counterparty_inn': line.correspondent_inn,

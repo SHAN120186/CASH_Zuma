@@ -47,6 +47,20 @@ class BankDateTests(unittest.TestCase):
     def call(self, stage='preview', **extra):
         return self.fin.post(self.base + stage, headers=self.headers, json={**self.data, **extra})
 
+    def test_review_and_commit_accept_exact_public_number_only_instead_of_id(self):
+        number = self.f.row(self.rid)['number']
+        self.assertTrue(number.startswith('CF-U-'))
+        self.assertEqual(self.call(request_number=number).status_code, 422)
+        self.data.pop('request_id')
+        self.assertEqual(self.call(request_number=number.replace('-U-', '-Z-')).status_code, 404)
+        self.assertEqual(self.call(request_number=f'CF-{self.rid:05d}').status_code, 404)
+        preview = self.call(request_number=number.lower())
+        self.assertEqual(preview.status_code, 200, preview.text)
+        self.assertEqual(preview.json()['request_number'], number)
+        result = self.call('confirm', request_number=number, expected=preview.json()['expected'])
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.json()['request_id'], self.rid)
+
     def test_cross_month_keeps_approval_one_debit_and_draft_link(self):
         doc = io.BytesIO()
         pdf = canvas.Canvas(doc)
@@ -139,7 +153,7 @@ class EarlierBankFactTests(unittest.TestCase):
             self.assertEqual((req.status, req.approved_at, entry.date, entry.amount), ('paid', approval, day, 60000))
             self.assertEqual(s.get(BankStatementBatch, draft['id']).status, 'preview')
         for archive, expected in [('archived', True), ('active', False)]:
-            response = cl.get('/api/requests', headers=headers, params={'archive':archive, 'q':f'CF-{rid:05d}'})
+            response = cl.get('/api/requests', headers=headers, params={'archive':archive, 'q':req.number})
             self.assertEqual(response.status_code, 200, response.text)
             self.assertEqual(any(item['id'] == rid for item in response.json()), expected)
 

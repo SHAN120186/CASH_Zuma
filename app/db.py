@@ -190,6 +190,12 @@ class Budget(Base):
 
 class PaymentRequest(Base):
     __tablename__ = 'payment_requests'
+    registration_number = Column(String(64), nullable=True)
+
+    @property
+    def number(self):
+        return self.registration_number or f'CF-{self.id:05d}'
+
     id = Column(Integer, primary_key=True)
     creator_id = Column(Integer, ForeignKey('users.id'), nullable=False)
     category_id = Column(Integer, ForeignKey('categories.id'), nullable=False)
@@ -689,6 +695,8 @@ PERFORMANCE_INDEXES = [
 
 def initialize():
     Base.metadata.create_all(engine)
+    from .request_numbering import ensure_registration
+    ensure_registration(engine)
     # Additive migration of the pilot schema. Existing financial rows are kept.
     from sqlalchemy import inspect, text
     with engine.begin() as conn:

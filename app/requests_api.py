@@ -176,7 +176,7 @@ PEOPLE_FIELDS = ('creator_id', 'last_editor_id', 'checked_by', 'finance_approved
 
 
 def card_reference_query(s, id):
-    from .bank_statement_installments import part_query
+    from .bank_statement_installments import part_query, PARENT
     from .treasury_models import PaymentSplit
     from .db import Ledger
     from .request_payment_account import HIDDEN_CARD_KEY
@@ -190,11 +190,12 @@ def card_reference_query(s, id):
     # multiply the reference row. A child belongs to at most one parent.
     totals = part_query([id]).with_only_columns(
         func.sum(PaymentSplit.amount).label('part_total'),
+        func.max(PARENT.registration_number).label('parent_number'),
         func.max(case((PaymentSplit.child_request_id == id, PaymentSplit.parent_request_id))).label('part_parent'),
         maintain_column_froms=True).subquery('card_parts')
     payment_day = select(Ledger.date).where(Ledger.request_id == id).limit(1).scalar_subquery()
     return query.outerjoin(totals, true()).add_columns(
-        totals.c.part_total, totals.c.part_parent,
+        totals.c.part_total, totals.c.part_parent, totals.c.parent_number,
         case((PaymentRequest.status == 'paid', payment_day)).label('paid_day'))
 
 
@@ -242,7 +243,7 @@ def request_card(id: int, request: Request):
         docs,rows,names=card_evidence(s,id)
         parts = {}
         if reference.part_parent is not None:
-            parts[id] = {'parent': reference.part_parent}
+            parts[id] = {'parent': reference.part_parent, 'number': reference.parent_number}
         elif reference.part_total is not None:
             parts[id] = {'paid': int(reference.part_total)}
         paid_dates = {id: reference.paid_day} if reference.paid_day else {}

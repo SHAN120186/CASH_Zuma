@@ -43,6 +43,9 @@ async def lifespan(app):
         # A stored Telegram group under a chat id fixed in BOT_REPORT_GROUPS must not outlive the entry.
         drop_shadowed_groups()
         drop_orphan_groups()
+    else:
+        from .request_numbering import ensure_registration
+        ensure_registration(engine)
     from .bot_archive_storage import ensure_archive_storage
     try:
         ensure_archive_storage(app)
@@ -657,7 +660,10 @@ def requests_list(request:Request,date_from:Optional[date]=None,date_to:Optional
         q=q.strip()
         if q:
             matches=[PaymentRequest.counterparty.ilike('%'+q+'%'),PaymentRequest.purpose.ilike('%'+q+'%'),Account.name.ilike('%'+q+'%')]
-            number=re.fullmatch(r'(?:CF-)?([0-9]+)',q,re.IGNORECASE)
+            from .request_numbering import REGISTERED, LEGACY, by_number
+            if REGISTERED.fullmatch(q) or LEGACY.fullmatch(q):
+                matches=[by_number(q)]
+            number=re.fullmatch(r'([0-9]+)',q)
             if number:
                 digits=number.group(1).lstrip('0') or '0'
                 # Bound the ID before converting/binding arbitrary search input to SQL.
@@ -725,8 +731,9 @@ def add_request(data:RequestIn,request:Request):
             raise HTTPException(422,message)
         from .finance_author import new_finance_author
         from .request_retention import next_request_id
+        from .request_numbering import registration
         r=PaymentRequest(id=next_request_id(s),creator_id=u.id,last_editor_id=u.id,category_id=c.id,account_id=a.id,counterparty=data.counterparty,counterparty_inn=data.counterparty_inn,amount=n,due_date=data.date,purpose=data.purpose,project=data.project,department=data.department,status='draft',priority=data.priority,
-                         finance_author=new_finance_author(u))
+                         finance_author=new_finance_author(u), **registration(s, a.company_id))
         remember_counterparty(s,data.counterparty,data.counterparty_inn)
         s.add(r);s.flush()
         from .cash_funding import save_plan

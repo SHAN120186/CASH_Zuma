@@ -23,6 +23,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
+from .bank_statement_request_number import request_labels
 from .bank_statement_line_group import pays_inn
 from .bank_statement_models import BankStatementBatch, BankStatementLine
 from .company_scope import setting_key
@@ -35,7 +36,6 @@ from .services import (PAYMENT_ACCOUNT_ACTION, check_request_version, deleted_le
 router = APIRouter()
 HIDDEN_CARD_KEY = 'hidden_account_card_'
 BULK_ACTION = 'Заявки перенесены на другой банк'
-REQUEST_NUMBER = re.compile(r'(?<![A-Za-z0-9])CF-0*([1-9][0-9]*)(?![A-Za-z0-9])', re.I)
 
 
 class Input(BaseModel):
@@ -145,7 +145,7 @@ def _same_payee(r, line):
     или, если у заявки нет ИНН, то же название."""
     if pays_inn(line, r.counterparty_inn):
         return True
-    if {int(n) for n in REQUEST_NUMBER.findall(line.purpose or '')} == {r.id}:
+    if request_labels(line.purpose) == {r.number}:
         return True
     return not r.counterparty_inn and bool(_name(r.counterparty)) and _name(line.correspondent_name) == _name(r.counterparty)
 
@@ -153,8 +153,8 @@ def _same_payee(r, line):
 def linkable_debit(r, line, entry):
     """Учтённое выпиской списание, которое можно привязать к заявке («Заявки, уже оплаченные банком»):
     статья «Не распределено» или статья заявки, тот же получатель, номер CF не указывает на другую заявку."""
-    numbers = {int(n) for n in REQUEST_NUMBER.findall(line.purpose or '')}
-    return (entry.category_id == r.category_id or getattr(entry, '_unclassified', False)) and (not numbers or numbers == {r.id})
+    numbers = request_labels(line.purpose)
+    return (entry.category_id == r.category_id or getattr(entry, '_unclassified', False)) and (not numbers or numbers == {r.number})
 
 
 def request_problems(s, requests, source, target, hints=None):
@@ -325,7 +325,7 @@ def _review(s, user, source, target):
     problems = request_problems(s, rows, source, target, hints)
     eligible, blocked = [], []
     for r in rows:
-        item = {'id': r.id, 'number': f'CF-{r.id:05d}', 'version': r.version, 'counterparty': r.counterparty,
+        item = {'id': r.id, 'number': r.number, 'version': r.version, 'counterparty': r.counterparty,
                 'counterparty_inn': r.counterparty_inn, 'amount': money(r.amount), 'date': str(r.due_date)}
         if problems[r.id]:
             blocked.append({**item, 'reasons': problems[r.id]})

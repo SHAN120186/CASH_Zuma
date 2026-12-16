@@ -48,6 +48,14 @@ HEALTHY = {"/health": (200, {"status": "ok"}), "/version.json": (200, {"version"
 
 
 class Verdicts(unittest.TestCase):
+    def test_registered_number_does_not_match_another_firm_or_internal_id(self):
+        report = check.Report(io.StringIO())
+        items = [{**ITEM, "number": "CF-Z-2026-00001"}]
+        self.assertTrue(check.describe_request(items, "cf-z-2026-00001", report, "test"))
+        self.assertFalse(check.describe_request(items, "CF-U-2026-00005", report, "test"))
+        self.assertFalse(check.describe_request(items, "CF-00005", report, "test"))
+        self.assertTrue(check.describe_request(items, "5", report, "test"))
+
     def test_ok_with_a_compatible_site_and_a_waiting_request(self):
         answers = {**HEALTHY, "/api/bot/v1/report-groups": (200, {"items": [GROUP]}),
                    "/api/bot/v1/pending-requests": (200, {"items": [ITEM]})}

@@ -27,7 +27,7 @@ class CfNumberMatchTests(BankStatementTests):
 
     def cf_row(self, rid=None, number='1', date=None, amount='600.00', inn='300000002', line=6, purpose=None):
         row = self.bank_row(number, date=date, amount=amount, inn=inn, line=line)
-        row['purpose'] = purpose if purpose is not None else f'Оплата по заявке CF-{rid:05d} по договору'
+        row['purpose'] = purpose if purpose is not None else f'Оплата по заявке {self.row(rid)["number"]} по договору'
         return row
 
     def cf_source(self, rows, opening='1000.00'):
@@ -140,7 +140,7 @@ class CfNumberMatchTests(BankStatementTests):
     def test_two_request_numbers_stay_in_review(self):
         rid = self.approved()
         self.move(rid, due=1)
-        purpose = f'Оплата CF-{rid:05d} и CF-{rid + 1:05d}'
+        purpose = f'Оплата {self.row(rid)["number"]} и CF-{rid + 1:05d}'
         preview = self.preview(self.cf_source([self.cf_row(purpose=purpose)]))
         self.assertEqual(preview.json()['rows'][0]['status'], 'review')
         self.assertEqual(self.reasons(preview.json()['id']), ['В назначении указано несколько заявок.'])

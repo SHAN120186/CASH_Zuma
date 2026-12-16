@@ -17,6 +17,8 @@ from .cash_funding import require_independent_ledger
 from .clock import today
 from .db import Account, Audit, Ledger, PaymentRequest, RequestDocument, now, unit
 from .requests_api import can_view_request
+from .request_numbering import by_number
+from .bank_statement_request_number import request_labels
 from .section_access import can_edit_section
 from .security import company_role, session_user
 from .services import deleted_ledger_ids, effective_cashflows, get, log, money, validate_running_balance
@@ -27,7 +29,8 @@ ACTION = 'Исправлена дата списания по выписке'
 
 
 class Evidence(BaseModel):
-    request_id: int = Field(gt=0)
+    request_id: int | None = Field(default=None, gt=0)
+    request_number: str | None = Field(default=None, min_length=1, max_length=64)
     document_number: str = Field(min_length=1, max_length=160)
 
 
@@ -104,13 +107,19 @@ def _review(s, user, batch_id, data):
             or line.status not in ('review','paid_match','manual_match')
             or not (account.opening_date <= line.date <= today() and batch.period_from <= line.date <= batch.period_to)):
         raise HTTPException(409, 'Строка выписки недоступна для исправления даты оплаты.')
-    req = get(s, PaymentRequest, data.request_id)
-    if not can_view_request(s, user, req):
+    if (data.request_id is None) == (data.request_number is None):
+        raise HTTPException(422, 'Укажите один номер заявки.')
+    if data.request_number is not None:
+        req = s.scalar(select(PaymentRequest).join(Account, Account.id == PaymentRequest.account_id)
+                       .where(Account.company_id == batch.company_id, by_number(data.request_number)))
+    else:
+        req = get(s, PaymentRequest, data.request_id)
+    if req is None or not can_view_request(s, user, req):
         raise HTTPException(404, 'Заявка не найдена.')
     if req.status != 'paid' or req.account_id != account.id or req.amount != line.amount or not req.approved_at:
         raise HTTPException(409, 'Нужна оплаченная заявка этого счёта на сумму платёжки.')
-    markers = {int(n) for n in re.findall(r'\bCF-0*(\d+)\b', line.purpose, re.I)}
-    if markers and markers != {req.id}:
+    markers = request_labels(line.purpose)
+    if markers and markers != {req.number}:
         raise HTTPException(409, 'В назначении платежа указана другая заявка.')
     entries = list(s.scalars(effective_cashflows(s).where(Ledger.account_id == account.id,
         Ledger.kind == 'out', or_(Ledger.request_id == req.id, Ledger.reference == line.document_number))))
@@ -136,7 +145,7 @@ def _review(s, user, batch_id, data):
     if conflict or reconciled:
         raise HTTPException(409, 'Даты затрагивают проведённую выписку или сохранённую связь другой строки.')
     doc = _evidence_file(s, req, line)
-    result = dict(line_id=line.id, batch_id=batch.id, request_id=req.id, ledger_id=entry.id,
+    result = dict(line_id=line.id, batch_id=batch.id, request_id=req.id, request_number=req.number, ledger_id=entry.id,
         amount=money(entry.amount), currency=account.currency, old_date=str(entry.date), bank_date=str(line.date),
         approval=req.approved_at.isoformat(), document_number=line.document_number, bank_inn=line.correspondent_inn,
         payee=line.correspondent_name, fingerprint=line.fingerprint, document_id=doc.id if doc else None,

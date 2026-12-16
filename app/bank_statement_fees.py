@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from fastapi import HTTPException
 from sqlalchemy import select
 
+from .bank_statement_request_number import REQUEST_ID as REQUEST_NUMBER
 from .bank_statement_models import BankStatementBatch, BankStatementLine
 from .bank_statement_charge_categories import charge_category
 from .clock import today
@@ -23,7 +24,6 @@ from .services import get, money, post_ledger
 
 
 SWIFT_COMMISSION = re.compile(r'^\s*\d+\s+погаш\.\s*ком\.\s*swift(?:\s|\-|$)', re.I)
-REQUEST_NUMBER = re.compile(r'(?<![A-Za-z0-9])CF-0*[1-9][0-9]*(?![A-Za-z0-9])', re.I)
 IABS_FEE = re.compile(
     r'^\s*00111\s+B[CС]\s+(\d{2}\.\d{2}\.\d{4})\s+погашение\s+'
     r'(?:Исх\.плат\.документ|Пополнение\s+корп\.пл\.карты\s*\(КИБ\))'

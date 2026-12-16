@@ -382,7 +382,7 @@ def _other_bank_requests(s, source, debits):
     returned to the old bank and matched there."""
     if not debits:
         return {}
-    named = {number for line in debits for number in request_numbers(line.purpose)}
+    named = {number for line in debits for number in request_numbers(line.purpose, s)}
     found = {}
     for column, values in ((PaymentRequest.amount, {line.amount for line in debits}), (PaymentRequest.id, named)):
         for part in _chunks(values):
@@ -392,7 +392,7 @@ def _other_bank_requests(s, source, debits):
                 found[req.id] = req
     result = {}
     for line in debits:
-        numbers = request_numbers(line.purpose)
+        numbers = request_numbers(line.purpose, s)
         if numbers:
             matches = [found[number] for number in sorted(numbers) if number in found]
         else:
@@ -599,10 +599,10 @@ def _confirmed(s, data, source, target, cutoff, rows, moving, batches, lines_by_
             requests.get(row.request_id) is None or requests[row.request_id].status != 'paid' or row.request_id in taken)]
         if unpaid:
             refuse(number, 'оплата заявки {numbers} не может быть связана: заявка не оплачена или уже связана с банком.',
-                   numbers=', '.join(f'CF-{row.request_id:05d}' for row in unpaid))
+                   numbers=', '.join(requests[row.request_id].number if row.request_id in requests else '—' for row in unpaid))
             continue
         own = {row.request_id for row in group_rows if row.request_id}
-        named = set().union(*(request_numbers(line.purpose) for line, _ in group_lines)) if direction == 'out' else set()
+        named = set().union(*(request_numbers(line.purpose, s) for line, _ in group_lines)) if direction == 'out' else set()
         if named and not named <= own:
             refuse(number, 'в назначении строки указан номер другой заявки.')
             continue
@@ -857,7 +857,7 @@ def _plan(s, user, source, target, data):
             blockers.append(_item('old_pending_request', 'В выписке старого банка № {batch} за {start} — {end} не учтено '
                                   'списание {amount} {currency} от {date} по заявке {number}, которая уже на другом банке. '
                                   'Перенос операций его не закроет: финансовый директор возвращает заявку на старый банк '
-                                  'и сопоставляет её там.', number=', '.join(f'CF-{r.id:05d}' for r in shown), **pending))
+                                  'и сопоставляет её там.', number=', '.join(r.number for r in shown), **pending))
         elif line.id in elsewhere:
             blockers.append(_item('old_pending_other_bank', 'В выписке старого банка № {batch} за {start} — {end} не учтено '
                                   'списание {amount} {currency} от {date}, похожее на оплату заявки другого банка компании. '
@@ -943,7 +943,7 @@ def _plan(s, user, source, target, data):
         PaymentRequest.status.in_(('draft', 'pending', 'returned'))).order_by(PaymentRequest.id)))
     if others:
         warnings.append(_item('open_requests', 'На старом банке остались черновики, заявки на согласовании или на доработке: '
-                              '{count}. Их счёт не меняется.', [f'CF-{r.id:05d}' for r in others if can_view_request(s, user, r)],
+                              '{count}. Их счёт не меняется.', [r.number for r in others if can_view_request(s, user, r)],
                               count=len(others)))
     expected = list(s.scalars(select(Receipt.id).where(Receipt.account_id == source.id, Receipt.status == 'expected')))
     if expected:
@@ -1036,7 +1036,7 @@ def _plan(s, user, source, target, data):
                        'last_date': str(moving[-1].date) if moving else None},
             # Все выписки с даты переноса, как и в ответе подтверждения: и удалённые, и с несходящимися итогами файла.
             'statements': len(moved_batches),
-            'paid_requests': [{'id': r.id, 'number': f'CF-{r.id:05d}', 'amount': money(r.amount), 'status': r.status}
+            'paid_requests': [{'id': r.id, 'number': r.number, 'amount': money(r.amount), 'status': r.status}
                               for r in paid if can_view_request(s, user, r)],
             'receipts': [{'id': r.id, 'counterparty': r.counterparty, 'amount': money(r.amount)} for r in receipts],
             'cash_fundings': [f.id for f in follow_fundings],
@@ -1396,7 +1396,7 @@ def _apply_confirmed(s, user, plan, reason, fail):
                 'bank_move': {'from': source.id, 'to': target.id, 'cutoff': str(cutoff)}, 'reason': reason},
                 ensure_ascii=False))
             items.append({'ledger_id': row.id, 'kind': kind, 'amount': money(line.amount),
-                          'number': f'CF-{req.id:05d}' if req is not None and can_view_request(s, user, req) else None,
+                          'number': req.number if req is not None and can_view_request(s, user, req) else None,
                           'reference': row.reference, 'old_date': str(old_dates[row.id]), 'new_date': str(row.date),
                           'line_id': line.id, 'old_amount': money(fix['old']) if fix else None,
                           'line': line.line, 'batch_id': batch.id, 'document_number': line.document_number,
@@ -1488,7 +1488,7 @@ def _link_statement(s, user, plan, reason, fail):
             gap = abs((line.date - row.date).days)
             if gap > LINK_WINDOW or (pin and gap):
                 continue
-            named = request_numbers(line.purpose)
+            named = request_numbers(line.purpose, s)
             if named and named != {row.request_id}:
                 continue
             classification = line.classification if line.status == 'reviewed' else ''
@@ -1562,7 +1562,7 @@ def _link_statement(s, user, plan, reason, fail):
                        bank_date=_day(line.date)))
             continue
         req = requests.get(row.request_id) if row.request_id else None
-        number = f'CF-{req.id:05d}' if req is not None and can_view_request(s, user, req) else None
+        number = req.number if req is not None and can_view_request(s, user, req) else None
         detail = {'line_id': line.id, 'batch_id': batch.id, 'request_id': row.request_id, 'ledger_id': row.id,
                   'amount': money(row.amount), 'currency': target.currency, 'old_date': str(old),
                   'bank_date': str(line.date), 'document_number': line.document_number, 'bank_inn': line.correspondent_inn,
@@ -1595,7 +1595,7 @@ def _link_statement(s, user, plan, reason, fail):
         req = requests.get(row.request_id) if row.request_id else None
         return {'ledger_id': row.id, 'kind': kind, 'amount': money(row.amount), 'date': str(row.date),
                 'reference': row.reference, 'counterparty': row.counterparty,
-                'number': f'CF-{req.id:05d}' if req is not None and can_view_request(s, user, req) else None,
+                'number': req.number if req is not None and can_view_request(s, user, req) else None,
                 'candidates': len(pairs.get(row.id, {})), 'reason': why}
     unlinked_rows = []
     for row_id, (row, kind, _) in sorted(rows.items(), key=lambda pair: (pair[1][0].date, pair[0])):
@@ -1748,7 +1748,7 @@ def _apply(s, user, plan, reason, *, strict, seal=None):
     problems = request_problems(s, plan['approved'], source, target, hints)
     for r in plan['approved']:
         if problems[r.id]:
-            fail(_item('request', 'Заявка {number} не переносится: {reasons}', [r.id], number=f'CF-{r.id:05d}',
+            fail(_item('request', 'Заявка {number} не переносится: {reasons}', [r.id], number=r.number,
                        reasons=' '.join(problems[r.id])) | {'reasons': problems[r.id]})
     movable = [r for r in plan['approved'] if not problems[r.id]]
     versions = move_approved(s, user, movable, source, target, reason,
@@ -1966,7 +1966,7 @@ def _apply(s, user, plan, reason, *, strict, seal=None):
     return {'blockers': blockers, 'statements': statements, 'balances': balances, 'bank_check': bank_check,
             'funds_after': _funds_json(funds_after) if funds_after else None, 'carry_ledger_id': entry.id if entry else None,
             'carry_reference': entry.reference if entry else None, 'lines': lines_moved,
-            'approved_requests': [{'id': r.id, 'number': f'CF-{r.id:05d}', 'amount': money(r.amount), 'due_date': str(r.due_date),
+            'approved_requests': [{'id': r.id, 'number': r.number, 'amount': money(r.amount), 'due_date': str(r.due_date),
                                    'link_ledger_ids': hints.get(r.id, [])} for r in movable],
             'review_statements': _review_statements(s, target),
             'links': {key: value for key, value in links.items()

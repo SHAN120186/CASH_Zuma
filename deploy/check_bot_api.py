@@ -128,8 +128,10 @@ def check_items(items: Any, report: Report, label: str) -> list[dict[str, Any]]:
 def describe_request(items: list[dict[str, Any]], number: str, report: Report, label: str) -> bool:
     """Whether the request is in these items; prints only its stage, status and company code."""
     wanted = number.strip().upper()
-    digits = wanted.split("-")[-1].lstrip("0") or "0"
-    rows = [i for i in items if str(i.get("number", "")).upper() == wanted or str(i.get("request_id")) == digits]
+    # The annual sequence at the end of a public number is never an internal ID.
+    digits = (wanted.lstrip("0") or "0") if wanted.isdecimal() else None
+    rows = [i for i in items if str(i.get("number", "")).upper() == wanted or
+            (digits is not None and str(i.get("request_id")) == digits)]
     if not rows:
         report.line(f"{label}: заявки {wanted} в списке нет")
         return False

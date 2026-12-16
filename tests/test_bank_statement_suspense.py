@@ -264,6 +264,56 @@ class SuspenseTests(PartialPostingTests):
             s.info['company_id'] = self.company
             return len(unreconciled_statements(s, s.get(Account, self.acc)))
 
+    def test_fact_warning_follows_the_selected_order_and_never_guesses_by_amount(self):
+        # Multiple payees and one amount. An approved request without an INN can trigger
+        # the duplicate guard on any row. Only one document number identifies a single row.
+        first, second = self.day(-4), self.day(-2)
+        self.loaded(self.built([
+            dict(doc='AX-101', name='Other vendor', inn='300000005', debit='600.00', day=first),
+            dict(doc='AX-101', name='Another vendor', inn='300000006', debit='600.00', day=self.day(-3)),
+            dict(doc='BX-202', name='Supplier', inn='300000002', debit='600.00', day=second),
+        ], day_from=first, day_to=second), actor=self.accountant)
+        rid = self.approved()
+        with unit(True) as s:
+            req = s.get(PaymentRequest, rid)
+            req.counterparty_inn = ''
+            s.flush()
+            version = req.version
+            lines = list(s.scalars(select(BankStatementLine).order_by(BankStatementLine.date)))
+            self.assertEqual([row.status for row in lines], ['auto_outgoing_posted'] * 3)
+            earlier, repeated, selected = (row.ledger_id for row in lines)
+            balance = account_balance(s, s.get(Account, self.acc))
+        cl, h = self.accountant
+        preview = cl.get(f'/api/bank-statements/payment-evidence/{rid}', headers=h, params={
+            'account_id': self.acc, 'currency': 'UZS', 'fact_date': self.date, 'reference': 'BX-202'})
+        self.assertEqual(preview.status_code, 200, preview.text)
+        self.assertEqual([row['date'] for row in preview.json()['rows']], [str(second)])
+
+        def warning(reference):
+            fact = cl.post('/api/ledger', headers=h, json={'account_id': self.acc, 'category_id': self.cat,
+                'kind': 'out', 'amount': '600', 'date': self.date, 'reference': reference,
+                'note': 'Synthetic payment', 'request_id': rid, 'request_version': version})
+            self.assertEqual(fact.status_code, 409, fact.text)
+            return fact.json()['detail']
+
+        detail = warning(' BX-202 ')
+        self.assertIn('BX-202', detail)
+        self.assertIn(f'операция № {selected}', detail)
+        self.assertIn(second.strftime('%d.%m.%Y'), detail)
+        self.assertNotIn(f'операция № {earlier}', detail)
+        self.assertIn('нет ИНН', detail)
+        self.assertNotIn('Вернуть на проверку', detail)
+        self.assertNotIn('удалите', detail)
+        for reference in ('UNKNOWN', 'AX-101'):
+            ambiguous = warning(reference)
+            self.assertIn('несколько списаний', ambiguous)
+            self.assertNotIn('операция №', ambiguous)
+        with unit() as s:
+            self.assertEqual(s.get(PaymentRequest, rid).status, 'approved')
+            self.assertEqual([(t.id, t.request_id) for t in s.scalars(select(Ledger).order_by(Ledger.date))],
+                             [(earlier, None), (repeated, None), (selected, None)])
+            self.assertEqual(account_balance(s, s.get(Account, self.acc)), balance)
+
     def test_bank_paid_before_the_request_existed_is_matched_after_the_return(self):
         # The bank paid first; the statement posts the debit (nobody can name it yet). The request comes later.
         early = self.day(-2)

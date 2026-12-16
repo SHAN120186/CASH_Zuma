@@ -124,9 +124,6 @@ def effective_rate(uzs_minor, currency_minor):
     return rate_text((Decimal(uzs_minor) / Decimal(currency_minor)).quantize(Decimal('.0001'), rounding=ROUND_HALF_UP))
 
 
-def number(request_id):
-    return f'CF-{request_id:05d}'
-
 
 # ---------------------------------------------------------------- справочники
 
@@ -530,17 +527,17 @@ def card_pay(id: int, data: CardPayIn, request: Request):
                 CardPayment.state == 'paid').limit(1)) is not None:
             raise HTTPException(409, 'На этой карте уже учтена оплата с таким номером чека.')
         # Номер чека необязателен: без него операция получает служебный номер карты и заявки.
-        ledger_reference = _free_reference(s, account.id, reference or f'CARD-{number(req.id)}')
+        ledger_reference = _free_reference(s, account.id, reference or f'CARD-{req.number}')
         payment = post_ledger(s, user, SimpleNamespace(
             account_id=account.id, to_account_id=None, category_id=req.category_id, kind='out', amount=money(req.amount),
             date=data.date, counterparty=req.counterparty, reference=ledger_reference,
-            note=data.note.strip() or f'Оплата корп. картой по {number(req.id)}', request_id=req.id,
+            note=data.note.strip() or f'Оплата корп. картой по {req.number}', request_id=req.id,
             request_version=req.version, receipt_id=None))
         fee_entry = None
         if fee:
             fee_entry = Ledger(account_id=account.id, category_id=fee_category.id, kind='out', amount=fee, date=data.date,
                                counterparty='Комиссия банка', reference=_free_reference(s, account.id, (ledger_reference + '-FEE')[:160]),
-                               note=f'Комиссия за оплату корп. картой по {number(req.id)}', creator_id=user.id)
+                               note=f'Комиссия за оплату корп. картой по {req.number}', creator_id=user.id)
             s.add(fee_entry)
             s.flush()
         validate_running_balance(s, account)
@@ -629,7 +626,7 @@ def convertible(req):
     return req.status == 'approved' and route_complete(req)
 
 
-def conversion_json(conversion, accounts, detailed=True):
+def conversion_json(conversion, accounts, request_number, detailed=True):
     source = accounts.get(conversion.from_account_id)
     target = accounts.get(conversion.to_account_id)
     return {'id': conversion.id, 'version': conversion.version, 'date': str(conversion.date), 'state': conversion.state,
@@ -637,7 +634,7 @@ def conversion_json(conversion, accounts, detailed=True):
             'currency': target.currency if target else '', 'currency_amount': money(conversion.currency_amount),
             'uzs_amount': money(conversion.uzs_amount) if detailed else None, 'rate': conversion.rate if detailed else None,
             'fee_amount': money(conversion.fee_amount) if detailed else None, 'reference': conversion.reference if detailed else '',
-            'request_id': conversion.request_id, 'number': number(conversion.request_id) if conversion.request_id else None}
+            'request_id': conversion.request_id, 'number': request_number if conversion.request_id else None}
 
 
 def legacy_credited(s, req):
@@ -662,11 +659,11 @@ def fx_json(s, user, req, account):
     bought += legacy_bought
     detailed = can_see_accounts(user)
     open_request = req.status in ('draft', 'pending', 'approved', 'returned')
-    return {'request_id': req.id, 'number': number(req.id), 'currency': account.currency, 'account_id': account.id,
+    return {'request_id': req.id, 'number': req.number, 'currency': account.currency, 'account_id': account.id,
             'account': account.name, 'amount': money(req.amount), 'bought': money(bought),
             'legacy_bought': money(legacy_bought) if legacy_bought else None,
             'missing': money(max(req.amount - bought, 0)) if open_request else '0.00',
-            'conversions': [conversion_json(c, accounts, detailed) for c in conversions],
+            'conversions': [conversion_json(c, accounts, req.number, detailed) for c in conversions],
             'can_convert': convertible(req) and not account.archived and can_convert(user),
             'convert_after_approval': req.status in ('draft', 'pending', 'returned') and can_convert(user),
             'can_cancel': bool(conversions) and can_cancel_conversion(user),
@@ -773,7 +770,7 @@ def create_conversion(id: int, data: ConversionIn, request: Request):
         flag_modified(req, 'decision_note')
         s.flush()
         base = f'CONV-{conversion.id}'
-        label = (f'Конвертация UZS → {target.currency} по курсу {rate_shown} под {number(req.id)}'
+        label = (f'Конвертация UZS → {target.currency} по курсу {rate_shown} под {req.number}'
                  + (f'; документ банка {reference}' if reference else '') + (f'. {conversion.note}' if conversion.note else ''))
         # 2.44.0: суммы, уже учтённые выпиской «На разбор» за этот день, не записываются конвертацией второй раз.
         from .payment_guards import refuse_statement_twin
@@ -891,7 +888,7 @@ def card_json(s, user, req, account):
 
 def treasury_view(s, user, req):
     account = get(s, Account, req.account_id)
-    result = {'request_id': req.id, 'number': number(req.id), 'status': req.status, 'version': req.version, 'kind': None}
+    result = {'request_id': req.id, 'number': req.number, 'status': req.status, 'version': req.version, 'kind': None}
     if is_card(account):
         result.update(kind='card', card=card_json(s, user, req, account))
     elif is_fx(account):

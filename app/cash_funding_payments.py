@@ -107,7 +107,8 @@ def _result(s,parent,funding,cash,group):
 
 
 def _ledger_reference(funding,data,request):
-    return f'{data.reference[:100]}/CF-{request.id}/B-{sha256(data.key.encode()).hexdigest()[:16]}'
+    suffix = f'/{request.number}/B-{sha256(data.key.encode()).hexdigest()[:16]}'
+    return data.reference[:min(100, 160-len(suffix))] + suffix
 
 
 def _validate(s,user,parent,funding,cash,data):
