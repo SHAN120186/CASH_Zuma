@@ -133,6 +133,23 @@ class InstallmentTests(api.BankStatementTests):
             self.assertEqual(installment(rid), {'parent_number': self.number})
         self.check_book(400000000, 2)
 
+    def test_legacy_parent_keeps_its_number_when_a_new_installment_gets_an_annual_number(self):
+        # Reproduce a pre-upgrade request without changing any foreign keys.
+        with unit(True) as s:
+            s.get(PaymentRequest, self.rid).registration_number = None
+        self.number = f'CF-{self.rid:05d}'
+        self.signed(self.draft([self.part()]))
+        with unit() as s:
+            child_id = s.scalar(select(PaymentSplit.child_request_id).where(
+                PaymentSplit.parent_request_id == self.rid))
+        self.assertIsNotNone(child_id)
+        child = self.row(child_id)
+        self.assertRegex(child['number'], rf'^CF-U-{clock.FROZEN.year}-[0-9]{{5}}$')
+        self.assertEqual(child['installment'], {'parent_number': self.number})
+        self.assertEqual(self.row(self.rid)['number'], self.number)
+        self.assertEqual(self.row(self.rid)['installment']['remaining'], '4000000.00')
+        self.check_book(400000000, 1)
+
     def test_two_parts_same_file(self):
         draft = self.draft([self.part(), self.part('4000000.00', '22', line=7)])
         self.assertEqual([r.get('installment', {}).get('remaining') for r in draft['rows']],
