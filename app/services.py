@@ -582,7 +582,7 @@ def request_list_evidence(s,requests):
     from .bank_statement_installments import add_part,part_query,PARENT
     from .treasury_models import PaymentSplit
     queries.append(part_query(ids).with_only_columns(
-        literal('part'),PaymentSplit.child_request_id,PARENT.registration_number,cast(PaymentSplit.parent_request_id,String),
+        literal('part'),PaymentSplit.child_request_id,PARENT.c.registration_number,cast(PaymentSplit.parent_request_id,String),
         literal(''),literal(None),literal(None),cast(PaymentSplit.amount,String),maintain_column_froms=True))
     documents=[];journal=[];paid_dates={};parts={}
     for kind,identity,entity,entity_id,action,user_id,created_at,detail in s.execute(union_all(*queries)):

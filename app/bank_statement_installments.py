@@ -9,7 +9,6 @@ from types import SimpleNamespace
 
 from fastapi import HTTPException
 from sqlalchemy import or_, select
-from sqlalchemy.orm import aliased
 
 from .bank_statement_request_number import request_numbers
 from .db import Account, PaymentRequest
@@ -19,13 +18,15 @@ from .services import check_payer, get, local_date, log, money, post_ledger
 from .treasury_models import PaymentSplit
 
 
-PARENT = aliased(PaymentRequest)
+# Scope parent and child independently. The company filter refers to the
+# mapped table by name, so it needs its own SELECT for the parent request.
+PARENT = select(PaymentRequest.id, PaymentRequest.registration_number).subquery('split_parent')
 
 
 def part_query(ids):
     """Cancelled parts remain in the audit only."""
-    return select(PaymentSplit, PARENT.registration_number).join(
-            PARENT, PARENT.id == PaymentSplit.parent_request_id
+    return select(PaymentSplit, PARENT.c.registration_number).join(
+            PARENT, PARENT.c.id == PaymentSplit.parent_request_id
     ).join(
             PaymentRequest, PaymentRequest.id == PaymentSplit.child_request_id
     ).join(Account, Account.id == PaymentRequest.account_id).where(

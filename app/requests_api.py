@@ -190,7 +190,7 @@ def card_reference_query(s, id):
     # multiply the reference row. A child belongs to at most one parent.
     totals = part_query([id]).with_only_columns(
         func.sum(PaymentSplit.amount).label('part_total'),
-        func.max(PARENT.registration_number).label('parent_number'),
+        func.max(PARENT.c.registration_number).label('parent_number'),
         func.max(case((PaymentSplit.child_request_id == id, PaymentSplit.parent_request_id))).label('part_parent'),
         maintain_column_froms=True).subquery('card_parts')
     payment_day = select(Ledger.date).where(Ledger.request_id == id).limit(1).scalar_subquery()
