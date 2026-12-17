@@ -1,4 +1,6 @@
-FROM node:24-bookworm-slim AS frontend
+ARG NODE_IMAGE=node:24-bookworm-slim
+ARG POSTGRES_IMAGE=postgres:18-bookworm
+FROM ${NODE_IMAGE} AS frontend
 WORKDIR /frontend
 RUN npm install -g pnpm@11.19.0
 COPY frontend/package.json frontend/pnpm-lock.yaml frontend/pnpm-workspace.yaml ./
@@ -7,7 +9,7 @@ COPY frontend/ ./
 COPY release.json /release.json
 RUN pnpm run build
 
-FROM postgres:18-bookworm
+FROM ${POSTGRES_IMAGE}
 RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-venv fonts-dejavu-core fonts-liberation2 fonts-crosextra-carlito fonts-crosextra-caladea libreoffice-writer && rm -rf /var/lib/apt/lists/*
 RUN python3 -m venv /opt/venv
 ENV PATH=/opt/venv/bin:$PATH PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PYTHONUTF8=1 DATA_DIR=/app/data BACKUP_DIR=/app/backups
