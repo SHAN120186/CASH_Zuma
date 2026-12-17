@@ -121,7 +121,8 @@ jobs:
           .
   postgres:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # The full PostgreSQL suite can exceed an hour on slower hosted runners.
+    timeout-minutes: 90
     services:
       postgres:
         # Same official PostgreSQL 17 manifest, pinned on the public Docker Hub mirror.
