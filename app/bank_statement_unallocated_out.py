@@ -26,7 +26,6 @@ from .bank_statement_line_group import pays_inn
 from .bank_statement_suspense import DOCUMENT, FEE, NO_INN, NO_RULE_HINTS, OWN_OUT, REQUEST, TWIN_OUT, released_ids
 
 
-REQUEST_NUMBER = re.compile(r'(?<![A-Za-z0-9])CF-0*[1-9][0-9]*(?![A-Za-z0-9])', re.I)
 # Broad signals are intentionally held for an accountant rather than silently
 # turning a bank charge, loan interest or corporate-card transfer into an
 # ordinary external expense.  The statement's full text is preserved.
@@ -114,7 +113,7 @@ def classify_unallocated_out(s, batch, lines, account, user, outgoing_category_i
     def other_bank_reason(req):
         from .requests_api import can_view_request
         readable = (getattr(user, '_sections', None) or {}).get('requests') != 'hidden' and can_view_request(s, user, req)
-        label = f'CF-{req.id:05d} ' if readable else ''
+        label = f'{req.number} ' if readable else ''
         if req.status == 'approved' and req.account_id in hidden_banks:
             return f'Похожая заявка {label}на старом банке: смените банк оплаты заявки или сопоставьте строку.'
         return f'Похожая заявка {label}на другом банковском счёте той же компании: проверьте, каким банком она оплачена.'
@@ -169,7 +168,7 @@ def classify_unallocated_out(s, batch, lines, account, user, outgoing_category_i
     # request_numbers() trims a long digit series to 0: such a «number» names no request and never reaches the query
     # (PostgreSQL refuses an integer above 2**31-1).
     from .bank_statement_request_number import request_numbers
-    named_ids = {key for line in rows for key in request_numbers(line.purpose) if 0 < key < 2**31}
+    named_ids = {key for line in rows for key in request_numbers(line.purpose, s) if 0 < key < 2**31}
     named_requests = {req.id: req for req in s.scalars(select(PaymentRequest).join(
         Account, Account.id == PaymentRequest.account_id).where(
             Account.company_id == account.company_id, PaymentRequest.id.in_(sorted(named_ids))))} if named_ids else {}
@@ -266,7 +265,7 @@ def classify_unallocated_out(s, batch, lines, account, user, outgoing_category_i
             hint = DOCUMENT
         # Requests the purpose names by number. A named request that is paid without a bank line proving it may be
         # this very debit; one the link could not accept afterwards waits for a person, as before 2.44.0.
-        numbers = request_numbers(line.purpose)
+        numbers = request_numbers(line.purpose, s)
         named = [named_requests.get(key) for key in sorted(numbers)]
         part = parts.get(line.id) if not hint else None
         if not part and (line.request_id or any(req is None or (req.status == 'paid' and req.id not in named_proven)

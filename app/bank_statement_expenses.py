@@ -8,6 +8,7 @@ import re
 
 from sqlalchemy import or_, select
 
+from .bank_statement_request_number import request_numbers
 from .bank_statement_fees import SWIFT_COMMISSION, exact_iabs_fee
 from .bank_statement_identity import bank_moves, dated_owner
 from .bank_statement_line_group import pays_inn
@@ -17,7 +18,6 @@ from .requests_api import can_view_request
 from .services import deleted_ledger_ids, effective_cashflows
 
 
-REQUEST_NUMBER = re.compile(r'(?<![A-Za-z0-9])CF-0*([1-9][0-9]*)(?![A-Za-z0-9])', re.I)
 EXPLICIT_BANK_FEE = re.compile(
     r'комисси\w*\s+(?:банка|банк\w*|за\s+(?:банков|расч[её]тно))|'
     r'банковск\w*\s+(?:комисси|услуг|обслуж)|'
@@ -130,7 +130,7 @@ def expense_annotations(s, batch, lines, user):
         if line.ledger_id is not None and not entry_matches and line.id not in grouped:
             row['expense_reason'] = 'linked_operation_changed'; continue
         candidates = pairs[line.id]
-        marker = {int(value) for value in REQUEST_NUMBER.findall(line.purpose or '')}
+        marker = request_numbers(line.purpose, s)
         broad_requests = [req for req in requests if req.amount == line.amount and
                           (not line.correspondent_inn or not req.counterparty_inn or
                            req.counterparty_inn == line.correspondent_inn)]

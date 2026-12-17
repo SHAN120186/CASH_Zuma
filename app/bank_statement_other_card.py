@@ -215,7 +215,7 @@ def manual_elsewhere(s, account, lines, user, *, owner_inn='', numbers=None):
     groups = defaultdict(lambda: (defaultdict(dict), defaultdict(dict)))
     kinds = {}
     for line in lines:
-        named = request_numbers(line.purpose) if line.direction == 'out' else set()
+        named = request_numbers(line.purpose, s) if line.direction == 'out' else set()
         document = (line.document_number or '').strip()
         options, back = groups[line.direction, line.amount]
         for entry in by_amount.get(line.amount, []):
@@ -249,7 +249,7 @@ def manual_elsewhere(s, account, lines, user, *, owner_inn='', numbers=None):
         name, day = card_label(card.name), f'{entry.date:%d.%m.%Y}'
         if kind == 'out':
             req = requests.get(entry.request_id)
-            label = f' по заявке CF-{req.id:05d}' if req is not None and readable and can_view_request(s, user, req) else ''
+            label = f' по заявке {req.number}' if req is not None and readable and can_view_request(s, user, req) else ''
             reason, stored = OUT.format(card=name, date=day, request=label), OUT.format(card=name, date=day, request='')
         elif kind == 'in':
             reason = stored = IN.format(card=name, date=day)

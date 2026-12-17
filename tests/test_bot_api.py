@@ -245,6 +245,8 @@ class BotApiTests(unittest.TestCase):
         self.assertEqual(r.status_code,200,r.text)
         with unit(True) as s:s.get(PaymentRequest,rid).due_date=day or self.today
         return rid
+    def registration(self, rid):
+        with unit() as s:return s.get(PaymentRequest, rid).number
     def version(self,rid,headers=None):
         return next(r['version'] for r in self.client.get('/api/requests',headers=self.admin_headers(headers)).json() if r['id']==rid)
     def decide(self,user,rid,action='approve',note='Проверено для тестирования',headers=None):
@@ -445,13 +447,13 @@ class BotApiTests(unittest.TestCase):
         r=self.summary();data=r.json()
         payments={p['number']:p for p in data['payments_today']}
         # Only approved requests due today or overdue are listed for payment.
-        self.assertEqual(set(payments),{f'CF-{due:05d}',f'CF-{late:05d}'})
-        self.assertEqual(payments[f'CF-{due:05d}']['stage_label'],'')
-        self.assertEqual(payments[f'CF-{late:05d}']['stage_label'],f'Просрочено с {self.yesterday:%d.%m.%Y}')
-        self.assertEqual(payments[f'CF-{due:05d}']['purpose'],self.cat_name)
+        self.assertEqual(set(payments),{self.registration(due),self.registration(late)})
+        self.assertEqual(payments[self.registration(due)]['stage_label'],'')
+        self.assertEqual(payments[self.registration(late)]['stage_label'],f'Просрочено с {self.yesterday:%d.%m.%Y}')
+        self.assertEqual(payments[self.registration(due)]['purpose'],self.cat_name)
         pending={p['number']:p['stage_label'] for p in data['pending_approvals']}
-        self.assertEqual(pending,{f'CF-{waiting:05d}':'Проверка реквизитов расчётным бухгалтером',
-                                  f'CF-{checked:05d}':'Проверка финансовым директором',f'CF-{big:05d}':'Утверждение директором'})
+        self.assertEqual(pending,{self.registration(waiting):'Проверка реквизитов расчётным бухгалтером',
+                                  self.registration(checked):'Проверка финансовым директором',self.registration(big):'Утверждение директором'})
         for private in ('Supplier LLC','Оплата по договору','20208000900123456789'):self.assertNotIn(private,r.text)
 
     def test_warnings_for_shortage_reserve_and_budget(self):
@@ -541,7 +543,7 @@ class BotApiTests(unittest.TestCase):
         item=items[0]
         self.assertEqual((item['company'],item['company_code']),('UZGERMED','UZGERMED'))  # the code is what /access lists
         self.assertEqual((item['number'],item['status'],item['stage_label'],item['amount'],item['currency'],item['company'],item['url']),
-                         (f'CF-{rid:05d}','pending','Проверка реквизитов расчётным бухгалтером','600.00','UZS','UZGERMED',''))
+                         (self.registration(rid),'pending','Проверка реквизитов расчётным бухгалтером','600.00','UZS','UZGERMED',''))
         self.assertTrue(item['purpose'].startswith(self.cat_name+': Оплата по договору ••6789'))
         entered=datetime.fromisoformat(item['stage_entered_at']);self.assertIsNotNone(entered.tzinfo)
 
@@ -1144,7 +1146,7 @@ class BotApiTests(unittest.TestCase):
         # «Мои заявки» of the accountant and the morning summary show the same stage.
         self.assertEqual([(i['request_id'],i['stage']) for i in self.tg_user(1002).json()['items']],[(rid,'check')])
         self.assertEqual(self.tg_user(1001).json()['items'],[])
-        self.assertEqual([(p['number'],p['stage_label']) for p in self.summary().json()['pending_approvals']],[(f'CF-{rid:05d}',label)])
+        self.assertEqual([(p['number'],p['stage_label']) for p in self.summary().json()['pending_approvals']],[(self.registration(rid),label)])
         self.check(rid,book)
         self.assertEqual([(i['stage'],i['assignee_user_id']) for i in self.pending()],[('finance',finance['id'])])
         self.assertEqual([p['stage_label'] for p in self.summary().json()['pending_approvals']],['Проверка финансовым директором'])

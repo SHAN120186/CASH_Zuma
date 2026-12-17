@@ -18,25 +18,32 @@ from .services import check_payer, get, local_date, log, money, post_ledger
 from .treasury_models import PaymentSplit
 
 
+# Scope parent and child independently. The company filter refers to the
+# mapped table by name, so it needs its own SELECT for the parent request.
+PARENT = select(PaymentRequest.id, PaymentRequest.registration_number).subquery('split_parent')
+
+
 def part_query(ids):
     """Cancelled parts remain in the audit only."""
-    return select(PaymentSplit).join(
+    return select(PaymentSplit, PARENT.c.registration_number).join(
+            PARENT, PARENT.c.id == PaymentSplit.parent_request_id
+    ).join(
             PaymentRequest, PaymentRequest.id == PaymentSplit.child_request_id
     ).join(Account, Account.id == PaymentRequest.account_id).where(
             Account.currency == 'UZS', PaymentRequest.status == 'paid',
             or_(PaymentSplit.parent_request_id.in_(ids), PaymentSplit.child_request_id.in_(ids)))
 
 
-def add_part(parts, parent, child, amount):
-    parts[child] = {'parent': parent}
+def add_part(parts, parent, child, amount, parent_number):
+    parts[child] = {'parent': parent, 'number': parent_number}
     parts.setdefault(parent, {'paid': 0})['paid'] += amount
 
 
 def request_parts(s, ids):
     parts = {}
     if ids:
-        for part in s.scalars(part_query(ids)):
-            add_part(parts, part.parent_request_id, part.child_request_id, part.amount)
+        for part, number in s.execute(part_query(ids)):
+            add_part(parts, part.parent_request_id, part.child_request_id, part.amount, number)
     return parts
 
 
@@ -45,10 +52,10 @@ def part_view(r, parts):
     if not info:
         return None
     if 'parent' in info:
-        return {'parent_number': f"CF-{info['parent']:05d}"}
+        return {'parent_number': info['number'] or f"CF-{info['parent']:05d}"}
     total = info['paid'] + r.amount
     remaining = 0 if r.status == 'paid' else r.amount
-    return {'number': f'CF-{r.id:05d}', 'original': money(total),
+    return {'number': r.number, 'original': money(total),
             'paid': money(total - remaining), 'remaining': money(remaining)}
 
 
@@ -67,7 +74,7 @@ def plan_parts(s, batch, account, user, lines, previous, named):
     groups = defaultdict(list)
     for line in lines:
         if line.direction == 'out' and line.ledger_id is None:
-            for rid in request_numbers(line.purpose):
+            for rid in request_numbers(line.purpose, s):
                 if rid in named:
                     groups[rid].append(line)
     # Two equal instalments are common. A previously paid child can make the
@@ -82,7 +89,7 @@ def plan_parts(s, batch, account, user, lines, previous, named):
     blocked = _blocked_requests(s, sorted(candidates), allow_parent_parts=True)
     for line in previous + [item for item in lines if item.ledger_id]:
         if line.include_in_daily:
-            for rid in request_numbers(line.purpose) & candidates:
+            for rid in request_numbers(line.purpose, s) & candidates:
                 if not line.ledger_id or any(new.document_number == line.document_number for new in groups[rid]):
                     candidates.discard(rid)
     result = {}
@@ -96,7 +103,7 @@ def plan_parts(s, batch, account, user, lines, previous, named):
         if any(line.status != 'review' or line.uncertain or not line.include_in_daily
                or line.classification or line.request_id or line.amount <= 0
                or not line.document_number.strip() or not line.correspondent_account
-               or request_numbers(line.purpose) != {rid}
+               or request_numbers(line.purpose, s) != {rid}
                or line.correspondent_inn != req.counterparty_inn
                or line.date < local_date(req.approved_at) for line in group):
             continue
@@ -104,7 +111,7 @@ def plan_parts(s, batch, account, user, lines, previous, named):
         for line in sorted(group, key=lambda item: (item.date, item.line, item.id)):
             left -= line.amount
             result[line.id] = {'request_id': rid, 'request_version': req.version,
-                               'installment': {'number': f'CF-{rid:05d}', 'remaining': money(left),
+                               'installment': {'number': req.number, 'remaining': money(left),
                                                'count': len(group)}}
     return result
 
@@ -137,8 +144,10 @@ def post_part(s, account, user, line, shown):
         # Copy the approval snapshot. Both the original participants and the
         # inherited approval route are checked, including the normal budget gate.
         fields = {col.name: getattr(parent, col.name) for col in PaymentRequest.__table__.columns
-                  if col.name not in ('id', 'version', 'amount')}
-        target = PaymentRequest(**fields, amount=line.amount)
+                  if col.name not in ('id', 'version', 'amount', 'created_at', 'registration_number')}
+        from .request_retention import next_request_id
+        from .request_numbering import registration
+        target = PaymentRequest(**fields, amount=line.amount, id=next_request_id(s), **registration(s, account.company_id))
         before = parent.amount
         parent.amount -= line.amount
         s.add(target)
@@ -151,13 +160,13 @@ def post_part(s, account, user, line, shown):
         s.flush()
     op = SimpleNamespace(account_id=account.id, to_account_id=None, category_id=parent.category_id,
                          kind='out', amount=money(line.amount), date=line.date, counterparty=parent.counterparty,
-                         reference='BANK-' + line.fingerprint, note=f'Оплата CF-{parent.id:05d}, документ {line.document_number}',
+                         reference='BANK-' + line.fingerprint, note=f'Оплата {parent.number}, документ {line.document_number}',
                          request_id=target.id, request_version=target.version, receipt_id=None)
     entry = post_ledger(s, user, op, bank_statement_fact=True)
     line.request_id, line.ledger_id, line.status, line.reason = target.id, entry.id, 'auto_paid', ''
     if target is not parent:
         log(s, user, 'Частичная оплата по выписке', 'request', parent.id,
-            f'Операция {entry.id}, часть CF-{target.id:05d}, оплачено {money(line.amount)}, остаток {money(parent.amount)}')
+            f'Операция {entry.id}, часть {target.number}, оплачено {money(line.amount)}, остаток {money(parent.amount)}')
 
 
 def require_no_open_parts(s, req):

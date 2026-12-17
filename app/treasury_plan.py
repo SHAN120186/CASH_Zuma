@@ -24,7 +24,7 @@ from .section_access import can_edit_section
 from .security import act_as, has_role, perms_of, session_user
 from .services import (approval_stage, category_policy, check_request_version, get, local_date, log, money,
                        requires_director, round_participants)
-from .treasury import (Input, _visible, conversions_of, currency_for, is_fx, is_uzs_bank, number, rate_text, rate_value,
+from .treasury import (Input, _visible, conversions_of, currency_for, is_fx, is_uzs_bank, rate_text, rate_value,
                        treasury_view)
 from .treasury_models import RequestFxPlan
 
@@ -125,7 +125,7 @@ def uzs_json(s, user, req, account):
     from .main import hidden_bank_cards
     hidden = hidden_bank_cards(s, active)
     visible = [a for a in active if a.id not in hidden] or active
-    return {'request_id': req.id, 'number': number(req.id), 'amount': money(req.amount), 'account': account.name,
+    return {'request_id': req.id, 'number': req.number, 'amount': money(req.amount), 'account': account.name,
             'accounts': [{'id': a.id, 'name': a.name, 'currency': a.currency} for a in visible],
             'can_plan': can_plan(s, user, req, account)}
 

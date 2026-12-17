@@ -11,7 +11,7 @@ from sqlalchemy import select
 
 from .bank_statement_approved_debit import debit_predates_approval, payee_candidate
 from .bank_statement_models import BankStatementBatch, BankStatementLine
-from .bank_statement_request_number import request_numbers
+from .bank_statement_request_number import request_labels, request_numbers
 from .db import Account, PaymentRequest, unit
 from .requests_api import can_view_request
 from .section_access import can_edit_section
@@ -20,10 +20,6 @@ from .services import get, local_date, money
 
 router = APIRouter()
 MAX_ITEMS = 50
-
-
-def _number(value):
-    return f'CF-{value:05d}' if value else 'CF-?'
 
 
 @router.get('/api/requests/{id}/bank-matches')
@@ -54,14 +50,14 @@ def bank_matches(id: int, request: Request):
         for row in rows:
             if not payee_candidate(row, req, False):
                 continue
-            numbers = request_numbers(row.purpose)
+            numbers = request_numbers(row.purpose, s)
             result['items'].append({
                 'line_id': row.id, 'batch_id': row.batch_id, 'date': str(row.date),
                 'document_number': row.document_number, 'correspondent_name': row.correspondent_name,
                 'correspondent_inn': row.correspondent_inn, 'purpose': row.purpose,
                 'amount': money(row.amount), 'reason': row.reason,
                 'date_differs': row.date != req.due_date,
-                'numbers': [_number(value) for value in sorted(numbers)],
+                'numbers': sorted(request_labels(row.purpose)),
                 'number_matches': numbers == {req.id},
                 'number_conflict': bool(numbers) and numbers != {req.id},
                 'debit_predates_approval': bool(debit_predates_approval(row, req))})

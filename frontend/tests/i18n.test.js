@@ -106,6 +106,24 @@ test('compact amounts and dates follow the interface language', () => {
   } finally {setLang(previous);}
 });
 
+test('bank duplicate warnings preserve the document, operation and account in Uzbek', () => {
+  const previous = lang.value;
+  try {
+    setLang('uz');
+    const early = 'Платёжка № BX-202. Банк списал эту сумму раньше утверждения заявки — операция № 42 от 14.09.2026 на счёте «Test bank». ';
+    const message = tx(early + 'В заявке нет ИНН. Сверьте получателя по документам. Повторный расход заблокирован.');
+    for (const value of ['BX-202', '42', '14.09.2026', 'Test bank', 'STIR']) assert.ok(message.includes(value));
+    for (const translated of [
+      message,
+      tx(early + 'Сверьте получателя в «Списаниях без статьи». Для сопоставления выберите «Вернуть на проверку».'),
+      tx('Платёжка № AX-101. Это списание уже учтено выпиской — операция № 41 от 12.09.2026 на счёте «Test bank». Сверьте получателя в разделе «Заявки, уже оплаченные банком».'),
+      tx('В выписках есть несколько списаний на сумму заявки. Сверьте номер платёжки, дату и получателя. Повторный расход заблокирован.'),
+      tx('Похожее списание уже учтено выпиской раньше утверждения заявки. Связь с указанной платёжкой не подтверждена. Сверьте счёт, дату и получателя.'),
+      tx('Похожее списание уже учтено выпиской. Связь с указанной платёжкой не подтверждена. Сверьте счёт, дату и получателя.'),
+    ]) assert.doesNotMatch(translated, CYRILLIC);
+  } finally {setLang(previous);}
+});
+
 test('server patterns translate roles and nested messages but keep names users entered', () => {
   const previous = lang.value;
   try {

@@ -656,10 +656,11 @@ class BankAccountMoveTests(payment_account.PaymentAccountTests):
         """Neither the move nor «Закрыть оплаченные» closes it: the request goes back to the old bank."""
         from app import requests_api
         rid = self.request_on_the_new_bank()
+        number = self.row(rid)['number']
         october, (line_id,) = self.batch(self.old, self.day(10), self.day(6), 100_000_000,
                                          [self.line('out', 60_000, self.day(7))])
         with unit(True) as s:
-            s.get(BankStatementLine, line_id).purpose = f'Оплата по заявке CF-{rid:05d}'
+            s.get(BankStatementLine, line_id).purpose = f'Оплата по заявке {number}'
         self.batch(self.old, self.day(4), self.day(1), 99_940_000)
 
         def blocker():
@@ -670,22 +671,22 @@ class BankAccountMoveTests(payment_account.PaymentAccountTests):
 
         item = blocker()
         self.assertEqual((item['code'], item['params']['number'], item['params']['batch']),
-                         ('old_pending_request', f'CF-{rid:05d}', str(october)))
-        self.assertIn(f'по заявке CF-{rid:05d}', item['text'])
+                         ('old_pending_request', number, str(october)))
+        self.assertIn(f'по заявке {number}', item['text'])
         self.assertIn('возвращает заявку на старый банк', item['text'])
         self.assertNotIn('Закрыть оплаченные', item['text'])
         # Without the number: the same amount and payee INN after the approval.
         with unit(True) as s:
             s.get(BankStatementLine, line_id).purpose = 'Оплата поставки по договору 7/2026'
         item = blocker()
-        self.assertEqual((item['code'], item['params']['number']), ('old_pending_request', f'CF-{rid:05d}'))
+        self.assertEqual((item['code'], item['params']['number']), ('old_pending_request', number))
         # A request the mover does not see is not named.
         real = requests_api.can_view_request
         with patch.object(requests_api, 'can_view_request', lambda s, user, r: r.id != rid and real(s, user, r)):
             item = blocker()
         self.assertEqual(item['code'], 'old_pending_other_bank')
         self.assertNotIn('number', item['params'])
-        self.assertNotIn(f'CF-{rid:05d}', item['text'])
+        self.assertNotIn(number, item['text'])
         # A number of another request, or a debit before the approval, keeps the general text.
         with unit(True) as s:
             s.get(BankStatementLine, line_id).purpose = f'Оплата по заявке CF-{rid + 1000:05d}'
@@ -1568,7 +1569,7 @@ class BankAccountMoveTests(payment_account.PaymentAccountTests):
                          {1: 'income_candidate', 2: 'review', 3: 'review', 4: 'review', 5: 'review', 6: 'review'})
         day = lambda offset: f'{self.day(offset):%d.%m.%Y}'
         self.assertEqual(rows[2]['reason'], f'Это списание уже внесено вручную на «Test bank» {day(3)} по заявке '
-                         f'CF-{self.r1:05d}: строка оставлена на проверке, чтобы не учесть его дважды.')
+                         f'{self.row(self.r1)["number"]}: строка оставлена на проверке, чтобы не учесть его дважды.')
         self.assertEqual(rows[4]['reason'], f'Это поступление уже внесено вручную на «Test bank» {day(3)}: строка оставлена '
                          'на проверке, чтобы не учесть его дважды.')
         self.assertIn(f'уже внесено вручную на «Test bank» {day(2)}', rows[5]['reason'])
@@ -1584,7 +1585,7 @@ class BankAccountMoveTests(payment_account.PaymentAccountTests):
             lines = {l.line: l for l in s.scalars(select(BankStatementLine).where(BankStatementLine.batch_id == data['id']))}
             self.assertEqual(s.get(PaymentRequest, r5).status, 'approved')
         # The stored reason names the old card, not the request: only the live reason names it, to who sees it.
-        self.assertEqual(lines[2].reason, rows[2]['reason'].replace(f' по заявке CF-{self.r1:05d}', ''))
+        self.assertEqual(lines[2].reason, rows[2]['reason'].replace(f' по заявке {self.row(self.r1)["number"]}', ''))
         self.assertNotIn('CF-', lines[2].reason)
         self.assertEqual((lines[2].status, lines[2].request_id, lines[2].ledger_id), ('review', None, None))
         # Neither the repeated check nor «Закрыть оплаченные» pays the request of the new card with that line.
@@ -1810,7 +1811,7 @@ class BankAccountMoveTests(payment_account.PaymentAccountTests):
                           self.m1: (4, str(self.day(5))), self.m2: (5, str(self.day(2))), self.x1: (6, str(self.day(3))),
                           self.x2: (7, str(self.day(2))), self.x3: (8, str(self.day(1)))})
         self.assertEqual(next(item for item in links['items'] if item['ledger_id'] == self.p1)['number'],
-                         f'CF-{self.rids[0]:05d}')
+                         self.row(self.rids[0])['number'])
         self.assertEqual(review['opening_change'], {'account_id': self.new, 'account': 'Новый банк UZS', 'before': '15.00',
                                                     'after': '0.00', 'statement_id': batch_id,
                                                     'statement_date': str(self.day(5)), 'statement_opening': '0.00'})
@@ -2205,14 +2206,14 @@ class BankAccountMoveTests(payment_account.PaymentAccountTests):
         source = {**self.source(N_NEW, self.day(5), self.day(1)), 'opening_balance': '10000.00', 'closing_balance': '8800.00',
                   'debit_total': '1200.00', 'credit_total': '0.00', 'rows': [
                       self.move_bank_row(1, self.day(2), 'out', '600.00', 'PP-1', 'Supplier LLC', '301234567',
-                                         f'Оплата по заявке CF-{y:05d}'),
+                                         f'Оплата по заявке {self.row(y)["number"]}'),
                       self.move_bank_row(2, self.day(4), 'out', '600.00', 'PP-2', 'Supplier LLC', '301234567',
-                                         f'Оплата по заявке CF-{x:05d}')]}
+                                         f'Оплата по заявке {self.row(x)["number"]}')]}
         data, result = self.import_month(source)
         rows = {r['line']: r for r in data['rows']}
         self.assertEqual(rows[1]['status'], 'auto_pay_candidate', rows[1]['reason'])
         self.assertEqual((rows[2]['status'], rows[2]['reason']), ('review', f'Это списание уже внесено вручную на «Test bank» '
-                         f'{self.day(3):%d.%m.%Y} по заявке CF-{x:05d}: строка оставлена на проверке, чтобы не учесть его дважды.'))
+                         f'{self.day(3):%d.%m.%Y} по заявке {self.row(x)["number"]}: строка оставлена на проверке, чтобы не учесть его дважды.'))
         self.assertEqual(result['auto_paid'], 1)
         with unit() as s:
             self.assertEqual(s.get(PaymentRequest, y).status, 'paid')
@@ -2264,7 +2265,7 @@ class BankAccountMoveTests(payment_account.PaymentAccountTests):
                       self.move_bank_row(1, self.day(4), 'out', '600.00', 'PP-601', 'Supplier LLC', '301234567',
                                          'Оплата поставки')]}
         data, _ = self.import_month(source)
-        self.assertIn(f'по заявке CF-{self.r1:05d}', data['rows'][0]['reason'], 'the payer sees the request')
+        self.assertIn(f'по заявке {self.row(self.r1)["number"]}', data['rows'][0]['reason'], 'the payer sees the request')
         label = long_name[:39] + '…'
         stored = (f'Это списание уже внесено вручную на «{label}» {self.day(3):%d.%m.%Y}: строка оставлена на проверке, '
                   'чтобы не учесть его дважды.')

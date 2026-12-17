@@ -14,6 +14,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import inspect, or_, select
 
+from .bank_statement_request_number import request_numbers
 from .bank_statement_guard import accounted_line_ids, set_statement_reconciliation
 from .bank_statement_incoming import opening_matches
 from .bank_statement_models import BankStatementBatch, BankStatementLine
@@ -27,7 +28,6 @@ from .services import account_balance, get, log, money, post_ledger
 
 router = APIRouter()
 HISTORICAL_ACTION = 'Учтён исторический факт оплаты закрытой заявки'
-REQUEST_ID = re.compile(r'(?<![A-Za-z0-9])CF-0*([1-9][0-9]*)(?![A-Za-z0-9])', re.I)
 
 
 class HistoricalPreview(BaseModel):
@@ -163,7 +163,7 @@ def _request(s, line, batch, account, request_id):
     if (not batch.owner_inn or line.correspondent_inn == batch.owner_inn
             or line.correspondent_account in known_accounts):
         raise HTTPException(409, 'Собственный перевод нельзя учесть как оплату внешней закрытой заявки.')
-    marker = {int(value) for value in REQUEST_ID.findall(line.purpose or '')}
+    marker = request_numbers(line.purpose, s)
     if marker and marker != {req.id}:
         raise HTTPException(409, 'Номер заявки в назначении не совпадает с выбранной заявкой.')
     if s.scalar(select(Ledger.id).where(Ledger.request_id == req.id).limit(1)):
@@ -208,7 +208,7 @@ def historical_options(id: int, request: Request):
         items, blocked_reasons = [], []
         candidates = list(s.scalars(select(PaymentRequest).where(PaymentRequest.account_id == account.id,
                 PaymentRequest.status == 'cancelled', PaymentRequest.amount == line.amount).order_by(PaymentRequest.id)))
-        markers = {int(value) for value in REQUEST_ID.findall(line.purpose or '')}
+        markers = request_numbers(line.purpose, s)
         candidates.sort(key=lambda req: (req.id not in markers if markers else False,
             req.counterparty_inn != line.correspondent_inn, bool(req.counterparty_inn), req.id))
         for req in candidates:
@@ -219,7 +219,7 @@ def historical_options(id: int, request: Request):
                 # participate. Missing/mismatched INN remains a blocking guard.
                 blocked_reasons.append(str(exc.detail))
                 continue
-            items.append({'request_id': req.id, 'number': f'CF-{req.id:05d}', 'counterparty': req.counterparty,
+            items.append({'request_id': req.id, 'number': req.number, 'counterparty': req.counterparty,
                 'counterparty_inn': req.counterparty_inn, 'amount': money(req.amount), 'currency': account.currency,
                 'date': str(req.due_date), 'status': req.status, 'version': req.version,
                 'requires_counterparty_confirmation': not bool(req.counterparty_inn),

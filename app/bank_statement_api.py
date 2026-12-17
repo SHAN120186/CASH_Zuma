@@ -43,7 +43,7 @@ from .bank_statement_guard import (matching_payment_date, accounted_line_ids, se
     unreconciled_batch_ids, CREATED_BANK_STATUSES, REQUEST_PAID_BANK_STATUSES)
 from .bank_statement_interest import classify_interest, post_interest
 from .bank_statement_reprocess_payments import classify_reprocess_payments, process_reprocess_payments
-from .bank_statement_request_number import REQUEST_ID, PREDATES_APPROVAL, named_before_approval, number_matches, request_numbers
+from .bank_statement_request_number import PREDATES_APPROVAL, named_before_approval, number_matches, request_numbers
 from .bank_statement_expenses import annotate_expense_rows, sanitize_request_fields
 from .bank_statement_category_rules import annotate_budget_fallbacks, load_rules
 from .bank_statement_line_group import (NOTE as GROUP_NOTE, REPEAT_NOTE as GROUP_REPEAT_NOTE, accounted_group_line_ids, pays_inn,
@@ -54,7 +54,7 @@ from .bank_statement_cash_funding import (CANDIDATE as FUNDING_CANDIDATE, MATCHE
 router = APIRouter()
 DRAFT_REFRESH_ACTION = 'Обновлён предпросмотр банковской выписки'
 # 2.41.3: the request number a live reason of the other-card guard names only to an employee who sees the request.
-REQUEST_LABEL = re.compile(r' по заявке CF-\d+')
+REQUEST_LABEL = re.compile(r' по заявке CF-(?:[A-Z][A-Z0-9]*-[0-9]{4}-)?\d+')
 NEW_POSTING_STATUSES = {'auto_pay_candidate', 'income_candidate', 'fee_candidate', 'interest_candidate', 'outgoing_candidate'}
 LINK_POSTING_STATUSES = {'income_matched_candidate', 'fee_existing', 'interest_existing', 'other_matched_candidate', FUNDING_CANDIDATE}
 FINAL_POSTING_STATUSES = {'paid_match', 'auto_paid', 'manual_paid', 'manual_match', 'income_matched',
@@ -342,7 +342,7 @@ def _classify(s, lines, account, previous, user):
             line.status = 'review'
             line.reason = 'Поступление: требуется проверка и классификация.'
             continue
-        bank_ids = {int(x) for x in REQUEST_ID.findall(line.purpose)}
+        bank_ids = request_numbers(line.purpose, s)
         if len(bank_ids) > 1:
             line.status = 'review'; line.reason = 'В назначении указано несколько заявок.'; continue
         candidates = pairs[line.id]
@@ -1543,7 +1543,7 @@ def candidates(id: int, request: Request, draft: bool = False):
             raise HTTPException(403, 'Для сопоставления нужен доступ к заявкам и операциям.')
         line = _draft_payment_line(s, id, user) if draft else _review_line(s, id)
         items = []
-        numbers = request_numbers(line.purpose)
+        numbers = request_numbers(line.purpose, s)
         # 2.42.0: a request paid by an operation of a confirmed line group is linked to the bank already.
         _, grouped_requests = grouped_operations(s, line.account_id, 'out')
         for req in _requests(s, line.account_id).values():
@@ -1557,7 +1557,7 @@ def candidates(id: int, request: Request, draft: bool = False):
                         Ledger.kind == 'out', Ledger.account_id == line.account_id, Ledger.amount == line.amount)))
                     if req.status != 'paid' or len(entries) != 1 or entries[0].id in deleted_ledger_ids(s):
                         continue
-                items.append({'id': req.id, 'number': f'CF-{req.id:05d}', 'counterparty': req.counterparty,
+                items.append({'id': req.id, 'number': req.number, 'counterparty': req.counterparty,
                               'counterparty_inn': req.counterparty_inn, 'amount': money(req.amount),
                               'date': str(entries[0].date if draft else req.due_date), 'status': req.status, 'version': req.version,
                               'approved_after_bank': str(local_date(req.approved_at)) if debit_predates_approval(line, req) else None})
@@ -1632,7 +1632,7 @@ def match(id: int, data: MatchInput, request: Request, draft: bool = False):
             raise HTTPException(409, 'Заявка изменилась или её счёт, сумма либо ИНН не совпадают.')
         if draft and req.status != 'paid':
             raise HTTPException(409, 'В черновике можно связать только уже оплаченную заявку.')
-        numbers = request_numbers(line.purpose)
+        numbers = request_numbers(line.purpose, s)
         if numbers and numbers != {req.id}:
             raise HTTPException(409, 'В назначении указан номер другой заявки.')
         prior = s.scalar(select(BankStatementLine.id).join(BankStatementBatch,

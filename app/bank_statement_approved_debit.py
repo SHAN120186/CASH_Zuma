@@ -6,7 +6,8 @@ from fastapi import HTTPException
 from pypdf import PdfReader
 from sqlalchemy import func, or_, select
 
-from .bank_statement_historical_requests import REQUEST_ID, _conservation, _exact_source_guard, _target
+from .bank_statement_request_number import request_numbers
+from .bank_statement_historical_requests import _conservation, _exact_source_guard, _target
 from .bank_statement_models import BankStatementBatch, BankStatementLine
 from .clock import today
 from .db import Ledger, PaymentRequest, RequestDocument
@@ -92,7 +93,7 @@ def check_early_debit(s, line, req, confirmed_day, *, draft=False):
             BankStatementBatch.company_id == batch.company_id, BankStatementBatch.status.in_(('preview', 'committed')),
             BankStatementBatch.account_number == line.correspondent_account).limit(1)):
         raise HTTPException(409, 'Перевод между собственными счетами нельзя привязать к заявке на оплату.')
-    markers = {int(value) for value in REQUEST_ID.findall(line.purpose)}
+    markers = request_numbers(line.purpose, s)
     if markers and markers != {req.id}:
         raise HTTPException(409, 'В платёжке указан другой номер заявки.')
     if not markers:

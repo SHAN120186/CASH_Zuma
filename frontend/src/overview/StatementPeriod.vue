@@ -34,7 +34,7 @@ const records = computed(() => {
 });
 const ready = computed(() => !!account.value && (source.value === 'file' ? !!file.value : saved.value.some(s => String(s.id) === source.value)));
 const money = val => formatCents(toCents(val), props.currency);
-const number = id => 'CF-' + String(id).padStart(5, '0');
+const number = id => data.value?.request_numbers?.[id] ?? 'CF-' + String(id).padStart(5, '0');
 function reference(value) {
   const ref = String(value ?? '').trim();
   return ref && !/^0+$/.test(ref) ? ref : null;

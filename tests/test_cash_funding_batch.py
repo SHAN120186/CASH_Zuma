@@ -315,7 +315,7 @@ class CashFundingBatchTests(CashFundingTests):
             statement=self.client.get('/api/bot/v1/group-statement-reconciliation',auth=bot,
                 params={'chat_id':group,'report_date':str(yesterday)})
             self.assertEqual(statement.status_code,200,statement.text)
-        source=f'CF-{self.parent:05d}';child=f'CF-{self.children[0]:05d}'
+        source=self.row(self.parent)['number'];child=self.row(self.children[0])['number']
         for rows in (daily.json()['open_requests'],statement.json()['unpaid_requests']):
             numbers={row['number'] for row in rows};self.assertNotIn(source,numbers);self.assertIn(child,numbers)
 

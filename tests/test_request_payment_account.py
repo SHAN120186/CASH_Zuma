@@ -353,7 +353,7 @@ class PaymentAccountTests(treasury.TreasuryTests):
         self.assertIn('в валюту', review['blocked'][0]['reasons'][0])
         self.assertEqual(review['total'], '1300.00')
         self.assertEqual((review['funds']['before']['reserved'], review['funds']['after']['reserved']), ('0.00', '1300.00'))
-        self.assertEqual(review['eligible'][0]['number'], f'CF-{first:05d}')
+        self.assertEqual(review['eligible'][0]['number'], self.card(first)['number'])
 
         self.assertEqual(self.commit('0' * 64).status_code, 409)
         # Одна заявка изменилась после предпросмотра: не переносится ни одна.

@@ -242,23 +242,23 @@ class RequestLinkTests(AutoBankIntegrationTests):
         preview = self.links(batch)
         self.assertEqual(preview['rows'], [], 'nothing pairs on amount and INN on this account')
         with unit(True) as s:
-            s.get(BankStatementLine, line_id).purpose = f'Synthetic goods purchase CF-{wrong_inn:05d}'
+            s.get(BankStatementLine, line_id).purpose = f'Synthetic goods purchase {s.get(PaymentRequest, wrong_inn).number}'
         row = next(row for row in self.links(batch)['rows'] if row['request_id'] == wrong_inn)
         self.assertEqual((row['status'], row['reason']), ('blocked', 'ИНН получателя заявки не совпадает с выпиской.'))
         with unit(True) as s:
-            s.get(BankStatementLine, line_id).purpose = f'Synthetic goods purchase CF-{wrong_amount:05d}'
+            s.get(BankStatementLine, line_id).purpose = f'Synthetic goods purchase {s.get(PaymentRequest, wrong_amount).number}'
         row = next(row for row in self.links(batch)['rows'] if row['request_id'] == wrong_amount)
         self.assertEqual((row['status'], row['reason']), ('blocked', 'Сумма заявки не совпадает со списанием.'))
         rid = self.approved_request()
         with unit(True) as s:
-            s.get(BankStatementLine, line_id).purpose = f'Synthetic goods purchase CF-{wrong_amount:05d}'
+            s.get(BankStatementLine, line_id).purpose = f'Synthetic goods purchase {s.get(PaymentRequest, wrong_amount).number}'
         preview = self.links(batch)
         row = next(row for row in preview['rows'] if row['request_id'] == rid)
         self.assertEqual((row['status'], row['reason']), ('blocked', 'Номер заявки в назначении не совпадает.'))
         self.assertEqual(preview['ready_count'], 0)
         self.assertEqual(self.link(batch, preview, line_ids=[line_id]).status_code, 409)
         with unit(True) as s:
-            s.get(BankStatementLine, line_id).purpose = f'Synthetic goods purchase CF-{rid:05d}'
+            s.get(BankStatementLine, line_id).purpose = f'Synthetic goods purchase {s.get(PaymentRequest, rid).number}'
         preview = self.links(batch)
         self.assertEqual([(row['request_id'], row['status']) for row in preview['rows'] if row['status'] == 'ready'], [(rid, 'ready')])
         with unit() as s:

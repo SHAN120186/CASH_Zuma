@@ -194,7 +194,7 @@ def day_start(s, account, day):
 
 
 def request_number(r):
-    return f'CF-{r.id:05d}'
+    return r.number
 
 
 def bot_account_kind(kind):

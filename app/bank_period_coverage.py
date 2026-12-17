@@ -58,11 +58,13 @@ def uncovered_payments(request: Request, account_id: int, date_from: date, date_
         if covered:
             query = query.where(Ledger.date.not_in(covered))
         deleted = deleted_ledger_ids(s)
+        visible = [(entry, req) for entry, req in s.execute(query.order_by(Ledger.date, Ledger.id))
+                   if entry.id not in deleted and can_view_request(s, user, req)]
         rows = [{'request_id': req.id, 'date': str(entry.date), 'document_number': entry.reference,
                  'amount': money(entry.amount), 'counterparty': req.counterparty}
-                for entry, req in s.execute(query.order_by(Ledger.date, Ledger.id))
-                if entry.id not in deleted and can_view_request(s, user, req)]
+                for entry, req in visible]
         if revision(s) != stamp:
             raise HTTPException(409, 'Данные изменились во время сверки. Обновите список оплат.')
         return {'account': {'id': account.id, 'name': account.name, 'currency': account.currency},
+                'request_numbers': {str(req.id): req.number for _, req in visible},
                 'date_from': date_from, 'date_to': date_to, 'rows': rows}

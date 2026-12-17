@@ -4,6 +4,12 @@
 // stages, states, document kinds), audit action names and business-plan diagnostics.
 // Telegram bot messages, Excel/PDF/Word contents and parsing keywords are not translated.
 export default {
+  'Укажите один номер заявки.': 'Bitta ariza raqamini kiriting.',
+  'В выписках есть несколько списаний на сумму заявки. Сверьте номер платёжки, дату и получателя. Повторный расход заблокирован.': 'Ko‘chirmalarda ariza summasiga teng bir nechta chiqim bor. To‘lov hujjati raqami, sana va oluvchini tekshiring. Takroriy chiqim bloklandi.',
+  'Похожее списание уже учтено выпиской. Связь с указанной платёжкой не подтверждена. Сверьте счёт, дату и получателя.': 'O‘xshash chiqim ko‘chirma bo‘yicha allaqachon hisobga olingan. Ko‘rsatilgan to‘lov hujjati bilan bog‘liqligi tasdiqlanmagan. Hisob, sana va oluvchini tekshiring.',
+  'Похожее списание уже учтено выпиской раньше утверждения заявки. Связь с указанной платёжкой не подтверждена. Сверьте счёт, дату и получателя.': 'Ariza tasdiqlanishidan oldin o‘xshash chiqim ko‘chirma bo‘yicha hisobga olingan. Ko‘rsatilgan to‘lov hujjati bilan bog‘liqligi tasdiqlanmagan. Hisob, sana va oluvchini tekshiring.',
+  'В заявке нет ИНН. Сверьте получателя по документам. Повторный расход заблокирован.': 'Arizada STIR yo‘q. Oluvchini hujjatlar bo‘yicha tekshiring. Takroriy chiqim bloklandi.',
+  'Сверьте получателя в «Списаниях без статьи». Для сопоставления выберите «Вернуть на проверку».': 'Oluvchini «Moddasi belgilanmagan chiqimlar» bo‘limida tekshiring. Moslashtirish uchun «Tekshiruvga qaytarish»ni tanlang.',
   "Файл охватывает ранее проведённую выписку. Сначала проверьте объединение.": "Fayl avval o‘tkazilgan ko‘chirmani qamrab oladi. Avval birlashtirishni tekshiring.",
   "Остаток нового файла на начало проведённой выписки не совпадает с её начальным остатком.": "Yangi fayldagi qoldiq o‘tkazilgan ko‘chirmaning boshlang‘ich qoldig‘iga mos kelmaydi.",
   "В новом файле есть дополнительный повтор ранее учтённой строки. Требуется проверка.": "Yangi faylda avval hisobga olingan qator yana takrorlangan. Tekshirish kerak.",
@@ -906,6 +912,9 @@ const BUDGET_UZ = '$1 uchun modda byudjeti tasdiqlangan miqdordan $2 $3 ga oshib
 const anchored = source => new RegExp('^' + source + '$');
 
 export const patterns = [
+  [/^Платёжка № (.{1,160})\. ((?:Банк списал эту сумму раньше утверждения заявки|Это списание уже учтено выпиской) — операция № .+)$/, 'To‘lov hujjati № $1. $2', [2]],
+  [/^Банк списал эту сумму раньше утверждения заявки — операция № (\d+) от (\S+) на счёте «(.+)»\. ((?:В заявке нет ИНН|Сверьте получателя в «Списаниях без статьи»)\..+)$/, 'Bank bu summani ariza tasdiqlanishidan oldin yechgan. «$3» hisobidagi $2 sanali $1-sonli operatsiya. $4', [4]],
+  [/^Это списание уже учтено выпиской — операция № (\d+) от (\S+) на счёте «(.+)»\. Сверьте получателя в разделе «Заявки, уже оплаченные банком»\.$/, 'Bu chiqim ko‘chirma bo‘yicha allaqachon hisobga olingan. «$3» hisobidagi $2 sanali $1-sonli operatsiya. Oluvchini «Bank allaqachon to‘lagan arizalar» bo‘limida tekshiring.'],
   [/^Бизнес-план (.+) · исходная модель 36 месяцев$/, '$1 biznes-rejasi · 36 oylik manba model'],
   [/^Бюджет статьи на (\S+) превышен: перенос на этот месяц без нового согласования невозможен\. Пересмотрите бюджет, либо плательщик возвращает заявку финансовому директору и она утверждается заново с новой датой\.$/,
     '$1 uchun modda byudjeti oshib ketgan: bu oyga qayta kelishuvsiz koʻchirib boʻlmaydi. Byudjetni qayta koʻring yoki toʻlovchi arizani moliya direktoriga qaytaradi va u yangi sana bilan qayta tasdiqlanadi.'],

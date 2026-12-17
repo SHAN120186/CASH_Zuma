@@ -5,19 +5,17 @@ amount.  The caller must re-run it under ``unit(True)`` following an explicit
 statement confirmation, and must reconcile the statement's closing balance.
 """
 from collections import Counter
-import re
 
 from fastapi import HTTPException
 from sqlalchemy import select
 
+from .bank_statement_request_number import REQUEST_ID as REQUEST_NUMBER
 from .bank_statement_fees import SWIFT_COMMISSION
 from .bank_statement_models import BankStatementBatch, BankStatementLine
 from .db import Ledger, Receipt
 from .security import perms_of
 from .section_access import can_edit_section
 from .services import deleted_ledger_ids, log
-
-REQUEST_NUMBER = re.compile(r'(?<![A-Za-z0-9])CF-0*[1-9][0-9]*(?![A-Za-z0-9])', re.I)
 
 
 def _name(value):

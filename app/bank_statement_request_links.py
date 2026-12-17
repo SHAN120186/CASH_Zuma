@@ -17,7 +17,8 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from sqlalchemy import String, cast, or_, select
 
-from .bank_statement_api import REQUEST_ID, _can_read_requests, _ledger_edit_token
+from .bank_statement_request_number import request_numbers
+from .bank_statement_api import _can_read_requests, _ledger_edit_token
 from .bank_statement_guard import accounted_line_ids
 from .bank_statement_line_group import payee_inns, pays_inn
 from .bank_statement_models import BankStatementBatch, BankStatementLine
@@ -73,10 +74,6 @@ def can_unlink(user):
         return False
     acting = getattr(user, '_acting', {}) or {}
     return company_role(user) in ('finance', 'director') or bool({'finance', 'director'} & set(acting))
-
-
-def _number(request_id):
-    return f'CF-{request_id:05d}'
 
 
 def _batch(s, batch_id):
@@ -149,11 +146,7 @@ def _blocked_requests(s, ids, *, allow_parent_parts=False):
     return blocked
 
 
-def _request_ids(line):
-    return {int(value) for value in REQUEST_ID.findall(line.purpose or '')}
-
-
-def _strict_counts(lines, requests):
+def _strict_counts(s, lines, requests):
     """How many strict pairs (amount, INN and any request number agree) each side has.
 
     These pairs decide one-to-one uniqueness. Requests are indexed by amount
@@ -168,7 +161,7 @@ def _strict_counts(lines, requests):
         numbers = None
         # 2.44.0: a payment through the treasury is addressed to the payee named in its purpose.
         for req in [req for inn in sorted(payee_inns(line)) for req in index.get((line.amount, inn), ())]:
-            numbers = _request_ids(line) if numbers is None else numbers
+            numbers = request_numbers(line.purpose, s) if numbers is None else numbers
             if not numbers or numbers == {req.id}:
                 per_line[line.id] += 1
                 per_request[req.id] += 1
@@ -221,14 +214,14 @@ def _candidates(s, user, batch, account, ctx=None):
         requests, visible = ctx['requests'].get(account.id, []), ctx['visible']
     pairs = []
     for line, entry in offered:
-        numbers = _request_ids(line)
+        numbers = request_numbers(line.purpose, s)
         for req in requests:
             if req.id in visible and ((req.amount == line.amount and pays_inn(line, req.counterparty_inn))
                                       or req.id in numbers):
                 pairs.append((line, entry, req))
     if not pairs:
         return []
-    per_line, _ = _strict_counts([line for line, _ in offered], requests)
+    per_line, _ = _strict_counts(s, [line for line, _ in offered], requests)
     if ctx is None:
         others = list(s.scalars(select(BankStatementLine).join(BankStatementBatch,
             BankStatementBatch.id == BankStatementLine.batch_id).where(
@@ -239,7 +232,7 @@ def _candidates(s, user, batch, account, ctx=None):
     else:
         others = ctx['others'].get(account.id, [])
     paired = {req.id: req for _, _, req in pairs}
-    _, per_request = _strict_counts(others, paired.values())
+    _, per_request = _strict_counts(s, others, paired.values())
     if ctx is None:
         blocked = _blocked_requests(s, list(paired))
         unknown = unallocated_id(s, 'out')
@@ -255,7 +248,7 @@ def _candidates(s, user, batch, account, ctx=None):
         blocked, unknown, names, payer = ctx['blocked'], ctx['unknown'], ctx['names'], ctx['payer']
     rows = []
     for line, entry, req in pairs:
-        numbers = _request_ids(line)
+        numbers = request_numbers(line.purpose, s)
         reason = ''
         if len(numbers) > 1:
             reason = 'В назначении указано несколько заявок.'
@@ -279,7 +272,7 @@ def _candidates(s, user, batch, account, ctx=None):
             reason = MANY_DEBITS
         elif req.id in payer:
             reason = payer[req.id]
-        rows.append({'line_id': line.id, 'ledger_id': entry.id, 'request_id': req.id, 'number': _number(req.id),
+        rows.append({'line_id': line.id, 'ledger_id': entry.id, 'request_id': req.id, 'number': req.number,
             'request_version': req.version, 'date': str(line.date), 'document_number': line.document_number,
             'counterparty': line.correspondent_name, 'counterparty_inn': line.correspondent_inn,
             'request_counterparty': req.counterparty, 'request_inn': req.counterparty_inn,
@@ -320,7 +313,7 @@ def _linked(s, user, batch, account):
         if (not entry or not req or detail.get('request_id') != req.id or detail.get('ledger_id') != entry.id
                 or entry.request_id != req.id or req.status != 'paid' or not can_view_request(s, user, req)):
             continue
-        rows.append({'line_id': line.id, 'ledger_id': entry.id, 'request_id': req.id, 'number': _number(req.id),
+        rows.append({'line_id': line.id, 'ledger_id': entry.id, 'request_id': req.id, 'number': req.number,
             'request_version': req.version, 'date': str(line.date), 'document_number': line.document_number,
             'counterparty': line.correspondent_name, 'counterparty_inn': line.correspondent_inn,
             'request_counterparty': req.counterparty, 'amount': money(line.amount),

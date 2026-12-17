@@ -79,10 +79,12 @@ def _binding(s, account, source):
     return 'owner_only'
 
 
-def _request_references(row):
+def _request_references(s, row):
     # CF identifiers and bank order numbers are independent namespaces.
-    return {int(digits) for field in ('purpose', 'document_number') for digits in CF_REFERENCE.findall(row[field])
-            if len(digits) <= 18}
+    from .bank_statement_request_number import request_numbers
+    # Keep support for historical spellings (Cyrillic С, spaces and typographic dashes).
+    return set().union(*(request_numbers(CF_REFERENCE.sub(r'CF-\1', row[field]), s)
+                         for field in ('purpose', 'document_number')))
 
 
 def _active_requests(s, user, account, source, start, end):
@@ -93,7 +95,7 @@ def _active_requests(s, user, account, source, start, end):
     last = date.fromordinal(min(date.max.toordinal(), end.toordinal() + 31))
     outgoing = [row for row in source['rows'] if row['direction'] == 'out']
     amounts = {_minor(row['amount']) for row in outgoing}
-    references = {rid for row in outgoing for rid in _request_references(row)}
+    references = {rid for row in outgoing for rid in _request_references(s, row)}
     # Saved sources can explicitly link a payment outside the date window even
     # when the bank and treasury use entirely different document numbers.
     references.update(row['request_id'] for row in outgoing if row.get('request_id'))
@@ -208,7 +210,7 @@ def _eligible_parts(row, members, requests, facts, order_counts, claimed, cf_ids
     return parts
 
 
-def _comparison_rows(source, requests, facts, evidence, parts_by_order, draft_id):
+def _comparison_rows(s, source, requests, facts, evidence, parts_by_order, draft_id):
     by_payee, by_name, by_document = _indexes(requests, facts)
     request_contracts = {rid: _contract_number(req.purpose) for rid, req in requests.items()}
     stored, active_lines, claimed_ledgers = evidence
@@ -226,7 +228,7 @@ def _comparison_rows(source, requests, facts, evidence, parts_by_order, draft_id
         if row['direction'] == 'out':
             fingerprint = _fingerprint(source['account_number'], row)
             old = stored.get(fingerprint, [])
-            cf_ids = _request_references(row)
+            cf_ids = _request_references(s, row)
             ids = cf_ids.intersection(requests)
             same_payee = set(by_payee.get((amount, row['correspondent_inn']), ()))
             name = _payee_name(row['correspondent_name'])
@@ -388,7 +390,7 @@ def _report(s, user, account, source, binding, draft_id=None):
     relevant_ledgers = {facts[rid].id for members in parts.values() for rid in members}
     relevant_ledgers.update(row['ledger_id'] for row in source['rows'] if row.get('ledger_id'))
     evidence = _stored_evidence(s, account, source, start, end, relevant_ledgers, draft_id)
-    rows, matched, possible = _comparison_rows(source, requests, facts, evidence, parts, draft_id)
+    rows, matched, possible = _comparison_rows(s, source, requests, facts, evidence, parts, draft_id)
     unmatched = [{'request_id': rid, 'document_number': fact.reference, 'amount': money(fact.amount),
                   'date': str(fact.date), 'counterparty': requests[rid].counterparty,
                   'status': 'candidate' if rid in possible else 'app_only'}
@@ -407,6 +409,8 @@ def _report(s, user, account, source, binding, draft_id=None):
                      'closing_balance': money(last['closing']) if last else None,
                      'opening_difference': money(_minor(source['opening_balance']) - first['opening']) if first else None,
                      'closing_difference': money(_minor(source['closing_balance']) - last['closing']) if last else None},
+            'request_numbers': {str(rid): requests[rid].number for rid in
+                                ({i for row in rows for i in row['request_ids']} | {row['request_id'] for row in unmatched})},
             'rows': rows, 'unmatched_payments': unmatched, 'days': days}
 
 

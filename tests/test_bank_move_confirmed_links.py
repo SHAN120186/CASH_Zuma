@@ -251,7 +251,7 @@ class ConfirmedLinkTests(move.BankAccountMoveTests):
                       next(item['text'] for item in alone['blockers'] if item['code'] == 'confirmed_link_flag'))
         # A purpose naming another request's CF number is never someone else's payment.
         with unit(True) as s:
-            s.get(BankStatementLine, n[7]).purpose = f'Оплата по заявке CF-{self.r["a1"]:05d}'
+            s.get(BankStatementLine, n[7]).purpose = f'Оплата по заявке {s.get(PaymentRequest, self.r["a1"]).number}'
         named = self.checked(**self.everything(links=[{'ledger_ids': [p['t3']], 'line_ids': [n[7]]}]))
         self.assertTrue(any('номер другой заявки' in item['text'] for item in named['blockers']))
 

@@ -317,10 +317,12 @@ class PeriodComparisonTests(BankStatementTests):
         out = exact.json()
         self.assertEqual((out['rows'][0]['status'], out['rows'][0]['request_ids']), ('matched', [rid]))
         self.assertEqual(out['unmatched_payments'], [])
+        self.assertEqual(out['request_numbers'], {str(rid): self.row(rid)['number']})
         self.assertEqual(out['site'], {'opening_balance': '1000000.00', 'closing_balance': '999400.00',
             'opening_difference': '-999000.00', 'closing_difference': '-999000.00'})
         missing = self.compare(self.statement([self.bank_row('071', inn='300000999')])).json()
         self.assertEqual(missing['rows'][0]['status'], 'bank_only')
+        self.assertEqual(missing['request_numbers'], out['request_numbers'])
         self.assertEqual([(r['request_id'], r['status']) for r in missing['unmatched_payments']], [(rid, 'app_only')])
         self.assertEqual(counts, self.counts())
 

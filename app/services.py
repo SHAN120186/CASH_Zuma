@@ -579,17 +579,17 @@ def request_list_evidence(s,requests):
     if paid:
         queries.append(select(literal('payment'),Ledger.id,literal('request'),cast(Ledger.request_id,String),
             literal(''),literal(None),literal(None),cast(Ledger.date,String)).where(Ledger.request_id.in_(paid)))
-    from .bank_statement_installments import add_part,part_query
+    from .bank_statement_installments import add_part,part_query,PARENT
     from .treasury_models import PaymentSplit
     queries.append(part_query(ids).with_only_columns(
-        literal('part'),PaymentSplit.child_request_id,literal('request'),cast(PaymentSplit.parent_request_id,String),
+        literal('part'),PaymentSplit.child_request_id,PARENT.c.registration_number,cast(PaymentSplit.parent_request_id,String),
         literal(''),literal(None),literal(None),cast(PaymentSplit.amount,String),maintain_column_froms=True))
     documents=[];journal=[];paid_dates={};parts={}
     for kind,identity,entity,entity_id,action,user_id,created_at,detail in s.execute(union_all(*queries)):
         if kind=='document':
             documents.append(SimpleNamespace(id=identity,request_id=int(entity_id),kind=action,active=True))
         elif kind=='payment':paid_dates.setdefault(int(entity_id),date.fromisoformat(detail))
-        elif kind=='part':add_part(parts,int(entity_id),identity,int(detail))
+        elif kind=='part':add_part(parts,int(entity_id),identity,int(detail),entity)
         else:journal.append(SimpleNamespace(id=identity,entity=entity,entity_id=entity_id,action=action,
             user_id=user_id,created_at=created_at,detail=detail))
     return documents,journal,paid_dates,parts
@@ -787,7 +787,7 @@ def request_json(s,r,accounts=None,categories=None,users=None,batch=None):
     card_base=batch_budget_state(batch,r,a,0,exclude_request=r.id) if batch is not None else None
     from .bank_statement_installments import request_parts,part_view
     parts = batch.get('parts',{}) if batch is not None else request_parts(s,[r.id])
-    return {'id':r.id,'number':f'CF-{r.id:05d}','creator_id':r.creator_id,'category_id':c.id,'category':c.name,
+    return {'id':r.id,'number':r.number,'creator_id':r.creator_id,'category_id':c.id,'category':c.name,
             'installment':part_view(r,parts),
             'cash_funding':funding_json(s,funding,accounts=batch['accounts'] if batch else None,categories=batch['categories'] if batch else None),
             'account_id':a.id,'account':a.name,'account_kind':a.kind,'channel':a.kind,'currency':a.currency,'company_id':a.company_id,
@@ -851,7 +851,7 @@ def post_ledger(s,u,data,*,bank_statement_fact=False,bank_statement_import=False
             # 2.40.0: списание по этой заявке уже учтено выпиской — его привязывают, а не платят второй раз.
             # Проверка идёт после прав плательщика: посторонний не узнаёт о журнале банка.
             from .payment_guards import refuse_posted_statement_debit
-            refuse_posted_statement_debit(s,req)
+            refuse_posted_statement_debit(s,req,user=u,reference=data.reference,fact_date=data.date)
         # Manual payment is independent of statement review; approval, actual
         # funds and duplicate-payment checks below remain authoritative.
     if data.date>today():raise HTTPException(422,'Будущий платёж — это заявка или ожидаемое поступление, а не факт.')
@@ -976,7 +976,7 @@ def post_ledger(s,u,data,*,bank_statement_fact=False,bank_statement_import=False
     if target:validate_running_balance(s,target)
     if req:req.status='paid'
     if rec:rec.status='received'
-    log(s,u,'Фактическая операция','ledger',t.id,f'{kind}: {money(n)} {a.currency}; документ: {data.reference}'+(f'; заявка CF-{req.id:05d}' if req else ''))
+    log(s,u,'Фактическая операция','ledger',t.id,f'{kind}: {money(n)} {a.currency}; документ: {data.reference}'+(f'; заявка {req.number}' if req else ''))
     if req:log(s,u,'Оплата заявки','request',req.id,f'операция {t.id}; {money(n)} {a.currency}; документ: {data.reference}')
     if manual:
         # 2.44.0: ручная операция внутри периода подтверждённой выписки меняет остаток по учёту на её конец: отметка

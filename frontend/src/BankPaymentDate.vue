@@ -6,12 +6,18 @@ import {formatCents, formatShortDate, toCents} from './overview/format.js';
 const props = defineProps({api: {type: Function, required: true}, batchId: {type: Number, required: true}});
 const emit = defineEmits(['corrected']);
 const doc = ref(''), number = ref(''), pending = ref(false), proof = ref(null), error = ref('');
-const requestId = computed(() => Number(/^(?:CF-)?(\d+)$/i.exec(number.value.trim())?.[1] || 0));
+const requestKey = computed(() => {
+  const value = number.value.trim().toUpperCase();
+  if (/^CF-(?:[A-Z][A-Z0-9]*-\d{4}-\d{5,19}|0*[1-9]\d*)$/.test(value) && value.length <= 64)
+    return {request_number:value};
+  const id = /^\d+$/.test(value) ? Number(value) : 0;
+  return Number.isSafeInteger(id) && id > 0 ? {request_id:id} : null;
+});
 watch([doc, number], () => {proof.value = null; error.value = '';});
 async function submit(confirm) {
-  if (pending.value || !requestId.value || !doc.value.trim() || (confirm && !proof.value)) return;
+  if (pending.value || !requestKey.value || !doc.value.trim() || (confirm && !proof.value)) return;
   pending.value = true; error.value = '';
-  const params = {request_id: requestId.value, document_number: doc.value.trim()};
+  const params = {...requestKey.value, document_number: doc.value.trim()};
   if (confirm) params.expected = proof.value.expected;
   try {
     const result = await props.api('/api/bank-statements/' + props.batchId + '/payment-date/' + (confirm ? 'confirm' : 'preview'),
@@ -29,7 +35,7 @@ async function submit(confirm) {
     <fieldset :disabled="pending">
       <label>{{tx('Номер платёжки банка')}}<input v-model="doc" type="text"></label>
       <label>{{tx('Номер заявки')}}<input v-model="number" type="text" placeholder="CF-…"></label>
-      <button type="button" class="secondary" :disabled="!requestId || !doc.trim()" @click="submit(false)">{{tx('Проверить дату оплаты')}}</button>
+      <button type="button" class="secondary" :disabled="!requestKey || !doc.trim()" @click="submit(false)">{{tx('Проверить дату оплаты')}}</button>
       <p v-if="error" class="error" role="alert">{{tx(error)}}</p>
       <template v-if="proof">
         <p>{{proof.payee}} · {{formatCents(toCents(proof.amount),proof.currency)}} {{proof.currency}} · {{tx('ИНН')}} {{proof.bank_inn}}</p>

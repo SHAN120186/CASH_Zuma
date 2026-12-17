@@ -45,7 +45,7 @@ class HistoricalRequestTests(base.SiteTests):
             line = BankStatementLine(company_id=self.company, batch_id=batch.id, account_id=self.acc, line=6,
                 date=day, direction='out', amount=10000, document_number='SYN-HISTORY', correspondent_mfo='00014',
                 correspondent_account='20200000000000000002', correspondent_name='Supplier', correspondent_inn='300000002',
-                purpose=f'Synthetic bank fact CF-{self.rid:05d}', fingerprint='b'*64, occurrence=1,
+                purpose=f'Synthetic bank fact {req.number}', fingerprint='b'*64, occurrence=1,
                 status='review', reason='Closed request needs explicit bank fact', include_in_daily=True, uncertain=False)
             s.add(line); s.flush(); self.lid, self.bid = line.id, batch.id
             s.info['company_id'] = self.company

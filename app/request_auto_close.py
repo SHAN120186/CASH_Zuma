@@ -123,7 +123,7 @@ def _pair(s, req, account):
         entry = None
     else:
         return None
-    numbers = request_numbers(line.purpose)
+    numbers = request_numbers(line.purpose, s)
     if numbers and numbers != {req.id}:
         return None
     early = line.date < local_date(req.approved_at)
@@ -189,7 +189,7 @@ def auto_close_by_statement(s, user, req):
     account = s.get(Account, req.account_id)
     if account is None or account.kind != 'bank' or account.archived:
         return None
-    from .bank_statement_request_links import _blocked_requests, _link_one, _number
+    from .bank_statement_request_links import _blocked_requests, _link_one
     pair = _pair(s, req, account)
     if pair is None or _blocked_requests(s, [req.id]).get(req.id):
         return None
@@ -199,7 +199,7 @@ def auto_close_by_statement(s, user, req):
         with s.begin_nested():
             if entry is not None:
                 _link_one(s, user, {'request_id': req.id, 'ledger_id': entry.id, 'line_id': line.id,
-                                    'request_version': req.version, 'number': _number(req.id)},
+                                    'request_version': req.version, 'number': req.number},
                           batch, account, REASON, {'auto_on_approval': True, **evidence})
             else:
                 entry = _post(s, user, req, line, batch, account)
