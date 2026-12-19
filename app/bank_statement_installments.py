@@ -18,13 +18,17 @@ from .services import check_payer, get, local_date, log, money, post_ledger
 from .treasury_models import PaymentSplit
 
 
-def part_query(ids):
+def paid_parts_query():
     """Cancelled parts remain in the audit only."""
     return select(PaymentSplit).join(
             PaymentRequest, PaymentRequest.id == PaymentSplit.child_request_id
     ).join(Account, Account.id == PaymentRequest.account_id).where(
-            Account.currency == 'UZS', PaymentRequest.status == 'paid',
-            or_(PaymentSplit.parent_request_id.in_(ids), PaymentSplit.child_request_id.in_(ids)))
+            Account.currency == 'UZS', PaymentRequest.status == 'paid')
+
+
+def part_query(ids):
+    return paid_parts_query().where(
+        or_(PaymentSplit.parent_request_id.in_(ids), PaymentSplit.child_request_id.in_(ids)))
 
 
 def add_part(parts, parent, child, amount):

@@ -605,15 +605,35 @@ def save_reserve(data:ReserveIn,request:Request):
         if not row:row=Setting(key=key);s.add(row)
         row.value=str(n);log(s,u,'Изменён минимальный резерв','setting',key,money(n));return {'ok':True}
 
+def request_amount_filter(value: str) -> int | None:
+    """Parse the displayed amount exactly, including pasted groups of thousands."""
+    value=value.strip().replace('\u00a0',' ').replace('\u202f',' ')
+    if not value:
+        return None
+    message='Введите сумму от 0 до 100 трлн, не более двух знаков после запятой.'
+    if not re.fullmatch(r'(?:[0-9]+|[0-9]{1,3}(?: [0-9]{3})+)(?:[.,][0-9]{1,2})?',value):
+        raise HTTPException(422,message)
+    try:
+        return amount(value.replace(' ','').replace(',','.'),allow_zero=True)
+    except HTTPException as exc:
+        if exc.status_code!=422:
+            raise
+        raise HTTPException(422,message) from exc
+
+
 @app.get('/api/requests')
 @retry_requests_read
-def requests_list(request:Request,date_from:Optional[date]=None,date_to:Optional[date]=None,currency:Optional[Literal['UZS','USD','EUR']]=None,q:str='',state:str='',page:int=Query(1,ge=1),page_size:int=Query(10,ge=1,le=100),paginated:bool=False,archive:Literal['all','active','archived']='all'):
+def requests_list(request:Request,date_from:Optional[date]=None,date_to:Optional[date]=None,
+                  currency:Optional[Literal['UZS','USD','EUR']]=None,q:str='',state:str='',
+                  page:int=Query(1,ge=1),page_size:int=Query(10,ge=1,le=100),paginated:bool=False,
+                  archive:Literal['all','active','archived']='all',amount_filter:str=Query('',alias='amount')):
     with unit() as s:
         u,_=session_user(s,request)
         perms=perms_of(u);channels=payment_channels(perms);checker='request_check' in perms
         if not ({'request','view'} & perms or channels or checker):raise HTTPException(403,'Недостаточно прав для просмотра заявок.')
         if date_from and date_to and date_from>date_to:raise HTTPException(422,'Начало периода позже окончания.')
         from .request_payment_account import HIDDEN_CARD_KEY
+        from .treasury_models import PaymentSplit
         query=request_reference_query(department_key=setting_key(s,'departments'),hidden_card_key=setting_key(s,HIDDEN_CARD_KEY)).where(PaymentRequest.status!='deleted')
         if 'view' not in perms:
             # Граница та же, что у карточки заявки: свои заявки, заявки к оплате своего канала
@@ -629,7 +649,6 @@ def requests_list(request:Request,date_from:Optional[date]=None,date_to:Optional
         if archive!='all':
             # Show the business request once. Individual bank legs remain
             # accessible from the ledger and the original request history.
-            from .treasury_models import PaymentSplit
             query=query.where(or_(Account.currency!='UZS',
                                   PaymentRequest.id.not_in(select(PaymentSplit.child_request_id))))
             cutoff=now()-timedelta(days=1)
@@ -654,6 +673,20 @@ def requests_list(request:Request,date_from:Optional[date]=None,date_to:Optional
         if date_from:query=query.where(PaymentRequest.due_date>=date_from)
         if date_to:query=query.where(PaymentRequest.due_date<=date_to)
         if state:query=query.where(PaymentRequest.status==state)
+        target=request_amount_filter(amount_filter)
+        if target is not None:
+            shown=PaymentRequest.amount
+            if archive!='active' and state in ('','paid') and currency in (None,'UZS'):
+                # The list shows the remaining amount until final payment, then the
+                # original total. Match the same live UZS parts as part_view.
+                from .bank_statement_installments import paid_parts_query
+                parts=(paid_parts_query().with_only_columns(
+                           PaymentSplit.parent_request_id,func.sum(PaymentSplit.amount).label('paid'))
+                       .where(PaymentSplit.company_id==s.info['company_id'])
+                       .group_by(PaymentSplit.parent_request_id).subquery())
+                query=query.outerjoin(parts,and_(PaymentRequest.status=='paid',PaymentRequest.id==parts.c.parent_request_id))
+                shown=shown+func.coalesce(parts.c.paid,0)
+            query=query.where(shown==target)
         q=q.strip()
         if q:
             matches=[PaymentRequest.counterparty.ilike('%'+q+'%'),PaymentRequest.purpose.ilike('%'+q+'%'),Account.name.ilike('%'+q+'%')]
