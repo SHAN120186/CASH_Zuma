@@ -394,8 +394,6 @@ class GroupDailySummaryTests(unittest.TestCase):
         self.assertEqual(self.director_summary(telegram_id).status_code, 403)
 
 
-if __name__ == '__main__':
-    unittest.main(verbosity=2)
 
 
 class ConversionFlagTests(unittest.TestCase):
@@ -439,6 +437,9 @@ class ConversionFlagTests(unittest.TestCase):
         self.assertEqual([(r['currency'], r['amount']) for r in data['expense']], [('UZS', '40.00')])
         self.assertEqual(sorted((r['currency'], r['amount']) for r in data['conversion']),
                          [('USD', '1.00'), ('UZS', '-1285.00')])
-        # Ordinary operations carry no new key, so the revision of a day without a conversion is unchanged.
+        # Ordinary operations carry no new key: a day without a conversion answers exactly as before.
         self.ledger('3', 'in', 'YESTERDAY-IN')
         self.assertTrue(all('conversion' not in row for row in self.data(day=self.yesterday)['operations']))
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)
