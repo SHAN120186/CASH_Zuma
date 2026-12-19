@@ -1,7 +1,8 @@
 {
-  "version": "2.51.9",
-  "date": "2026-12-15",
+  "version": "2.52.3",
+  "date": "2026-12-19",
   "changes": [
+    "В личных сообщениях Telegram нажмите номер заявки, чтобы открыть её карточку. При необходимости войдите на сайт. Сайт выберет доступную компанию, а решение вы подтвердите в карточке.",
     "Во всех компаниях в «Операциях» можно отдельно сохранить выписку в черновиках без проведения. Убраны повторная справка и лишние подписи. Кнопки загрузки и поиска оплаченных заявок выровнены.",
     "Карточка заявки получает сумму частичных оплат и дату окончательного платежа вместе с реквизитами. Для этого больше не нужны отдельные запросы к базе.",
     "При попытке удалить или закрыть отдельную часть платежа предупреждение теперь учитывает валюту заявки. Защита действует и для сумов, и для валютных платежей.",
@@ -240,6 +241,7 @@
     "Длинные названия файлов и кнопки выбора шаблона переносятся на узком экране. В ТЭО дата архива отдельно обозначена и не подменяет начало финансового прогноза."
   ],
   "changes_uz": [
+    "Ariza kartasini ochish uchun Telegramdagi shaxsiy xabarda ariza raqamini bosing. Kerak boʻlsa, saytga kiring. Sayt sizga ruxsat berilgan kompaniyani tanlaydi. Qarorni kartada tasdiqlaysiz.",
     "Barcha kompaniyalarda «Operatsiyalar» boʻlimida koʻchirmani oʻtkazmasdan qoralama sifatida saqlash mumkin. Takroriy yordam tugmasi va ortiqcha izohlar olib tashlandi. Yuklash va toʻlangan arizalarni izlash tugmalari tekislandi.",
     "Ariza kartochkasi qisman toʻlovlar summasi va yakuniy toʻlov sanasini rekvizitlar bilan birga oladi. Buning uchun bazaga alohida soʻrovlar yuborilmaydi.",
     "Toʻlovning alohida qismini oʻchirish yoki yopishga uringanda ogohlantirish ariza valyutasini hisobga oladi. Himoya soʻmdagi va xorijiy valyutadagi toʻlovlarga amal qiladi.",

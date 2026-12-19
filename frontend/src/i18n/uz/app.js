@@ -97,6 +97,8 @@ export default {
   'Нет доступных компаний. Обратитесь к администратору.': 'Mavjud kompaniyalar yoʻq. Administratorga murojaat qiling.',
   'Разработка и собственность компании': 'Ishlab chiquvchi va mulk egasi:',
   'Закройте текущую форму перед сменой компании.': 'Kompaniyani almashtirishdan oldin joriy shaklni yoping.',
+  'Завершите текущую работу и снова откройте ссылку на заявку.': 'Joriy ishni yakunlang va ariza havolasini qayta oching.',
+  'Заявка по этой ссылке недоступна.': 'Bu havola orqali arizani ochib bo‘lmaydi.',
 
   // Sidebar and top bar
   'Основное меню': 'Asosiy menyu',
