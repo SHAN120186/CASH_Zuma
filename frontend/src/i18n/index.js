@@ -2,8 +2,12 @@
 // A translated string is looked up by its exact Russian text, so a missing
 // translation falls back to Russian instead of showing a key. Financial data,
 // names entered by users and document contents are never translated.
+//
+// The Uzbek dictionary is large, so it is a separate chunk that only Uzbek users
+// download: tx() returns Russian until the dictionary is registered, and the
+// language switches to Uzbek only after that (main.js waits for languageReady
+// before the first render, so a saved Uzbek choice is shown from the start).
 import {ref, computed} from 'vue';
-import {entries, patterns} from './uz/index.js';
 
 export const LANGUAGES = Object.freeze([
   Object.freeze({code: 'ru', short: 'RU', name: 'Русский', intl: 'ru-RU'}),
@@ -18,7 +22,8 @@ function stored() {
   try {return storage()?.getItem?.(STORAGE_KEY) === 'uz' ? 'uz' : 'ru';} catch {return 'ru';}
 }
 
-export const lang = ref(stored());
+// Russian until the Uzbek dictionary is registered: lang is 'uz' only while it is.
+export const lang = ref('ru');
 export const intlLocale = computed(() => (LANGUAGES.find(item => item.code === lang.value) || LANGUAGES[0]).intl);
 
 function applyDocument() {
@@ -26,12 +31,64 @@ function applyDocument() {
 }
 applyDocument();
 
-export function setLang(code) {
-  if (!LANGUAGES.some(item => item.code === code) || code === lang.value) return;
+let dictionary = null, loading = null, requested = null;
+let loadDictionary = () => import('./uz/index.js');
+
+// Registers the Uzbek dictionary ({entries, patterns}, the exports of ./uz/index.js).
+export function registerDictionary({entries, patterns = []}) {
+  dictionary = {entries, patterns};
+}
+// Tests replace the chunk loader; the site always uses the dynamic import above.
+export function setDictionaryLoader(loader) {
+  loadDictionary = loader;
+  loading = null;
+}
+
+// Resolves true once the dictionary is registered, false if its chunk failed to
+// load (for example an old tab after a deploy). A failure is not kept, so the
+// next attempt loads again; it never rejects.
+function ensureDictionary() {
+  if (dictionary) return Promise.resolve(true);
+  loading ??= Promise.resolve().then(() => loadDictionary()).then(module => {
+    registerDictionary(module);
+    return true;
+  }, () => {
+    loading = null;
+    return false;
+  });
+  return loading;
+}
+
+function apply(code) {
+  if (code === lang.value) return;
   lang.value = code;
   try {storage()?.setItem?.(STORAGE_KEY, code);} catch { /* private mode: the choice lasts for this page */ }
   applyDocument();
 }
+
+// Switches the interface language and resolves with the language in effect.
+// Russian, or Uzbek with the dictionary already registered, switches at once;
+// otherwise the dictionary is loaded first and the interface stays Russian if
+// that fails. The latest choice wins when the user clicks again meanwhile.
+export function setLang(code) {
+  if (!LANGUAGES.some(item => item.code === code)) return Promise.resolve(lang.value);
+  requested = code;
+  if (code !== 'uz' || dictionary) {
+    apply(code);
+    return Promise.resolve(lang.value);
+  }
+  return ensureDictionary().then(loaded => {
+    if (loaded && requested === code) apply(code);
+    return lang.value;
+  });
+}
+
+// Applies a saved language; resolves with the language in effect, 'ru' when the
+// Uzbek dictionary cannot be loaded. Never rejects, so the page always mounts.
+export function startLanguage(preferred = stored()) {
+  return preferred === 'uz' ? setLang('uz') : Promise.resolve(lang.value);
+}
+export const languageReady = startLanguage();
 
 function fill(text, params) {
   return params ? text.replace(/\{(\w+)\}/g, (match, name) => (Object.hasOwn(params, name) && params[name] != null ? String(params[name]) : match)) : text;
@@ -43,7 +100,8 @@ function fill(text, params) {
 export function tx(text, params) {
   if (text === null || text === undefined) return '';
   const source = String(text);
-  if (lang.value !== 'uz' || !/[А-Яа-яЁё]/.test(source)) return fill(source, params);
+  if (lang.value !== 'uz' || !dictionary || !/[А-Яа-яЁё]/.test(source)) return fill(source, params);
+  const {entries, patterns} = dictionary;
   if (Object.hasOwn(entries, source)) return fill(entries[source], params);
   const trimmed = source.trim();
   if (trimmed !== source && Object.hasOwn(entries, trimmed)) return source.replace(trimmed, fill(entries[trimmed], params));

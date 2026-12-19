@@ -106,6 +106,8 @@ jobs:
       - run: python -m unittest tests.test_bot_report_archives tests.test_bot_archive_storage -q
       - run: python -m unittest tests.test_group_daily_summary -q
       - run: python -m unittest tests.test_financial_model_import_disabled -q
+      - run: python -m unittest tests.test_speed_infra -q
+      - run: python -m unittest tests.test_upload_off_loop -q
       - run: python -m unittest discover -s tests -p test_preview.py
       - run: python -m unittest discover -s tests -p test_open_site.py
       - run: python -m unittest discover -s tests -p test_render_start.py
@@ -220,5 +222,6 @@ jobs:
       - run: python -m unittest tests.test_bot_report_archives tests.test_bot_archive_storage -q
       - run: python -m unittest tests.test_group_daily_summary -q
       - run: python -m unittest tests.test_financial_model_import_disabled -q
+      - run: python -m unittest tests.test_upload_off_loop -q
       - run: python -m unittest tests.test_group_registration -q
       - run: python -m unittest tests.test_future_reservations -q

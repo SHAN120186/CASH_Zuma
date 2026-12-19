@@ -4,6 +4,7 @@ from urllib.parse import unquote
 from fastapi import APIRouter, Request, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, func
+from starlette.concurrency import run_in_threadpool
 from .db import Counterparty, unit
 from .security import session_user
 from .services import get, log
@@ -127,11 +128,19 @@ def excel_rows(raw):
 
 @router.post('/api/counterparties/import/preview')
 async def preview(request:Request):
-    with unit() as s:
-        session_user(s,request,'counterparties')
+    # Только чтение тела выполняется в цикле событий; проверка сеанса, разбор Excel и запросы — в пуле потоков.
+    await run_in_threadpool(preview_access,request)
     if not unquote(request.headers.get('X-Filename','')).lower().endswith('.xlsx'):
         raise HTTPException(422,'Не удалось прочитать Excel. Используйте XLSX.')
-    source=excel_rows(await read_upload(request))
+    raw=await read_upload(request)
+    return await run_in_threadpool(preview_rows,request,raw)
+
+def preview_access(request):
+    with unit() as s:
+        session_user(s,request,'counterparties')
+
+def preview_rows(request,raw):
+    source=excel_rows(raw)
     with unit() as s:
         session_user(s,request,'counterparties');existing=list(s.scalars(select(Counterparty)))
         rows=[];errors=[];names=set();inns=set();skipped=0;updated=0

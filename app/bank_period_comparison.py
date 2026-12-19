@@ -8,6 +8,7 @@ from urllib.parse import unquote
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from sqlalchemy import case, func, or_, select
+from starlette.concurrency import run_in_threadpool
 
 from .bank_period_parser import parse_period_statement
 from .bank_statement_api import _fingerprint, _line_data, _minor, _statement
@@ -561,12 +562,21 @@ def compare_saved(id: int, request: Request, account_id: int, currency: str = cu
 
 @router.post('/compare-period')
 async def compare_file(request: Request, account_id: int, currency: str = currency_param, confirm_account: bool = False):
-    with unit() as s:
-        _context(s, request, account_id, currency)
+    # Only the body is read on the event loop; session checks, parsing and the report run in the threadpool.
+    await run_in_threadpool(_compare_file_access, request, account_id, currency)
     filename = unquote(request.headers.get('X-Filename', ''))
     if len(filename) > 220 or not filename.lower().endswith(('.xlsx', '.xls', '.html', '.htm')):
         raise HTTPException(422, 'Выберите банковскую выписку IABS в формате XLSX, XLS или HTML.')
     raw = await read_upload(request, limit=MAX_BYTES, too_large='Файл больше 5 МБ.')
+    return await run_in_threadpool(_compare_file_report, request, raw, account_id, currency, confirm_account)
+
+
+def _compare_file_access(request, account_id, currency):
+    with unit() as s:
+        _context(s, request, account_id, currency)
+
+
+def _compare_file_report(request, raw, account_id, currency, confirm_account):
     try:
         source = parse_period_statement(raw)
     except StatementParseError as exc:
