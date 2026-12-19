@@ -396,3 +396,49 @@ class GroupDailySummaryTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
+
+
+class ConversionFlagTests(unittest.TestCase):
+    setUp = base.BotApiTests.setUp
+    tearDown = base.BotApiTests.tearDown
+    account = base.BotApiTests.account
+    post = base.BotApiTests.post
+    ledger = base.BotApiTests.ledger
+    zuma = base.BotApiTests.zuma
+    category = base.BotApiTests.category
+    daily = GroupDailySummaryTests.daily
+    data = GroupDailySummaryTests.data
+
+    def conversion_category(self, name, kind):
+        with unit(True) as s:
+            row = Category(company_id=self.companies['UZGERMED'], name=name, activity='conversion', type=kind)
+            s.add(row)
+            s.flush()
+            return row.id
+
+    def conversion_leg(self, amount, kind, reference, account, category):
+        # The site posts conversion legs only from a currency request; the stored rows are what matters here.
+        with unit(True) as s:
+            author = s.scalar(select(User).where(User.username == 'admin'))
+            s.add(Ledger(account_id=account, category_id=category, kind=kind, amount=int(amount) * 100,
+                         date=self.today, reference=reference, note='Конвертация', creator_id=author.id))
+
+    def test_only_conversion_legs_carry_the_flag_and_other_days_keep_their_revision(self):
+        self.ledger('40', 'out', 'ORDINARY-OUT', day=self.today)
+        before = self.data()
+        self.assertTrue(all('conversion' not in row for row in before['operations']))
+        self.assertNotIn('conversion', before)
+        usd = self.account('USD bank', 'bank', 'USD', '0')
+        sold = self.conversion_category('Конвертация валюты: продажа сумов', 'outcome')
+        bought = self.conversion_category('Конвертация валюты: покупка валюты', 'income')
+        self.conversion_leg('1285', 'out', 'CONV-UZS', self.acc, sold)
+        self.conversion_leg('1', 'in', 'CONV-USD', usd, bought)
+        data = self.data()
+        flags = {row['number']: row.get('conversion') for row in data['operations']}
+        self.assertEqual(flags, {'ORDINARY-OUT': None, 'CONV-UZS': True, 'CONV-USD': True})
+        self.assertEqual([(r['currency'], r['amount']) for r in data['expense']], [('UZS', '40.00')])
+        self.assertEqual(sorted((r['currency'], r['amount']) for r in data['conversion']),
+                         [('USD', '1.00'), ('UZS', '-1285.00')])
+        # Ordinary operations carry no new key, so the revision of a day without a conversion is unchanged.
+        self.ledger('3', 'in', 'YESTERDAY-IN')
+        self.assertTrue(all('conversion' not in row for row in self.data(day=self.yesterday)['operations']))
