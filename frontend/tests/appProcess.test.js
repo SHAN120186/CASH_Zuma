@@ -6,7 +6,8 @@ import {lang,setLang} from '../src/i18n/index.js';
 
 const progressComponent=await compileComponent(new URL('../src/OperationProgress.vue',import.meta.url));
 const periodComponent=await compileComponent(new URL('../src/PeriodFilter.vue',import.meta.url));
-const appComponent=await compileComponent(new URL('../src/App.vue',import.meta.url),{'./OperationProgress.vue':progressComponent,'./PeriodFilter.vue':periodComponent});
+const moneyComponent=await compileComponent(new URL('../src/MoneyInput.vue',import.meta.url));
+const appComponent=await compileComponent(new URL('../src/App.vue',import.meta.url),{'./OperationProgress.vue':progressComponent,'./PeriodFilter.vue':periodComponent,'./MoneyInput.vue':moneyComponent});
 const companyCard=await compileComponent(new URL('../src/CompanyCard.vue',import.meta.url));
 const companyAvailability=await compileComponent(new URL('../src/admin/CompanyAvailability.vue',import.meta.url));
 const companyPaused=await compileComponent(new URL('../src/CompanyPaused.vue',import.meta.url));
@@ -846,10 +847,10 @@ test('request scroll ignores stale company results, prevents concurrent loads an
  const pending=deferred();let calls=0;
  const {view}=await fixture(t,async(url)=>{calls++;return {ok:true,status:200,json:async()=>pending.promise};});
  Object.assign(view.state,{page:'requests',currency:'UZS',rows:[{id:1}],listTotal:40,listPage:1});await settle();
- view.state.requestListKey=JSON.stringify([2,'requests','UZS','','','','active','']);
+ view.state.requestListKey=view.state.requestsKey();
  const first=view.state.loadMoreRequests();await view.state.loadMoreRequests();assert.equal(calls,1);
  view.state.companyId=3;pending.resolve({items:[{id:2}],total:40});await first;assert.deepEqual(view.state.rows,[{id:1}]);assert.equal(view.state.moreRequestsBusy,false);
- view.state.companyId=2;view.state.requestListKey=JSON.stringify([2,'requests','UZS','','','','active','']);
+ view.state.companyId=2;view.state.requestListKey=view.state.requestsKey();
  globalThis.fetch=async()=>({ok:true,status:200,json:async()=>({items:[{id:1},{id:2},{id:2},{id:3}],total:40})});
  await view.state.loadMoreRequests();assert.deepEqual(view.state.rows.map(r=>r.id),[1,2,3]);assert.equal(view.state.listPage,2);
 });
@@ -857,10 +858,59 @@ test('request scroll ignores stale company results, prevents concurrent loads an
 test('request scroll retains rows on failure, retries the same page and refresh resets the list',async t=>{
  const pages=[];let fail=true;
  const {view}=await fixture(t,async url=>{pages.push(new URL(url,'https://isolated.test').searchParams.get('page'));return fail?{ok:false,status:500,json:async()=>({detail:'Synthetic failure'})}:{ok:true,status:200,json:async()=>({items:[{id:2}],total:20})};});
- Object.assign(view.state,{page:'requests',currency:'UZS',rows:[{id:1}],listTotal:20,listPage:1});await settle();view.state.requestListKey=JSON.stringify([2,'requests','UZS','','','','active','']);
+ Object.assign(view.state,{page:'requests',currency:'UZS',rows:[{id:1}],listTotal:20,listPage:1});await settle();view.state.requestListKey=view.state.requestsKey();
  await view.state.loadMoreRequests();assert.equal(view.state.listPage,1);assert.deepEqual(view.state.rows,[{id:1}]);assert.ok(view.state.moreRequestsError);
  fail=false;await view.state.loadMoreRequests();assert.deepEqual(pages,['2','2']);assert.deepEqual(view.state.rows.map(r=>r.id),[1,2]);
  await view.state.load();assert.equal(pages.at(-1),'1');assert.equal(view.state.listPage,1);assert.deepEqual(view.state.rows,[{id:2}]);
+});
+
+test('exact request amount combines with other filters on every page and clears independently',async t=>{
+ const calls=[];
+ const {view}=await fixture(t,async url=>{
+  const params=new URL(url,'https://isolated.test').searchParams;calls.push(params);
+  return {ok:true,status:200,json:async()=>({items:[],total:params.get('amount')==='0'?0:22})};
+ });
+ t.mock.timers.enable({apis:['setTimeout']});
+ Object.assign(view.state,{page:'requests',currency:'UZS',search:'supplier',requestStatus:'paid',requestArchive:'archived',
+  dateFrom:'2026-10-01',dateTo:'2026-10-31',listPage:4});await settle();
+ const input=find(view.container,n=>n.tag==='input'&&n.props['aria-label']==='Сумма заявки, UZS');
+ const type=value=>input.props.onInput({target:{value,selectionStart:value.length}});
+ type('125');t.mock.timers.tick(100);await settle();
+ type('12 540,35');t.mock.timers.tick(299);await settle();assert.equal(calls.length,0);
+ t.mock.timers.tick(1);await settle();
+ assert.equal(input.props.value,'12 540.35');assert.equal(view.state.listTotal,22);
+ await view.state.loadMoreRequests();assert.deepEqual(calls.map(p=>p.get('page')),['1','2']);
+ for(const params of calls){
+  assert.equal(params.get('amount'),'12540.35');assert.equal(params.get('currency'),'UZS');
+  assert.equal(params.get('archive'),'archived');assert.equal(params.get('state'),'paid');
+  assert.equal(params.get('date_from'),'2026-10-01');assert.equal(params.get('date_to'),'2026-10-31');
+  assert.equal(params.get('q'),'supplier');
+ }
+ await view.state.setCurrency('USD');await settle();
+ assert.equal(calls.at(-1).get('currency'),'USD');assert.equal(calls.at(-1).get('amount'),'12540.35');
+ assert.equal(calls.at(-1).get('page'),'1');assert.equal(input.props['aria-label'],'Сумма заявки, USD');
+ type('0');t.mock.timers.tick(300);await settle();
+ assert.equal(calls.at(-1).get('amount'),'0');assert.match(text(view.container),/Заявок не найдено/);
+ find(view.container,n=>n.tag==='button'&&n.props['aria-label']==='Очистить сумму').props.onClick();
+ t.mock.timers.tick(300);await settle();
+ assert.equal(input.props.value,'');assert.equal(calls.at(-1).has('amount'),false);
+ assert.equal(calls.at(-1).get('q'),'supplier');assert.equal(view.state.listTotal,22);
+});
+
+test('changing amount discards a late page and an invalid filter never shows earlier matches',async t=>{
+ const pending=deferred();
+ const {view}=await fixture(t,async url=>{
+  const params=new URL(url,'https://isolated.test').searchParams;
+  if(params.get('page')==='2')return {ok:true,status:200,json:()=>pending.promise};
+  if(params.get('amount')==='5.123')return {ok:false,status:422,json:async()=>({detail:'Введите сумму'})};
+  return {ok:true,status:200,json:async()=>({items:[{id:1}],total:20})};
+ });
+ Object.assign(view.state,{page:'requests',currency:'UZS',requestAmount:'5'});await view.state.load();
+ const more=view.state.loadMoreRequests();
+ view.state.requestAmount='5.123';await view.state.load();
+ pending.resolve({items:[{id:2}],total:20});await more;await settle();
+ assert.deepEqual(view.state.rows,[]);assert.equal(view.state.listTotal,0);
+ assert.equal(view.state.error,'Введите сумму');assert.doesNotMatch(text(view.container),/Заявок не найдено/);
 });
 
 test('typing in request and operation search sends only the final debounced query',async t=>{
@@ -892,11 +942,12 @@ test('navigation and currency reset a search with one list request instead of a 
   {run:()=>view.state.switchCurrency('USD'),path:'/api/requests',currency:'USD'},
  ];
  for(const change of changes){
-  Object.assign(view.state,{page:'requests',currency:'UZS',search:'previous supplier'});await settle();calls.length=0;
+  Object.assign(view.state,{page:'requests',currency:'UZS',search:'previous supplier',requestAmount:'85.10'});await settle();calls.length=0;
   await change.run();await settle();
   t.mock.timers.tick(400);await settle();assert.equal(calls.length,1,calls);
   const url=new URL(calls[0],'https://isolated.test');
   assert.equal(url.pathname,change.path);assert.equal(url.searchParams.get('currency'),change.currency);assert.equal(url.searchParams.get('q'),'');
+  assert.equal(view.state.requestAmount,'');assert.equal(url.searchParams.has('amount'),false);
  }
 });
 

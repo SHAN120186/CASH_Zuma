@@ -135,7 +135,7 @@ function clearWorkspace(){
  rows.value=[];dash.value=null;report.value=null;preview.value=null;modal.value=null;documents.value=null;form.value={};formError.value='';saving.value=false;
  editor.value=null;cardId.value=null;expandedRequest.value=null;planMappings.value={};planReason.value=defaultPlanReason();receiptPartyMatches.value=[];receiptPartyStatus.value='';clearTimeout(receiptPartyTimer);receiptPartyTimer=null;receiptPartySequence++;
  tg.value=null;tgCode.value=null;tgNote.value='';tgGroups.value=null;tempPassword.value={old_password:'',new_password:'',repeat:''};tempError.value='';
- notice.value='';noticeParams.value=null;menuOpen.value=false;helpOpen.value=false;search.value='';dateFrom.value='';dateTo.value='';moreRequestsError.value='';moreRequestsBusy.value=false;listTotal.value=0;requestListKey.value='';
+ notice.value='';noticeParams.value=null;menuOpen.value=false;helpOpen.value=false;search.value='';requestAmount.value='';dateFrom.value='';dateTo.value='';moreRequestsError.value='';moreRequestsBusy.value=false;listTotal.value=0;requestListKey.value='';
 }
 function endSession(){cancelPending();clearWorkspace();user.value=null;csrf.value='';busy.value=false;}
 const selectableCompanies=computed(()=>boot.value.companies.filter(c=>c.code!=='UNASSIGNED'));
@@ -254,7 +254,7 @@ const historicalCalendar=computed(()=>Boolean(chosenCalendarMonth.value && chose
 const budgetRows=computed(()=>rows.value.filter(r=>!budgetGroup.value||r.cost_group===budgetGroup.value));
 const sortedForecast=computed(()=>calendarOrder.value==='desc'?[...forecastRows.value].reverse():forecastRows.value);
 const amountFields=['amount','opening','limit','spent','reserved','remaining','balance'];
-const dateFrom=ref(''),dateTo=ref(''),listPage=ref(1),listTotal=ref(0),requestStatus=ref(''),requestArchive=ref('active'),accountList=ref('active'),showDeletedOperations=ref(false),expandedRequest=ref(null);
+const dateFrom=ref(''),dateTo=ref(''),listPage=ref(1),listTotal=ref(0),requestStatus=ref(''),requestAmount=ref(''),requestArchive=ref('active'),accountList=ref('active'),showDeletedOperations=ref(false),expandedRequest=ref(null);
 const showArchive=computed(()=>accountList.value==='archive');
 const visibleRows=computed(()=>{
  if(['ledger','requests'].includes(page.value))return rows.value;
@@ -302,7 +302,7 @@ function archiveAccount(a){if(['transit','block'].includes(a.kind))return;open(a
 
 let listRequestId=0,reportRequestId=0,loadRequestId=0;
 const moreRequestsBusy=ref(false),moreRequestsError=ref(''),requestListKey=ref('');
-const requestsKey=()=>JSON.stringify([companyId.value,page.value,currency.value,search.value,dateFrom.value,dateTo.value,requestArchive.value,requestStatus.value]);
+const requestsKey=()=>JSON.stringify([companyId.value,page.value,currency.value,search.value,dateFrom.value,dateTo.value,requestArchive.value,requestStatus.value,requestAmount.value]);
 const moreRequestsAvailable=computed(()=>page.value==='requests'&&listPage.value<listPages.value);
 const requestScrollDisabled=computed(()=>busy.value||moreRequestsBusy.value||!!cardId.value||!!editor.value||!!modal.value||requestListKey.value!==requestsKey());
 function selectRequestArchive(tab){
@@ -316,9 +316,20 @@ function applyRequestStatus(){
  listPage.value=1;
  return load();
 }
-function requestListParams(number){
- const p=new URLSearchParams({paginated:'true',page:String(number),page_size:'15',currency:currency.value,q:search.value,archive:requestArchive.value});
- if(dateFrom.value)p.set('date_from',dateFrom.value);if(dateTo.value)p.set('date_to',dateTo.value);if(requestStatus.value)p.set('state',requestStatus.value);return p;
+function setRequestAmount(value){
+ requestAmount.value=value;
+ queueSearch();
+}
+function listParams(number){
+ const p=new URLSearchParams({paginated:'true',page:String(number),page_size:String(listPageSize.value),currency:currency.value,q:search.value});
+ if(dateFrom.value)p.set('date_from',dateFrom.value);
+ if(dateTo.value)p.set('date_to',dateTo.value);
+ if(page.value==='requests'){
+  p.set('archive',requestArchive.value);
+  if(requestStatus.value)p.set('state',requestStatus.value);
+  if(requestAmount.value!=='')p.set('amount',requestAmount.value);
+ }else if(showDeletedOperations.value)p.set('include_deleted','true');
+ return p;
 }
 async function loadMoreRequests(){
  if(requestScrollDisabled.value||!moreRequestsAvailable.value)return;
@@ -326,7 +337,7 @@ async function loadMoreRequests(){
  const current=()=>id===listRequestId&&epoch===companyEpoch&&key===requestsKey()&&companyReady.value&&!!user.value;
  moreRequestsBusy.value=true;moreRequestsError.value='';
  try{
-  const data=await api(`/api/requests?${requestListParams(number)}`);
+  const data=await api(`/api/requests?${listParams(number)}`);
   if(!current())return;
   const known=new Set(rows.value.map(r=>r.id));
   rows.value=[...rows.value,...data.items.filter(r=>{if(known.has(r.id))return false;known.add(r.id);return true;})];
@@ -344,7 +355,7 @@ const unreconciledAccountCount=a=>Number(boot.value.accounts.find(item=>String(i
 const unreconciledWaitingCount=a=>Math.min(Math.max(unreconciledAccountCount(a)-1,0),Number(boot.value.accounts.find(item=>String(item.id)===String(a.id))?.unreconciled_earlier_only || 0));
 const modalFields=computed(()=>{const fields=modal.value?.fields||[];if(fields.some(f=>f.key==='action'))return fields.filter(f=>f.key!=='date'||form.value.action==='reschedule');if(!fields.some(f=>f.key==='to_account_id'))return fields;return fields.filter(f=>f.key==='to_account_id'?form.value.kind==='transfer':f.key==='category_id'?form.value.kind!=='transfer':true)});
 const categoryHint=computed(()=>{if(!modal.value?.fields.some(f=>f.key==='to_account_id')||form.value.kind==='transfer')return '';const c=boot.value.categories.find(c=>c.id===Number(form.value.category_id));return c&&c.type!==(form.value.kind==='in'?'income':'outcome')?tx('Проверьте статью: её тип не совпадает с направлением операции. Если это возврат, укажите пояснение в комментарии.'):''});
-async function switchCurrency(value){currency.value=value;search.value='';listPage.value=1;await load()}
+async function switchCurrency(value){currency.value=value;search.value='';requestAmount.value='';listPage.value=1;await load()}
 const subtitles={report:N_('Управленческая форма по прямому методу · структура IAS 7.'),calendar:N_('Поступления, выплаты и прогноз остатка по дням.'),import:N_('Загрузка операций из CSV или Excel.'),departments:N_('Создание и изменение отделов компании на русском и узбекском.'),categories:N_('Статьи движения денег и виды деятельности.'),approval:N_('Политика директора по статьям и календарь рабочих дней.'),users:N_('Учётные записи холдинга, назначения в компаниях, ВрИО, архив и журнал доступа.'),audit:N_('Кто, когда и что делал в системе.'),profile:N_('Ваши данные, пароль и Telegram.')};
 const pageSubtitle=computed(()=>page.value==='report'&&cashFlowBasis.value==='osv'?N_('Отчёт по банковской ОСВ 5110 и выбранному образцу.'):subtitles[page.value]);
 const priorities={normal:N_('Обычный'),high:N_('Высокий'),urgent:N_('Срочный')};
@@ -438,7 +449,7 @@ async function selectCompany(id,link=null){
  const selectionEpoch=companyEpoch;
  companyReady.value=false;companyId.value=Number(id);reportSelection.value=null;busy.value=true;error.value='';notice.value='';
  rows.value=[];dash.value=null;report.value=null;preview.value=null;expandedRequest.value=null;cashFlowBasis.value='operations';
- search.value='';dateFrom.value='';dateTo.value='';requestStatus.value='';requestArchive.value='active';listPage.value=1;listTotal.value=0;accountList.value='active';showDeletedOperations.value=false;planMappings.value={};helpOpen.value=false;menuOpen.value=false;
+ search.value='';requestAmount.value='';dateFrom.value='';dateTo.value='';requestStatus.value='';requestArchive.value='active';listPage.value=1;listTotal.value=0;accountList.value='active';showDeletedOperations.value=false;planMappings.value={};helpOpen.value=false;menuOpen.value=false;
  boot.value={...boot.value,accounts:[],categories:[],counterparties:[]};
  try{
   await bootstrap();if(selectionEpoch!==companyEpoch||companyId.value!==Number(id)||!user.value)return;
@@ -481,9 +492,9 @@ async function signIn(event){
  }catch(e){error.value=e.message}finally{busy.value=false}
 }
 async function logout(){cancelPending();clearWorkspace();user.value=null;busy.value=true;try{await post('/api/logout')}finally{endSession()}}
-async function goWith(name,opts={}){if(!canNavigate(name))return;menuOpen.value=false;helpOpen.value=false;reportEditing.value=false;page.value=name;location.hash=name;search.value='';dateFrom.value=opts.from||'';dateTo.value=opts.to||'';requestStatus.value=opts.status||'';requestArchive.value=opts.status==='paid'?'archived':'active';listPage.value=1;expandedRequest.value=null;rows.value=[];await load()}
+async function goWith(name,opts={}){if(!canNavigate(name))return;menuOpen.value=false;helpOpen.value=false;reportEditing.value=false;page.value=name;location.hash=name;search.value='';requestAmount.value='';dateFrom.value=opts.from||'';dateTo.value=opts.to||'';requestStatus.value=opts.status||'';requestArchive.value=opts.status==='paid'?'archived':'active';listPage.value=1;expandedRequest.value=null;rows.value=[];await load()}
 const canDecide=r=>canDecideRequest(r);
-async function go(name){if(!canNavigate(name))return;menuOpen.value=false;helpOpen.value=false;reportEditing.value=false;page.value=name;location.hash=name;search.value='';dateFrom.value='';dateTo.value='';requestStatus.value='';requestArchive.value='active';listPage.value=1;expandedRequest.value=null;rows.value=[];await load()}
+async function go(name){if(!canNavigate(name))return;menuOpen.value=false;helpOpen.value=false;reportEditing.value=false;page.value=name;location.hash=name;search.value='';requestAmount.value='';dateFrom.value='';dateTo.value='';requestStatus.value='';requestArchive.value='active';listPage.value=1;expandedRequest.value=null;rows.value=[];await load()}
 async function openStatementCashFlow(data){
  if(!canNavigate('report'))return;
  const context=statementCashFlowContext(data,boot.value.today);
@@ -502,7 +513,14 @@ async function load(options={}){clearTimeout(searchTimer);searchTimer=null;if(!c
  if(page.value==='home')homeRefresh.value++;
  if(requestedPage==='calendar'){const horizon=days.value, selected=calendarMonth.value;const data=await api(`/api/dashboard?currency=${requestedCurrency}&days=${horizon}${selected?'&month='+encodeURIComponent(selected):''}`);if(current()&&days.value===horizon&&calendarMonth.value===selected)dash.value=data;}
  if(requestedPage==='accounts'){const archived=showArchive.value,data=await api('/api/accounts?archived='+archived+'&include_statement_balance=true');if(current()&&showArchive.value===archived)rows.value=data;}
- if(['ledger','requests'].includes(requestedPage)){const requestId=++listRequestId;const params=new URLSearchParams({paginated:'true',page:String(listPage.value),page_size:String(listPageSize.value),currency:requestedCurrency,q:search.value});if(dateFrom.value)params.set('date_from',dateFrom.value);if(dateTo.value)params.set('date_to',dateTo.value);if(requestedPage==='ledger'&&showDeletedOperations.value)params.set('include_deleted','true');if(requestedPage==='requests')params.set('archive',requestArchive.value);if(requestedPage==='requests'&&requestStatus.value)params.set('state',requestStatus.value);const data=await api(`/api/${requestedPage}?${params}`);if(current()&&requestId===listRequestId){rows.value=data.items;listTotal.value=data.total;if(requestedPage==='requests')requestListKey.value=key;}}
+ if(['ledger','requests'].includes(requestedPage)){
+  const requestId=++listRequestId;
+  const data=await api(`/api/${requestedPage}?${listParams(listPage.value)}`);
+  if(current()&&requestId===listRequestId){
+   rows.value=data.items;listTotal.value=data.total;
+   if(requestedPage==='requests')requestListKey.value=key;
+  }
+ }
  if(!current())return;
  if(requestedPage==='budgets'){const selectedMonth=month.value,data=await api(`/api/budgets?currency=${requestedCurrency}&month=${selectedMonth}`);if(current()&&month.value===selectedMonth)rows.value=data;}
  if(!current())return;
@@ -515,7 +533,13 @@ async function load(options={}){clearTimeout(searchTimer);searchTimer=null;if(!c
  if(page.value==='profile')await loadTelegram();
 
 
- }catch(e){if(current()&&e.name!=='AbortError')error.value=e.message}finally{if(current())busy.value=false}}
+ }catch(e){
+  if(current()&&e.name!=='AbortError'){
+   error.value=e.message;
+   if(requestedPage==='requests'&&key!==requestListKey.value){rows.value=[];listTotal.value=0;requestListKey.value='';}
+  }
+ }finally{if(current())busy.value=false}
+}
 async function bankStatementsChanged(change){
  const epoch=companyEpoch,company=companyId.value;
  const current=()=>epoch===companyEpoch&&companyId.value===company&&companyReady.value&&!!user.value;
@@ -839,7 +863,15 @@ onMounted(async()=>{const epoch=companyEpoch;try{const r=await api('/api/me');if
      <div class="seg" role="group" :aria-label="tx('Список заявок')"><button :class="{on:requestArchive==='active'}" @click="selectRequestArchive('active')">{{tx('Основной список')}}</button><button :class="{on:requestArchive==='archived'}" @click="selectRequestArchive('archived')">{{tx('Архив заявок')}}</button></div>
      <p class="sub">{{tx('На согласовании, на доработке и утверждённые неоплаченные заявки остаются в основном списке. Оплаченные сразу переходят в архив.')}}</p>
      <p class="sub">{{tx('Сначала ранние сроки оплаты: просроченные, затем сегодняшние и ближайшие.')}}</p>
-     <PeriodFilter :key="page" :date-from="dateFrom" :date-to="dateTo" @apply="applyPeriod"><select :aria-label="tx('Статус заявки')" v-model="requestStatus" @change="applyRequestStatus"><option value="">{{tx('Статус: все')}}</option><option v-for="(label,key) in requestStatuses" :key="key" :value="key">{{tx(label)}}</option></select><label class="search"><AppIcon name="search"/><input v-model="search" @input="queueSearch" :placeholder="tx('Номер заявки, контрагент или назначение')" :aria-label="tx('Поиск заявки')"></label><div class="grow actions"><button v-if="has('request')" @click="requestForm()"><AppIcon name="plus"/> {{tx('Создать заявку')}}</button></div></PeriodFilter>
+     <PeriodFilter :key="page" :date-from="dateFrom" :date-to="dateTo" @apply="applyPeriod">
+      <select :aria-label="tx('Статус заявки')" v-model="requestStatus" @change="applyRequestStatus"><option value="">{{tx('Статус: все')}}</option><option v-for="(label,key) in requestStatuses" :key="key" :value="key">{{tx(label)}}</option></select>
+      <label class="search"><AppIcon name="search"/><input v-model="search" @input="queueSearch" :placeholder="tx('Номер, контрагент или назначение')" :aria-label="tx('Поиск заявки')"></label>
+      <div class="request-amount">
+       <MoneyInput :model-value="requestAmount" @update:model-value="setRequestAmount" :placeholder="tx('Сумма, {currency}',{currency})" :aria-label="tx('Сумма заявки, {currency}',{currency})" />
+       <button v-if="requestAmount" type="button" class="ghost icon-btn" :aria-label="tx('Очистить сумму')" @click="setRequestAmount('')"><AppIcon name="x"/></button>
+      </div>
+      <div class="grow actions"><button v-if="has('request')" @click="requestForm()"><AppIcon name="plus"/> {{tx('Создать заявку')}}</button></div>
+     </PeriodFilter>
      <PaymentAccountMove :api="api" :accounts="boot.accounts" :rows="rows" :money="money" @changed="load"/>
      <StatementPaidRequests v-if="companyId" :key="`statement-paid-${companyId}`" :api="api" :company-id="companyId" :can-view="canNavigate('ledger')&&(has('pay_bank')||has('write'))" :can-move="canMoveOperations" @changed="bankStatementsChanged" @open-operations-move="openStuckMove"/>
      <p class="sumline"><span>{{tx('Найдено')}} <b>{{listTotal}}</b></span><span>{{listTotal<=4?tx('До 4 заявок — карточки'):tx('Следующие заявки загружаются при прокрутке')}}</span></p>
@@ -856,7 +888,7 @@ onMounted(async()=>{const epoch=companyEpoch;try{const r=await api('/api/me');if
      <div v-if="listTotal>4" class="table-card rsp-wrap"><table class="rsp"><thead><tr><th>{{tx('Заявка')}}</th><th class="num">{{tx('Сумма')}}</th><th>{{tx('Оплатить до')}}</th><th>{{tx('Этапы')}}</th><th>{{tx('Статус')}}</th><th></th></tr></thead><tbody><template v-for="r in visibleRows" :key="r.id">
       <tr :class="{backdated: isBackdated(r)}" :title="isBackdated(r)?tx(BACKDATED_HINT):null"><td :data-l="tx('Заявка')"><b class="nowrap">{{r.number}}</b>&nbsp;· {{r.counterparty}}<small>{{r.account}}</small><small v-if="r.cash_funding?.mode==='batch'">{{tx('Пополнение кассы для группы заявок')}}</small></td><td class="num" :data-l="tx('Сумма')"><b>{{money(r.status==='paid' && r.installment?.original || r.amount)}}</b> {{r.currency}}<small v-if="r.installment?.original">{{tx('Оплачено {paid} из {total}',{paid:money(r.installment.paid),total:money(r.installment.original)})}}</small></td><td :data-l="tx('Оплатить до')">{{r.date}}</td><td :data-l="tx('Этапы')"><span class="mini"><template v-for="(s,i) in trkSteps(r)" :key="i"><i v-if="i"></i><u :class="s.c" :title="s.l">{{[tx('З'),tx('П'),tx('Ф'),tx('Д'),tx('О')][i]}}</u></template></span></td><td :data-l="tx('Статус')"><span class="pill" :class="statusClass(r)">{{stageLabel(r)}}</span></td><td data-l=""><div class="actions"><button class="secondary tiny" @click="openRequest(r)">{{tx('Открыть')}}</button><button v-if="canPayRequest(r)" class="tiny" @click="transaction(r)">{{tx('Факт оплаты')}}</button><button v-else-if="r.pay_wait&&(r.actions||[]).includes('pay_wait')" class="tiny" disabled :title="tx('Дату оплаты назначил согласующий. Перенести её может финансовый директор или директор.')">{{tx('Можно оплатить с {date}',{date:r.pay_wait.split('-').reverse().join('.')})}}</button></div></td></tr>
      </template></tbody></table></div>
-     <section v-if="!visibleRows.length&&!busy" class="empty card"><b>{{tx('Заявок не найдено')}}</b><br>{{tx('Измените период, статус или поисковый запрос.')}}</section>
+     <section v-if="!visibleRows.length&&!busy&&!error" class="empty card"><b>{{tx('Заявок не найдено')}}</b><br>{{tx('Измените период, статус, поисковый запрос или сумму.')}}</section>
     </template>
     <RequestLoadMore v-if="page==='requests'&&listTotal>0" :loaded="rows.length" :total="listTotal" :has-more="moreRequestsAvailable" :disabled="requestScrollDisabled" :error="moreRequestsError" @more="loadMoreRequests" />
     <div v-if="page==='ledger'&&listPages>1" class="pagination"><span>{{tx('Найдено: {total} · Страница {page} из {pages}',{total:listTotal,page:listPage,pages:listPages})}}</span><div class="actions"><button class="secondary tiny" :disabled="listPage<=1||busy" @click="changeListPage(listPage-1)">← {{tx('Назад')}}</button><button class="secondary tiny" :disabled="listPage>=listPages||busy" @click="changeListPage(listPage+1)">{{tx('Далее')}} →</button></div></div>
