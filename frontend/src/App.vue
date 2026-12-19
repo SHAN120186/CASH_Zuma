@@ -64,7 +64,8 @@ onUnmounted(()=>clearInterval(requestArchiveTimer));
 const vModalFocus={mounted(el){el._previousFocus=document.activeElement;el._trap=e=>{if(e.key!=='Tab')return;const controls=[...el.querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href]')].filter(n=>n.getClientRects().length);const first=controls[0],last=controls.at(-1);if(e.shiftKey&&document.activeElement===first){e.preventDefault();last?.focus()}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus()}};el.addEventListener('keydown',el._trap);el.querySelector('input:not(:disabled),select:not(:disabled),button:not(:disabled)')?.focus()},unmounted(el){el.removeEventListener('keydown',el._trap);el._previousFocus?.focus()}};
 const user=ref(null),csrf=ref(''),login=ref({username:'',password:''}),recentLogins=ref(loadRecentLogins()),passwordInput=ref(null),error=ref(''),busy=ref(false),notice=ref(''),noticeParams=ref(null);
 const loginSuggestions=computed(()=>matchingLogins(recentLogins.value,login.value.username));
-const page=ref(location.hash.slice(1)||'home'),currency=ref('UZS'),days=ref(30),year=ref(new Date().getFullYear()),month=ref(new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Tashkent'}).slice(0,7));
+const requestLinkPrefix='#requests?';
+const page=ref(location.hash.startsWith(requestLinkPrefix)?'requests':location.hash.slice(1)||'home'),currency=ref('UZS'),days=ref(30),year=ref(new Date().getFullYear()),month=ref(new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Tashkent'}).slice(0,7));
 const companyId=ref(null),companyReady=ref(false),reportEditing=ref(false),reportScenario=ref('A');
 const showCompanyControls=ref(false);
 const cashFlowBasis=ref('operations');
@@ -357,7 +358,8 @@ const editor=ref(null),cardId=ref(null);
 watch(()=>[page.value,modal.value,editor.value,documents.value,companyId.value,!!user.value],clearFieldFeedback);
 // Выход, истёкшая сессия или смена компании закрывают форму и карточку заявки.
 watch(()=>!!user.value&&companyReady.value,on=>{if(!on){editor.value=null;cardId.value=null}});
-function openRequest(r){if(canNavigate('requests')&&has('requests-view'))cardId.value=r.id}
+const canOpenRequest=()=>canNavigate('requests')&&has('requests-view');
+function openRequest(r){if(canOpenRequest())cardId.value=r.id}
 async function editorSaved(r){editor.value=null;cardId.value=null;flash(r.resent?N_('Изменения сохранены: заявка {number} снова на согласовании.'):r.submitted?N_('Заявка {number} отправлена на согласование.'):N_('Черновик {number} сохранён.'),{number:r.number});await load()}
 function editorClosed(){const back=editor.value?.request;editor.value=null;if(back)cardId.value=back.id;load()}
 function editorOpenCard(id){editor.value=null;cardId.value=id;load()}
@@ -382,7 +384,25 @@ function flash(text,params=null){notice.value=text;noticeParams.value=params;set
 async function bootstrap(){const epoch=companyEpoch,company=companyId.value,data=await api('/api/bootstrap');if(epoch!==companyEpoch||company!==companyId.value)throw new DOMException(N_('Компания изменена'),'AbortError');boot.value=data;bootstrapLocalDay.value=localBusinessDay();user.value=boot.value.user;csrf.value=boot.value.csrf;month.value=month.value.match(/^\d{4}-\d{2}$/)?month.value:boot.value.today.slice(0,7);if(!validReportDate(reportAsOf.value,year.value,boot.value.today)){const cutOff=reportDateForYear(year.value,boot.value.today);if(!cutOff)year.value=Number(boot.value.today.slice(0,4));reportAsOf.value=cutOff||boot.value.today}}
 async function changeReportYear(value){const cutOff=reportDateForYear(value,boot.value.today);if(!cutOff){flash(N_('Будущий год недоступен: дата факта не может быть позже сегодня.'));return}year.value=Number(value);reportAsOf.value=cutOff;reportSelection.value=normalizeReportSelection({...reportSelection.value,year:year.value});await load()}
 async function changeReportDate(value){if(!validReportDate(value,year.value,boot.value.today)){flash(N_('Дата отчёта должна быть в выбранном году и не позже сегодня.'));return}reportAsOf.value=value;await load()}
-async function enter(){companyId.value=null;companyReady.value=false;if(user.value?.must_change_password)return;const data=await api('/api/companies');boot.value={accounts:[],categories:[],...data};user.value=data.user;csrf.value=data.csrf;}
+async function enter(){
+ companyId.value=null;companyReady.value=false;if(user.value?.must_change_password)return;
+ const data=await api('/api/companies');boot.value={accounts:[],categories:[],...data};user.value=data.user;csrf.value=data.csrf;
+ // The hash survives the login form. Only the signed-in user's company list can resolve it.
+ if(location.hash.startsWith(requestLinkPrefix))await followRequestLink();
+}
+function followRequestLink(){
+ const hash=location.hash,params=new URLSearchParams(hash.slice(requestLinkPrefix.length));
+ const code=params.get('company'),rawId=params.get('request_id'),id=Number(rawId);
+ const target=selectableCompanies.value.find(c=>c.code===code&&c.active!==false);
+ const blocked=saving.value||modal.value||documents.value||editor.value||cardId.value||reportEditing.value||
+  showRelease.value||preview.value||(companyReady.value?(busy.value||pendingCalls.size):showCompanyControls.value);
+ if(blocked||!target||params.size!==2||!Number.isSafeInteger(id)||id<=0||String(id)!==rawId){
+  history.replaceState(history.state,'','#'+page.value);
+  error.value=blocked?N_('Завершите текущую работу и снова откройте ссылку на заявку.'):N_('Заявка по этой ссылке недоступна.');
+  return;
+ }
+ return selectCompany(target.id,{hash,code,id});
+}
 function leaveSuspendedCompany(id){
  const companies=boot.value.companies.map(c=>c.id===id?{...c,active:false}:c);
  cancelPending();clearWorkspace();busy.value=false;
@@ -411,7 +431,7 @@ function companyAvailabilityChanged(company){
  if(company.active===false&&companyId.value===company.id)leaveSuspendedCompany(company.id);
 }
 async function refreshCompanyChoices(){try{const data=await api('/api/companies');boot.value={...boot.value,companies:data.companies};}catch(e){error.value=e.message;}}
-async function selectCompany(id){
+async function selectCompany(id,link=null){
  if(selectableCompanies.value.find(c=>c.id===Number(id))?.active===false){error.value=N_('Компания отключена. Обратитесь к администратору.');return;}
  if(saving.value||modal.value||documents.value||editor.value||cardId.value){flash(N_('Закройте текущую форму перед сменой компании.'));return}
  cancelPending();clearTimeout(searchTimer);
@@ -422,9 +442,24 @@ async function selectCompany(id){
  boot.value={...boot.value,accounts:[],categories:[],counterparties:[]};
  try{
   await bootstrap();if(selectionEpoch!==companyEpoch||companyId.value!==Number(id)||!user.value)return;
+  if(link){
+   if(location.hash!==link.hash){companyId.value=null;return;}
+   history.replaceState(history.state,'','#requests');
+   if(company.value?.code!==link.code||company.value.active===false||!canOpenRequest()){
+    companyId.value=null;error.value=N_('Заявка по этой ссылке недоступна.');return;
+   }
+   page.value='requests';
+  }
   if(!nav.value.some(n=>n[0]===page.value))page.value=nav.value[0][0];
-  companyReady.value=true;await load();
- }catch(e){if(selectionEpoch===companyEpoch&&e.name!=='AbortError')error.value=e.message}finally{if(selectionEpoch===companyEpoch)busy.value=false}
+  companyReady.value=true;
+  if(link)openRequest(link);
+  await load();
+ }catch(e){
+  if(selectionEpoch===companyEpoch&&e.name!=='AbortError'){
+   if(link&&location.hash===link.hash)history.replaceState(history.state,'','#requests');
+   error.value=e.message;
+  }
+ }finally{if(selectionEpoch===companyEpoch)busy.value=false}
 }
 function chooseCompany(){if(busy.value)return;if(modal.value||documents.value||editor.value||cardId.value||saving.value||reportEditing.value){flash(N_('Закройте текущую форму перед сменой компании.'));return}cancelPending();busy.value=true;companyReady.value=false;companyId.value=null;enter().catch(e=>{if(e.name!=='AbortError')error.value=e.message}).finally(()=>busy.value=false)}
 async function chooseRecentLogin(username){login.value.username=username;login.value.password='';error.value='';await nextTick();passwordInput.value?.focus()}
@@ -636,7 +671,17 @@ async function commitPlan(){busy.value=true;error.value='';try{const r=await pos
 async function docs(r){try{documents.value={ledger:r,rows:await api(`/api/documents?ledger_id=${r.id}`)}}catch(e){error.value=e.message}}
 async function attach(event){const file=event.target.files[0];if(!file)return;saving.value=true;try{await api(`/api/ledger/${documents.value.ledger.id}/document`,{method:'POST',headers:{'Content-Type':'application/octet-stream','X-Filename':encodeURIComponent(file.name)},body:file});documents.value=null;flash(N_('Документ приложен.'))}catch(e){error.value=e.message}finally{saving.value=false;event.target.value=''}}
 async function reserve(amount){open(N_('Минимальный резерв'),[field('amount',N_('Сумма резерва'),'number',{min:0})],{amount:typeof amount==='string'?amount:dash.value?.reserve||'0'},d=>post('/api/reserve',{amount:String(d.amount),currency:currency.value}))}
-window.addEventListener('hashchange',()=>{const target=location.hash.slice(1);if(user.value&&companyReady.value&&target!==page.value&&nav.value.some(n=>n[0]===target)){page.value=target;load()}});
+function onHashChange(){
+ if(!user.value||user.value.must_change_password)return;
+ if(location.hash.startsWith(requestLinkPrefix)){
+  if(boot.value.companies.length)followRequestLink();
+  return;
+ }
+ const target=location.hash.slice(1);
+ if(companyReady.value&&target!==page.value&&canNavigate(target)){page.value=target;load()}
+}
+window.addEventListener('hashchange',onHashChange);
+onUnmounted(()=>window.removeEventListener?.('hashchange',onHashChange));
 onMounted(async()=>{const epoch=companyEpoch;try{const r=await api('/api/me');if(epoch!==companyEpoch)return;clearWorkspace();user.value=r.user;csrf.value=r.csrf;await enter()}catch{if(epoch===companyEpoch)endSession()}});
 </script>
 
