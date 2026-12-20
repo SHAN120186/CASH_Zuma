@@ -864,11 +864,47 @@ test('request scroll retains rows on failure, retries the same page and refresh 
  await view.state.load();assert.equal(pages.at(-1),'1');assert.equal(view.state.listPage,1);assert.deepEqual(view.state.rows,[{id:2}]);
 });
 
+test('request amounts start matching digits at two and switch to exact on decimals',async t=>{
+ const calls=[];
+ const {view}=await fixture(t,async url=>{
+  const params=new URL(url,'https://isolated.test').searchParams;calls.push(params);
+  return {ok:true,status:200,json:async()=>({items:[],total:22})};
+ });
+ t.mock.timers.enable({apis:['setTimeout']});
+ Object.assign(view.state,{page:'requests',currency:'UZS',requestArchive:'active',search:'vendor',listPage:3});await settle();
+ const input=find(view.container,n=>n.tag==='input'&&n.props['aria-label']==='Сумма заявки, UZS');
+ const type=async value=>{
+  input.props.onInput({target:{value,selectionStart:value.length}});
+  t.mock.timers.tick(300);await settle();
+  return calls.at(-1);
+ };
+ await type('2');
+ assert.equal(calls.length,0);assert.equal(view.state.listPage,3);
+ const first=await type('25');
+ await view.state.loadMoreRequests();
+ assert.equal(first.get('page'),'1');assert.equal(calls.at(-1).get('page'),'2');
+ for(const params of [first,calls.at(-1)]){
+  assert.equal(params.get('amount_digits'),'25');assert.equal(params.has('amount'),false);
+  assert.equal(params.get('q'),'vendor');assert.equal(params.get('archive'),'active');
+ }
+ assert.equal((await type('25 000')).get('amount_digits'),'25000');
+ assert.equal((await type('25 000,')).get('amount'),'25000.0');
+ const exact=await type('25 000,00');
+ assert.equal(exact.get('amount'),'25000.00');assert.equal(exact.has('amount_digits'),false);
+ assert.equal((await type('05')).get('amount_digits'),'05');
+ const erased=await type('0');
+ assert.equal(erased.has('amount_digits')||erased.has('amount'),false);
+ await type('55');
+ find(view.container,n=>n.tag==='button'&&n.props['aria-label']==='Очистить сумму').props.onClick();
+ t.mock.timers.tick(300);await settle();
+ assert.equal(calls.at(-1).has('amount_digits')||calls.at(-1).has('amount'),false);
+});
+
 test('exact request amount combines with other filters on every page and clears independently',async t=>{
  const calls=[];
  const {view}=await fixture(t,async url=>{
   const params=new URL(url,'https://isolated.test').searchParams;calls.push(params);
-  return {ok:true,status:200,json:async()=>({items:[],total:params.get('amount')==='0'?0:22})};
+  return {ok:true,status:200,json:async()=>({items:[],total:params.get('amount')==='0.00'?0:22})};
  });
  t.mock.timers.enable({apis:['setTimeout']});
  Object.assign(view.state,{page:'requests',currency:'UZS',search:'supplier',requestStatus:'paid',requestArchive:'archived',
@@ -889,8 +925,8 @@ test('exact request amount combines with other filters on every page and clears 
  await view.state.setCurrency('USD');await settle();
  assert.equal(calls.at(-1).get('currency'),'USD');assert.equal(calls.at(-1).get('amount'),'12540.35');
  assert.equal(calls.at(-1).get('page'),'1');assert.equal(input.props['aria-label'],'Сумма заявки, USD');
- type('0');t.mock.timers.tick(300);await settle();
- assert.equal(calls.at(-1).get('amount'),'0');assert.match(text(view.container),/Заявок не найдено/);
+ type('0.00');t.mock.timers.tick(300);await settle();
+ assert.equal(calls.at(-1).get('amount'),'0.00');assert.match(text(view.container),/Заявок не найдено/);
  find(view.container,n=>n.tag==='button'&&n.props['aria-label']==='Очистить сумму').props.onClick();
  t.mock.timers.tick(300);await settle();
  assert.equal(input.props.value,'');assert.equal(calls.at(-1).has('amount'),false);
