@@ -6,7 +6,7 @@ from unittest.mock import patch
 from sqlalchemy import func, select
 
 from tests.test_site import SiteTests
-from tests.test_bank_period_parser import raw, workbook, daily_workbook
+from tests.test_bank_period_parser import raw, workbook, daily_workbook, numeric_export
 from tests import test_bank_statement_parser as html_fixture
 from app.bank_statement_models import BankStatementBatch, BankStatementLine
 from app.db import PaymentRequest, Ledger, Account, Company, CompanyUser, Setting, User, unit, engine
@@ -129,6 +129,57 @@ class BankStatementTests(SiteTests):
             self.assertEqual(s.scalar(select(func.count()).select_from(BankStatementLine)), 2)
             self.assertEqual(s.scalar(select(func.count()).select_from(Ledger)), ledger_before)
             self.assertEqual(s.get(PaymentRequest, rid).status, 'approved')
+
+    def test_exported_numeric_cells_preview_twice_and_reject_an_already_saved_file(self):
+        from openpyxl.utils.datetime import to_excel
+        book = workbook()
+        book.active['A3'] = 'Счет: 20214000111111111111 OOO UZGERMED TEST ИНН: 111000222'
+        book.active['F7'] = 123456789
+        data = numeric_export(book, A6=str(to_excel(book.active['A6'].value)), B7='7.7E1', F7='1.23456789E8')
+        with unit() as s:
+            before = list(s.scalars(select(Ledger.id)))
+        first = self.xlsx_upload(data)
+        self.assertEqual(first.status_code, 200, first.text)
+        draft = first.json()
+        self.assertEqual(draft['status'], 'preview')
+        self.assertEqual(draft['rows'][1]['document_number'], '77')
+        self.assertEqual(self.xlsx_upload(data).json()['id'], draft['id'])
+        with unit(True) as s:
+            # Simulate an existing confirmed batch without posting a transaction.
+            s.get(BankStatementBatch, draft['id']).status = 'committed'
+        self.assertEqual(self.xlsx_upload(data).status_code, 409)
+        with unit() as s:
+            self.assertEqual(list(s.scalars(select(Ledger.id))), before)
+            self.assertEqual(s.scalar(select(func.count()).select_from(BankStatementBatch)), 1)
+            self.assertEqual(s.scalar(select(func.count()).select_from(BankStatementLine)), 2)
+
+    def test_bad_date_reports_location_without_creating_a_preview(self):
+        book = workbook()
+        book.active['A6'] = 'Private data'
+        result = self.xlsx_upload(raw(book))
+        self.assertEqual(result.status_code, 422)
+        self.assertRegex(result.json()['detail'], r'Строка 6 .*A6.*ДД.ММ.ГГГГ')
+        self.assertNotIn('Private data', result.text)
+        with unit() as s:
+            self.assertEqual(s.scalar(select(func.count()).select_from(BankStatementBatch)), 0)
+            self.assertEqual(s.scalar(select(func.count()).select_from(Ledger)), 0)
+
+    def test_file_size_limit_is_distinct_from_an_unknown_request_size(self):
+        from app.bank_statement_parser import MAX_BYTES
+        client, headers = self.payer
+        for path in ('preview', 'compare-period'):
+            for size, message in ((str(MAX_BYTES+1), 'Файл больше 5 МБ.'),
+                                  ('invalid', 'Не удалось определить размер файла выписки.'),
+                                  (str(MAX_BYTES), None)):
+                result = client.post('/api/bank-statements/' + path,
+                    params={'account_id':self.acc, 'currency':'UZS'}, content=b'not XLSX',
+                    headers={**headers, 'Content-Length':size, 'X-Filename':'Synthetic.xlsx'})
+                with self.subTest(path=path, size=size):
+                    if message:
+                        self.assertEqual(result.status_code, 413)
+                        self.assertEqual(result.json()['detail'], message)
+                    else:
+                        self.assertNotEqual(result.status_code, 413)
 
     def test_xlsx_upload_rejects_invalid_or_empty_workbook_before_saving(self):
         empty = workbook()

@@ -8,6 +8,7 @@ bank identifiers remain text (including leading zeros). No currency is inferred.
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from html.parser import HTMLParser
+from itertools import chain
 import re
 
 MAX_BYTES = 5 * 1024 * 1024
@@ -28,14 +29,21 @@ def _clean(value):
     return re.sub(r'\s+', ' ', value.replace('\xa0', ' ')).strip()
 
 
-def _date(value):
+def _date_error(line, column=None):
+    # Only coordinates, never the contents of a potentially sensitive cell.
+    location = f'Строка {line}' + (f' ({column}{line})' if column else '')
+    return StatementParseError(
+        f'Неверная дата в банковской выписке. {location}. Укажите дату Excel или текст в формате ДД.ММ.ГГГГ.')
+
+
+def _date(value, line, column=None):
     value = _clean(value)
     if not _DATE.fullmatch(value):
-        raise StatementParseError('Неверная дата в банковской выписке.')
+        raise _date_error(line, column)
     try:
         return datetime.strptime(value, '%d.%m.%Y').date().isoformat()
     except ValueError:
-        raise StatementParseError('Неверная дата в банковской выписке.') from None
+        raise _date_error(line, column) from None
 
 
 def _amount(value, *, blank=False, signed=False):
@@ -136,17 +144,17 @@ class _Tables(HTMLParser):
 
 
 def _metadata(tables):
-    texts = (cell for table in tables for row in table for cell in row)
+    texts = ((line, cell) for line, row in enumerate(chain.from_iterable(tables), 1) for cell in row)
     period = []
     opening = []
     closing = []
     account = []
-    for text in texts:
+    for line, text in texts:
         if re.search(r'сведения\s+о\s+работе\s+сч[её]та', text, re.I):
             match = re.search(r'[сc]\s*(\d{2}\.\d{2}\.\d{4})\s+по\s+(\d{2}\.\d{2}\.\d{4})', text, re.I)
             if not match:
-                raise StatementParseError('Не указан период банковской выписки.')
-            period.append((_date(match.group(1)), _date(match.group(2))))
+                raise StatementParseError(f'Проверьте период выписки в строке {line}. Ожидается «с ДД.ММ.ГГГГ по ДД.ММ.ГГГГ».')
+            period.append((_date(match.group(1), line), _date(match.group(2), line)))
         match = re.search(r'остаток\s+на\s+начало\s+периода\s*:\s*(.+)', text, re.I)
         if match:
             opening.append(_amount(match.group(1), signed=True))
@@ -231,9 +239,9 @@ def parse_statement_body(numbered, identity, start, end, opening, closing, *, al
             continue
         if declared is not None or len(cells) != 9 or len(rows) >= MAX_ROWS:
             raise StatementParseError('Строка банковской выписки имеет неверный формат.')
-        day = _date(cells[0])
+        day = _date(cells[0], index, 'A')
         if not start <= day <= end:
-            raise StatementParseError('Дата операции вне периода банковской выписки.')
+            raise StatementParseError(f'Дата операции в строке {index} вне периода банковской выписки.')
         if not cells[1] or len(cells[1]) > 160 or not cells[4] or len(cells[4]) > 240 or len(cells[6]) > 3000:
             raise StatementParseError('Проверьте номер, контрагента и назначение операции.')
         if not re.fullmatch(r'\d{1,20}', cells[2]) or not re.fullmatch(r'\d{1,34}', cells[3]):

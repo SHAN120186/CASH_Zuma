@@ -287,6 +287,7 @@ export default {
   'Назначение через форму «Управлять»': '«Boshqarish» shakli orqali tayinlov',
 
   // Request protection, login and session
+  'Не удалось определить размер файла выписки.': 'Koʻchirma fayli hajmini aniqlab boʻlmadi.',
   'Неверный размер запроса.': 'Soʻrov hajmi notoʻgʻri.',
   'Запрос с другого сайта запрещён.': 'Boshqa saytdan yuborilgan soʻrov taqiqlangan.',
   'Дубликат или связанная запись: такой документ/пользователь уже существует. Повторная оплата заблокирована.':
@@ -906,6 +907,12 @@ const BUDGET_UZ = '$1 uchun modda byudjeti tasdiqlangan miqdordan $2 $3 ga oshib
 const anchored = source => new RegExp('^' + source + '$');
 
 export const patterns = [
+  [/^Неверная дата в банковской выписке\. Строка (\d+)( \([AB]\d+\))?\. Укажите дату Excel или текст в формате ДД\.ММ\.ГГГГ\.$/,
+    'Bank koʻchirmasida sana notoʻgʻri. $1-qator$2. Excel sanasini yoki KK.OO.YYYY formatidagi matnni kiriting.'],
+  [/^Дата операции в строке (\d+) вне периода банковской выписки\.$/,
+    '$1-qatordagi operatsiya sanasi bank koʻchirmasi davridan tashqarida.'],
+  [/^Проверьте период выписки в строке (\d+)\. Ожидается «с ДД\.ММ\.ГГГГ по ДД\.ММ\.ГГГГ»\.$/,
+    '$1-qatordagi koʻchirma davrini tekshiring. Kutilgan format «KK.OO.YYYY dan KK.OO.YYYY gacha».'],
   [/^Бизнес-план (.+) · исходная модель 36 месяцев$/, '$1 biznes-rejasi · 36 oylik manba model'],
   [/^Бюджет статьи на (\S+) превышен: перенос на этот месяц без нового согласования невозможен\. Пересмотрите бюджет, либо плательщик возвращает заявку финансовому директору и она утверждается заново с новой датой\.$/,
     '$1 uchun modda byudjeti oshib ketgan: bu oyga qayta kelishuvsiz koʻchirib boʻlmaydi. Byudjetni qayta koʻring yoki toʻlovchi arizani moliya direktoriga qaytaradi va u yangi sana bilan qayta tasdiqlanadi.'],
