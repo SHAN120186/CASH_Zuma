@@ -1,7 +1,8 @@
 {
-  "version": "2.52.5",
-  "date": "2026-12-19",
+  "version": "2.52.8",
+  "date": "2026-12-20",
   "changes": [
+    "Во всех компаниях фильтр «Сумма» находит заявки по двум и более цифрам подряд в любой части суммы. Для точного поиска введите сумму с дробной частью, например 25 000,00.",
     "В разделе «Заявки» всех компаний можно найти заявки по точной сумме в выбранной валюте. Фильтр работает вместе с периодом, статусом и поиском в основном списке и архиве.",
     "В личных сообщениях Telegram нажмите номер заявки, чтобы открыть её карточку. При необходимости войдите на сайт. Сайт выберет доступную компанию, а решение вы подтвердите в карточке.",
     "Во всех компаниях в «Операциях» можно отдельно сохранить выписку в черновиках без проведения. Убраны повторная справка и лишние подписи. Кнопки загрузки и поиска оплаченных заявок выровнены.",
@@ -242,6 +243,7 @@
     "Длинные названия файлов и кнопки выбора шаблона переносятся на узком экране. В ТЭО дата архива отдельно обозначена и не подменяет начало финансового прогноза."
   ],
   "changes_uz": [
+    "Barcha kompaniyalarda «Summa» filtri summaning istalgan joyidagi ketma-ket ikki yoki undan koʻp raqam boʻyicha arizalarni topadi. Aniq qidirish uchun kasr qismini ham kiriting, masalan 25 000,00.",
     "Barcha kompaniyalarning «Arizalar» boʻlimida tanlangan valyutadagi aniq summa boʻyicha arizalarni topish mumkin. Filtr asosiy roʻyxat va arxivda davr, holat va qidiruv bilan birga ishlaydi.",
     "Ariza kartasini ochish uchun Telegramdagi shaxsiy xabarda ariza raqamini bosing. Kerak boʻlsa, saytga kiring. Sayt sizga ruxsat berilgan kompaniyani tanlaydi. Qarorni kartada tasdiqlaysiz.",
     "Barcha kompaniyalarda «Operatsiyalar» boʻlimida koʻchirmani oʻtkazmasdan qoralama sifatida saqlash mumkin. Takroriy yordam tugmasi va ortiqcha izohlar olib tashlandi. Yuklash va toʻlangan arizalarni izlash tugmalari tekislandi.",

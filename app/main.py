@@ -626,7 +626,8 @@ def request_amount_filter(value: str) -> int | None:
 def requests_list(request:Request,date_from:Optional[date]=None,date_to:Optional[date]=None,
                   currency:Optional[Literal['UZS','USD','EUR']]=None,q:str='',state:str='',
                   page:int=Query(1,ge=1),page_size:int=Query(10,ge=1,le=100),paginated:bool=False,
-                  archive:Literal['all','active','archived']='all',amount_filter:str=Query('',alias='amount')):
+                  archive:Literal['all','active','archived']='all',amount_filter:str=Query('',alias='amount'),
+                  amount_digits:str=''):
     with unit() as s:
         u,_=session_user(s,request)
         perms=perms_of(u);channels=payment_channels(perms);checker='request_check' in perms
@@ -674,7 +675,9 @@ def requests_list(request:Request,date_from:Optional[date]=None,date_to:Optional
         if date_to:query=query.where(PaymentRequest.due_date<=date_to)
         if state:query=query.where(PaymentRequest.status==state)
         target=request_amount_filter(amount_filter)
-        if target is not None:
+        if amount_digits and (target is not None or not re.fullmatch(r'[0-9]{2,15}',amount_digits)):
+            raise HTTPException(422,'Для поиска по части суммы введите от 2 до 15 цифр без точной суммы.')
+        if target is not None or amount_digits:
             shown=PaymentRequest.amount
             if archive!='active' and state in ('','paid') and currency in (None,'UZS'):
                 # The list shows the remaining amount until final payment, then the
@@ -686,7 +689,20 @@ def requests_list(request:Request,date_from:Optional[date]=None,date_to:Optional
                        .group_by(PaymentSplit.parent_request_id).subquery())
                 query=query.outerjoin(parts,and_(PaymentRequest.status=='paid',PaymentRequest.id==parts.c.parent_request_id))
                 shown=shown+func.coalesce(parts.c.paid,0)
-            query=query.where(shown==target)
+            if amount_digits:
+                # PostgreSQL SUM(bigint) is numeric. Divide integers without rounding
+                # on both databases and never join digits across the decimal point.
+                minor=cast(shown,BigInteger)
+                matches_amount=cast(minor//100,String).contains(amount_digits)
+                if len(amount_digits)==2:
+                    fraction=minor%100==int(amount_digits)
+                    # The list hides .00 for UZS, but displays it for USD and EUR.
+                    if amount_digits=='00':
+                        fraction=and_(Account.currency!='UZS',fraction)
+                    matches_amount=or_(matches_amount,fraction)
+                query=query.where(matches_amount)
+            else:
+                query=query.where(shown==target)
         q=q.strip()
         if q:
             matches=[PaymentRequest.counterparty.ilike('%'+q+'%'),PaymentRequest.purpose.ilike('%'+q+'%'),Account.name.ilike('%'+q+'%')]
