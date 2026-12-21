@@ -139,3 +139,12 @@ test('moving a payment month requests route reapproval without assigning financi
   assert.match(translated,/jarayoni bo‘yicha qayta tasdiqlanishi kerak/);assert.doesNotMatch(translated,/administrator/);
  }finally{setLang(previous);}
 });
+
+test('bank date errors translate the row, cell and expected format without source data', t=>{
+ const previous=lang.value;t.after(()=>setLang(previous));setLang('uz');
+ const message=tx('Неверная дата в банковской выписке. Строка 6 (A6). Укажите дату Excel или текст в формате ДД.ММ.ГГГГ.');
+ assert.match(message,/6-qator \(A6\).*KK.OO.YYYY/);
+ assert.doesNotMatch(message,CYRILLIC);
+ assert.doesNotMatch(tx('Дата операции в строке 9 вне периода банковской выписки.'),CYRILLIC);
+ assert.doesNotMatch(tx('Не удалось определить размер файла выписки.'),CYRILLIC);
+});

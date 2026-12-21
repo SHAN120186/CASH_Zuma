@@ -1,8 +1,9 @@
 {
-  "version": "2.52.9",
-  "date": "2026-12-20",
+  "version": "2.52.10",
+  "date": "2026-12-21",
   "changes": [
     "Telegram-бот: каждая операция конвертации валют в дневной сводке для бота помечена отдельно (`conversion: true`). Бот 0.6.3 показывает её в разделе «💱 Конвертация», а обычные приход и расход того же дня — построчно, без блока «уточните тип операции на сайте». Дни без конвертации отдаются боту без изменений. За день с конвертацией отметка один раз меняет версию отчёта: если выложить сайт в 20:00–24:00 такого дня, группа получит одно «Дополнение к отчёту», поэтому выкладывать лучше вне 08:00–10:00 и 20:00–24:00 по Ташкенту.",
+    "Банковские выписки XLSX принимают даты Excel с нулевой дробной частью и целые номера документов и ИНН в научной записи. При ошибке даты сайт показывает строку и ожидаемый формат. Файлы больше 5 МБ проверяются до отправки.",
     "Во всех компаниях фильтр «Сумма» находит заявки по двум и более цифрам подряд в любой части суммы. Для точного поиска введите сумму с дробной частью, например 25 000,00.",
     "В разделе «Заявки» всех компаний можно найти заявки по точной сумме в выбранной валюте. Фильтр работает вместе с периодом, статусом и поиском в основном списке и архиве.",
     "В личных сообщениях Telegram нажмите номер заявки, чтобы открыть её карточку. При необходимости войдите на сайт. Сайт выберет доступную компанию, а решение вы подтвердите в карточке.",
@@ -244,6 +245,7 @@
     "Длинные названия файлов и кнопки выбора шаблона переносятся на узком экране. В ТЭО дата архива отдельно обозначена и не подменяет начало финансового прогноза."
   ],
   "changes_uz": [
+    "XLSX bank koʻchirmalarida kasr qismi nol boʻlgan Excel sanalari, ilmiy yozuvdagi butun hujjat raqamlari va STIR qabul qilinadi. Sana xatosida qator va kutilgan format koʻrsatiladi. 5 MB dan katta fayllar joʻnatishdan oldin tekshiriladi.",
     "Barcha kompaniyalarda «Summa» filtri summaning istalgan joyidagi ketma-ket ikki yoki undan koʻp raqam boʻyicha arizalarni topadi. Aniq qidirish uchun kasr qismini ham kiriting, masalan 25 000,00.",
     "Barcha kompaniyalarning «Arizalar» boʻlimida tanlangan valyutadagi aniq summa boʻyicha arizalarni topish mumkin. Filtr asosiy roʻyxat va arxivda davr, holat va qidiruv bilan birga ishlaydi.",
     "Ariza kartasini ochish uchun Telegramdagi shaxsiy xabarda ariza raqamini bosing. Kerak boʻlsa, saytga kiring. Sayt sizga ruxsat berilgan kompaniyani tanlaydi. Qarorni kartada tasdiqlaysiz.",
