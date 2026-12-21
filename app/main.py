@@ -29,6 +29,7 @@ from .bot_api import drop_groups_of, drop_orphan_groups, drop_shadowed_groups, r
 from .workdays import enforce_lead_time, due_minimums
 from .requests_api import request_view, can_view_request, MAX_DOCUMENT
 from .bank_statement_guard import CREATED_BANK_STATUSES
+from .bank_statement_parser import MAX_BYTES as MAX_STATEMENT_BYTES
 from .cash_funding import CashFundingIn, expense_amount
 from .treasury import CardPlanIn
 
@@ -62,7 +63,10 @@ async def safety(request,call_next):
         limit=MAX_SIZE if request.url.path=='/api/model/upload' else 5*1024*1024 if request.url.path in ('/api/import/preview','/api/plan-import/preview') or request.url.path.endswith('/document') or '/documents' in request.url.path else 65536
         if request.url.path=='/api/cashflow-osv/preview':limit=24*1024*1024
         if request.url.path=='/api/budgets/import/preview':limit=15*1024*1024
-        if request.url.path in ('/api/bank-statements/preview','/api/bank-statements/compare-period') and request.method=='POST':limit=5*1024*1024
+        if request.url.path in ('/api/bank-statements/preview','/api/bank-statements/compare-period') and request.method=='POST':
+            limit=MAX_STATEMENT_BYTES
+            if length<0:return JSONResponse({'detail':'Не удалось определить размер файла выписки.'},status_code=413)
+            if length>limit:return JSONResponse({'detail':'Файл больше 5 МБ.'},status_code=413)
         if request.method=='PUT' and re.fullmatch(r'/api/bank-statements/[0-9]+/draft-selection', request.url.path):limit=256*1024
         if request.url.path=='/api/counterparties/replace' and request.method=='POST':limit=5*1024*1024
         if request.method == 'POST' and re.fullmatch(r'/api/(?:requests/[0-9]+/documents|ledger/[0-9]+/document)', request.url.path):

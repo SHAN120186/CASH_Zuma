@@ -64,14 +64,15 @@ def parse_operating_days(table, *, allow_empty):
         client, inn = _match(r'Клиент\s+(\d{1,34})\s+ИНН\s*:?\s*(\d{1,20})', row[0], line)
         current_identity = (number, f'Клиент {client}', inn)
         line, row = take({0})
-        start, end = map(_date, _match(r'Период выписки с\s+' + DATE + r'\s+по\s+' + DATE, row[0], line))
+        dates = _match(r'Период выписки с\s+' + DATE + r'\s+по\s+' + DATE, row[0], line)
+        start, end = (_date(value, line, 'A') for value in dates)
         if start > end or (identity is not None and (identity != current_identity or period != (start, end))):
             raise _error(line, 'различаются счёт, владелец или период выписки')
         identity, period = current_identity, (start, end)
         line, row = take({0})
-        _date(_match(r'Дата последней проводки\s*:\s*' + DATE, row[0], line)[0])
+        _date(_match(r'Дата последней проводки\s*:\s*' + DATE, row[0], line)[0], line, 'A')
         line, row = take({0, 4, 5})
-        day = _date(_match(r'Входящий остаток на\s+' + DATE, row[0], line)[0])
+        day = _date(_match(r'Входящий остаток на\s+' + DATE, row[0], line)[0], line, 'A')
         day_open = _balance(row, line)
         if not start <= day <= end or (previous_day and day <= previous_day):
             raise _error(line, 'нарушен порядок операционных дней')
@@ -95,8 +96,8 @@ def parse_operating_days(table, *, allow_empty):
                 break
             if len(numbered_payments) >= MAX_ROWS:
                 raise _error(line, 'слишком много платежей')
-            _date(row[0].split(' ')[0])  # Booking date can fall outside the statement period.
-            if _date(row[1]) != day:
+            _date(row[0].split(' ')[0], line, 'A')  # Booking date can fall outside the statement period.
+            if _date(row[1], line, 'B') != day:
                 raise _error(line, 'дата операционного дня отличается от заголовка')
             mfo, account, party_inn = _match(PARTY, row[3], line)
             _, name = take({3})
@@ -110,7 +111,7 @@ def parse_operating_days(table, *, allow_empty):
         line, row = take({0, 4, 5})
         end_day, = _match(r'(?:Исходящий остаток на|Остаток на конец дня)\s+' + DATE, row[0], line)
         closing = _balance(row, line)
-        if _date(end_day) != day or day_open + day_in - day_out != closing:
+        if _date(end_day, line, 'A') != day or day_open + day_in - day_out != closing:
             raise _error(line, 'не совпадают дата или остаток на конец дня')
         total_out += day_out
         total_in += day_in

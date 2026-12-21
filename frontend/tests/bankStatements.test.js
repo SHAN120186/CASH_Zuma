@@ -41,6 +41,61 @@ test('opening a payment from a request focuses the exact saved debit without pos
 
 function event(f=file){return {target:{files:[f],value:'file'}}}
 
+test('failed date checks on two upload attempts show the cell and never post a payment',async t=>{
+  const previous=lang.value;
+  t.after(()=>setLang(previous));
+  const writes=[];
+  const api=async (url,options={})=>{
+    if(options.method==='POST'){
+      writes.push(url);
+      throw Object.assign(new Error('Неверная дата в банковской выписке. Строка 6 (A6). Укажите дату Excel или текст в формате ДД.ММ.ГГГГ.'),{status:422});
+    }
+    return url.endsWith('/settings')?{fee_category_id:null}:{items:[]};
+  };
+  const view=mount(component,{api,companyId:1,accounts,canImport:true,canPost:true});
+  t.after(view.unmount);await settle();
+  for(const [locale,expected] of [['ru',/Строка 6 \(A6\).*ДД\.ММ\.ГГГГ/],['uz',/6-qator \(A6\).*KK\.OO\.YYYY/]]){
+    setLang(locale);
+    await view.state.upload(event({name:'synthetic.xlsx',size:1234}),true);await settle();
+    assert.match(text(view.container),expected);
+    assert.equal(view.state.preview,null);
+    assert.equal(view.state.ready,false);
+  }
+  assert.deepEqual(writes,Array(2).fill('/api/bank-statements/preview?account_id=21&currency=UZS'));
+});
+
+test('oversized uploads and drafts clear any confirmed preview and send no file or payment',async t=>{
+  const previous=lang.value;
+  t.after(()=>setLang(previous));
+  const writes=[];
+  const api=async (url,options={})=>{
+    if(options.method==='POST'){writes.push(url);return statement;}
+    return url.endsWith('/settings')?{fee_category_id:null}:{items:[]};
+  };
+  const view=mount(component,{api,companyId:1,accounts,canImport:true,canPost:true});
+  t.after(view.unmount);await settle();
+  const limit=5*1024*1024;
+  for(const [index,locale,message] of [[0,'ru','Файл больше 5 МБ.'],[1,'uz','Fayl hajmi 5 MB dan katta.']]){
+    setLang(locale);
+    await view.state.upload(event({name:'limit.xlsx',size:limit}),false);await settle();
+    assert.equal(view.state.ready,true);
+    view.state.accountConfirmed=true;
+    const input=all(view.container,n=>n.tag==='input'&&n.props.type==='file')[index];
+    const choice=event({name:'oversized.xlsx',size:limit+1});
+    await input.props.onChange(choice);await settle();
+    assert.equal(choice.target.value,'');
+    assert.ok(text(view.container).includes(message));
+    assert.equal(view.state.preview,null);
+    assert.equal(view.state.stagedFile,null);
+    assert.equal(view.state.accountConfirmed,false);
+    assert.equal(view.state.ready,false);
+    await view.state.postStatement();
+    await view.state.saveStaged();
+    assert.deepEqual(writes,['/api/bank-statements/preview?account_id=21&currency=UZS']);
+    writes.length=0;
+  }
+});
+
 test('operations and requests share a compact search and avoid the repeated help text',async t=>{
   const paid=await compileComponent(new URL('../src/requests/StatementPaidRequests.vue',import.meta.url));
   const panel=await compileComponent(new URL('../src/BankStatements.vue',import.meta.url),{

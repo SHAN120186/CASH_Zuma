@@ -159,6 +159,34 @@ test('selecting a saved draft day shows bank and site balances, and filters both
   view.state.day=''; await settle(); assert.equal(view.state.siteRows.length, 1);
   assert.equal(calls.length,2); assert.ok(calls.every(([,opts])=>opts===undefined));
 });
+test('oversized comparison clears the previous report and stops submission before upload',async t=>{
+  const uploads=[];
+  const view=mount(component,props(async(url,opts)=>{
+    if(url.includes('/list?'))return {items:[]};
+    uploads.push(opts.body.size);
+    return report();
+  }));
+  t.after(view.unmount);view.state.opened=true;await settle();
+  const limit=5*1024*1024;
+  const choose=size=>{
+    const target={files:[{name:'synthetic.xlsx',size}],value:'synthetic.xlsx'};
+    view.state.chooseFile({target});
+    return target;
+  };
+  choose(limit);
+  await view.state.compare();await settle();
+  assert.match(text(view.container),/CF-00042/);
+  const target=choose(limit+1);
+  await view.state.compare();await settle();
+  assert.equal(target.value,'');
+  assert.equal(view.state.file,null);
+  assert.equal(view.state.ready,false);
+  assert.equal(view.state.data,null);
+  assert.match(text(view.container),/Файл больше 5 МБ/);
+  assert.doesNotMatch(text(view.container),/CF-00042/);
+  assert.deepEqual(uploads,[limit]);
+});
+
 test('uploaded file only goes to read-only comparison and a new file clears evidence', async t => {
   const calls=[];
   const view=mount(component,props(async (url,opts) => {

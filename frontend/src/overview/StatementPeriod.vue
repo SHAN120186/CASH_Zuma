@@ -1,6 +1,7 @@
 <script setup>
 import {computed, onUnmounted, ref, watch} from 'vue';
 import {N_, tx} from '../i18n/index.js';
+import {statementSizeError} from '../bankStatementFile.js';
 import {formatCents, formatLongDate, toCents} from './format.js';
 import UncoveredBankPayments from './UncoveredBankPayments.vue';
 
@@ -139,7 +140,10 @@ watch([tab, filter, day], () => {limit.value = 30;});
 onUnmounted(() => {sourceEpoch++; reportEpoch++;});
 function chooseFile(event) {
   clearReport();
-  file.value = event.target.files?.[0] || null;
+  const selected = event.target.files?.[0];
+  error.value = statementSizeError(selected);
+  file.value = error.value ? null : selected || null;
+  if (error.value) event.target.value = '';
 }
 async function compare(confirmAccount = false) {
   const draft = props.draft;
