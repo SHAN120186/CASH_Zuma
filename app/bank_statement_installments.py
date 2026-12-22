@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from fastapi import HTTPException
 from sqlalchemy import or_, select
 
+from . import bank_statement_features as feature_flags
 from .bank_statement_request_number import request_numbers
 from .db import Account, PaymentRequest
 from .section_access import can_edit_section
@@ -102,6 +103,7 @@ def plan_parts(s, batch, account, user, lines, previous, named):
                or not line.document_number.strip() or not line.correspondent_account
                or request_numbers(line.purpose) != {rid}
                or line.correspondent_inn != req.counterparty_inn
+                or (feature_flags.early_link_enabled(line.company_id) and line.date == local_date(req.approved_at))
                or line.date < local_date(req.approved_at) for line in group):
             continue
         left = req.amount
@@ -131,6 +133,8 @@ def guard_groups(rows):
 def post_part(s, account, user, line, shown):
     """Inside the existing serialized signed savepoint, after token revalidation."""
     parent = get(s, PaymentRequest, shown['request_id'])
+    if feature_flags.early_link_enabled(line.company_id) and (not parent.approved_at or line.date <= local_date(parent.approved_at)):
+        raise HTTPException(409, 'Проверьте дату и документы перед привязкой.')
     check_payer(s, user, parent)
     if (parent.status != 'approved' or parent.account_id != account.id or account.currency != 'UZS'
             or not 0 < line.amount <= parent.amount

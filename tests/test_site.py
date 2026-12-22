@@ -19,6 +19,11 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select, func
 from app.main import app
 from app.db import *
+from sqlalchemy.engine import make_url
+_EXPECTED_TEST_DB = os.getenv('TEST_DATABASE_URL') or 'sqlite:///' + str(Path(TMP.name).resolve() / 'cashflow.sqlite3')
+if engine.url != make_url(_EXPECTED_TEST_DB):
+    raise RuntimeError('Unsafe test database: app.db loaded before isolation')
+
 from app.services import today
 from app.security import hash_password
 from app import clock
