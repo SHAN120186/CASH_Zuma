@@ -305,8 +305,9 @@ def morning_summary(request: Request, chat_id: int, report_date: date, today: da
 
         payments = [request_line(r, f'Просрочено с {r.due_date:%d.%m.%Y}' if r.due_date < today else '')
                     for r in requests if r.status == 'approved' and r.due_date <= today]
-        undecidable = undecidable_requests(s, companies, all_accounts, requests)
-        pending = [request_line(r, STAGE_LABELS[approval_stage(r)] + (' — сейчас некому решить' if r.id in undecidable else ''))
+        marks = decision_marks(s, companies, all_accounts, requests)
+        who = {None: '', 'can_decide': ' — сейчас некому решить', 'decided_by': ' — решает ВрИО'}
+        pending = [request_line(r, STAGE_LABELS[approval_stage(r)] + who[next(iter(marks.get(r.id, ())), None)])
                    for r in requests if r.status == 'pending']
 
         warnings = transit_report_warnings(s,companies,all_accounts,today)
@@ -473,7 +474,7 @@ def daily_summary_payload(s, chat_id, report_date, companies, codes, scope_id, c
         PaymentRequest.account_id.in_(list(accounts)), PaymentRequest.status.in_(['pending', 'approved']),
         PaymentRequest.id.not_in(select(CashFunding.request_id).where(CashFunding.mode=='batch', CashFunding.state=='received')))
                        .order_by(PaymentRequest.due_date, PaymentRequest.id)))
-    undecidable = undecidable_requests(s, companies, accounts, open_rows)
+    marks = decision_marks(s, companies, accounts, open_rows)
     for r in open_rows:
         a = accounts[r.account_id]
         label = STAGE_LABELS[approval_stage(r)] if r.status == 'pending' else (
@@ -484,8 +485,8 @@ def daily_summary_payload(s, chat_id, report_date, companies, codes, scope_id, c
                               'company_code': companies[a.company_id].code, 'currency': a.currency,
                               'amount': money(r.amount), 'purpose': mask_digits(request_purpose(r, funding, categories), 200),
                               'stage_label': label, 'status': r.status, 'due_date': str(r.due_date),
-                              # Only such requests carry the field, and the revision below does not see it.
-                              **({'can_decide': False} if r.id in undecidable else {})})
+                              # Only such requests carry a mark, and the revision below does not see it.
+                              **marks.get(r.id, {})})
 
     result = {'chat_id': chat_id, 'report_date': str(report_date), 'generated_at': utc_iso(now()),
               'companies': codes, 'scope_id': scope_id, 'balances': balances, 'opening_balances': opening_balances,
@@ -505,7 +506,7 @@ def daily_summary_payload(s, chat_id, report_date, companies, codes, scope_id, c
     revision_payload = {key: result[key] for key in financial_fields}
     # Who may decide is no change of money or of a request: appointing a deputy after 20:00 must not send the
     # whole evening report again. The bot adds the marks to the token of its own pages.
-    revision_payload['open_requests'] = [{k: v for k, v in row.items() if k != 'can_decide'} for row in open_requests]
+    revision_payload['open_requests'] = [{k: v for k, v in row.items() if k not in ('can_decide', 'decided_by')} for row in open_requests]
     result['revision'] = hashlib.sha256(json.dumps(revision_payload, ensure_ascii=False, sort_keys=True,
                                                   separators=(',', ':')).encode('utf-8')).hexdigest()
     return result
@@ -798,7 +799,7 @@ def roles_in(user, company, members, acting):
 STAGE_ROLE = {'check': 'accountant', 'finance': 'finance', 'director': 'director'}
 
 
-def responsible(r, account, company, users, members, acting=None, past=None, funding=None):
+def responsible(r, account, company, users, members, acting=None, past=None, funding=None, checker_pays=False):
     """Stage of an actionable request and the people who can act on it now (app/main.py decide,
     services.check_payer). Nobody else is reminded: a reminder must lead to a possible action.
     Pending requests: accountant check, finance, then the director only when the route snapshot
@@ -827,7 +828,7 @@ def responsible(r, account, company, users, members, acting=None, past=None, fun
         elif funding is None or funding.state=='received':
             right = pay_right(account)
             stage = 'cash_payment' if account.kind == 'cash' else 'bank_payment'
-            excluded = participants(r, include_check=account.kind not in ('bank', 'card')) | (past or set())
+            excluded = participants(r, include_check=account.kind not in ('bank', 'card') and not checker_pays) | (past or set())
         else:return None,[]
         fits = lambda roles: any(right in PERMS.get(x, ()) for x in roles)
     else:
@@ -859,21 +860,23 @@ def company_members(s):
     return members
 
 
-def undecidable_requests(s, companies, accounts, requests):
-    """Pending requests that nobody can decide now, by the rule the site applies to its own button:
-    the only director wrote or edited the request, already approved it as acting finance director,
-    lost access to «Заявки», or there is no such employee. «Директор — 38» in the group is wrong for
-    them: the director has nothing to press, the request waits for another person."""
+def decision_marks(s, companies, accounts, requests):
+    """Pending requests that the employee of their stage cannot decide, by the rule the site applies to its own button:
+    the only director wrote or edited the request, already approved it as acting finance director, lost access to
+    «Заявки», or there is no such employee. {id: {'can_decide': False}} when nobody can decide it now,
+    {id: {'decided_by': 'acting'}} when only a temporary deputy (ВрИО) can. «Директор — 38» in the group is wrong
+    for both: the director has nothing to press. Whoever must change a temporary password still counts: they do it
+    themselves at the next sign-in."""
     from .services import request_participant_history
     pending = [r for r in requests if r.status == 'pending']
     if not pending:
-        return set()
+        return {}
     users = list(s.scalars(select(User).where(User.active.is_(True)).order_by(User.id)))
     members, acting = company_members(s), acting_roles(s)
     history = {}
     for start in range(0, len(pending), 200):
         history.update(request_participant_history(s, [r.id for r in pending[start:start + 200]])[0])
-    able, result = {}, set()
+    able, result = {}, {}
 
     def works(u, company):
         key = (u.id, company.id)
@@ -887,8 +890,12 @@ def undecidable_requests(s, companies, accounts, requests):
         past = round_participants(s, r, batch={'participant_history': history})
         if approval_stage(r) != 'check':
             past = set(past) | history[r.id]['converters']
-        if not any(works(u, company) for u in responsible(r, account, company, users, members, acting, past)[1]):
-            result.add(r.id)
+        stage, people = responsible(r, account, company, users, members, acting, past)
+        people = [u for u in people if works(u, company)]
+        if not people:
+            result[r.id] = {'can_decide': False}
+        elif not any(STAGE_ROLE[stage] in roles_in(u, company, members, {}) for u in people):
+            result[r.id] = {'decided_by': 'acting'}
     return result
 
 
@@ -962,6 +969,11 @@ def pending_items(s, user_id=None, company_id=None):
         if r.id in converters:
             past = set(past) | converters[r.id]
         stage, people = responsible(r, account, company, users, members, acting, past,funding)
+        if not people and stage=='cash_payment' and include_check:
+            # A company without a cashier: the site lets the accountant who checked the cash request pay it
+            # (services.check_payer), and nobody else would be told.
+            people=[u for u in responsible(r,account,company,users,members,acting,all_participants(s,r,include_check=False),funding,checker_pays=True)[1]
+                    if 'accountant' in roles_in(u,company,members,acting)]
         # The site refuses an action in a section that is hidden or only for looking: no reminder about it either.
         # A payment is posted to «Операции»; a corporate card is paid in the request card itself.
         sections=('requests','ledger') if r.status=='approved' and (funding or account.kind!='card') else ('requests',)

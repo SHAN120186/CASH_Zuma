@@ -26,7 +26,8 @@ NEW_INDEXES={'ix_bank_statement_lines_batch':('bank_statement_lines',['batch_id'
              'ix_bank_statement_lines_account_date':('bank_statement_lines',['account_id','date']),
              'ix_bank_statement_lines_ledger':('bank_statement_lines',['ledger_id']),
              'ix_bank_statement_batches_account_status':('bank_statement_batches',['account_id','status']),
-             'ix_ledger_to_account':('ledger',['to_account_id'])}
+             'ix_ledger_to_account':('ledger',['to_account_id']),
+             'ix_audit_log_entity':('audit_log',['entity','entity_id'])}
 ASSETS=ROOT/'app'/'static'/'erp'/'assets'
 
 def tearDownModule():
@@ -37,7 +38,7 @@ def indexes():
     found={}
     with engine.connect() as conn:
         schema=inspect(conn)
-        for table in ('bank_statement_lines','bank_statement_batches','ledger'):
+        for table in ('bank_statement_lines','bank_statement_batches','ledger','audit_log'):
             for index in schema.get_indexes(table):found[index['name']]=(table,index['column_names'])
     return found
 
@@ -127,7 +128,7 @@ class IndexTests(unittest.TestCase):
         self.assertEqual(len(logs.records),1);self.assertIn('ix_bank_statement_lines_ledger',logs.output[0])
     def test_index_table_names(self):
         self.assertEqual({_index_table(d) for d in PERFORMANCE_INDEXES},
-                         {'ledger','payment_requests','request_cash_fundings','request_documents','bank_statement_lines','bank_statement_batches'})
+                         {'ledger','payment_requests','request_cash_fundings','request_documents','bank_statement_lines','bank_statement_batches','audit_log'})
     def test_batch_lines_query_uses_the_batch_index(self):
         initialize()
         query=select(BankStatementLine).where(BankStatementLine.batch_id==7).order_by(BankStatementLine.line)

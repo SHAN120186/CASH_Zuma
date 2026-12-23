@@ -489,6 +489,63 @@ class WhoCanDecideTests(unittest.TestCase):
         self.sections(staff['director'], requests='edit')
         self.assertEqual((self.counted(), self.on_site(staff['director']), reminded()), (({rid}, set()), {rid}, {rid}))
 
+    def test_requests_only_a_deputy_can_decide_are_named_so(self):
+        # The bot advises to appoint a deputy for them. «Директор — 38» would then come back, with nothing to press.
+        staff, deputy = self.staff(), self.make_user('operator', 'deputy')
+        own, ordinary = self.at_director(staff, staff['director']), self.at_director(staff, staff['employee'])
+        marks = lambda: {int(r['number'][3:]): {k: r[k] for k in ('can_decide', 'decided_by') if k in r} for r in self.data()['open_requests']}
+        stages = lambda: [r['stage_label'] for r in self.summary().json()['pending_approvals']]
+        before = self.data()['revision']
+        self.assertEqual(marks(), {own: {'can_decide': False}, ordinary: {}})
+        d = self.post('/api/delegations', {'user_id': deputy['id'], 'replaced_user_id': staff['director']['id'], 'role': 'director',
+                                           'starts_on': str(self.today), 'ends_on': str(self.today + timedelta(days=3)), 'reason': 'Директор сам создал заявку'})
+        self.assertEqual(d.status_code, 200, d.text)
+        deputy['client'].post('/api/login', json={'username': 'deputy', 'password': base.PASSWORD})
+        self.assertEqual(marks(), {own: {'decided_by': 'acting'}, ordinary: {}})
+        self.assertEqual((self.on_site(deputy), self.on_site(staff['director'])), ({own, ordinary}, {ordinary}))
+        self.assertEqual(stages(), ['Утверждение директором — решает ВрИО', 'Утверждение директором'])
+        self.assertEqual(self.data()['revision'], before)
+        self.assertEqual(self.post(f"/api/delegations/{d.json()['id']}/revoke", {'reason': 'Замещение больше не нужно'}).status_code, 200)
+        self.assertEqual(marks(), {own: {'can_decide': False}, ordinary: {}})
+
+    def test_everyone_who_took_part_is_left_out_like_on_the_site(self):
+        # Neither of them is the author or the last editor of the request; the journal is the only trace.
+        staff = self.staff()
+        for action in ('Заявка переведена в валюту', 'Новая версия документа заявки'):
+            rid = self.at_director(staff, staff['employee'])
+            with unit(True) as s:
+                s.add(Audit(company_id=self.companies['UZGERMED'], user_id=staff['director']['id'], entity='request', entity_id=str(rid), action=action))
+            mine, nobody = self.counted()
+            self.assertIn(rid, nobody, action)
+            self.assertEqual(mine, self.on_site(staff['director']), action)
+
+    def test_a_long_queue_is_checked_to_the_end(self):
+        staff = self.staff()
+        first = self.at_director(staff, staff['employee'])
+        with unit(True) as s:
+            row = s.get(PaymentRequest, first)
+            values = {c.key: getattr(row, c.key) for c in PaymentRequest.__table__.columns if c.key != 'id'}
+            s.add_all([PaymentRequest(**values) for _ in range(204)])
+        with unit() as s:
+            ids = sorted(s.scalars(select(PaymentRequest.id)))
+        with unit(True) as s:  # the journal is read in portions of 200
+            s.add(Audit(company_id=self.companies['UZGERMED'], user_id=staff['director']['id'], entity='request', entity_id=str(ids[-1]), action='Новая версия документа заявки'))
+        self.assertEqual(self.counted(), (set(ids[:-1]), {ids[-1]}))
+
+    def test_the_accountant_who_checked_a_cash_request_is_told_when_there_is_no_cashier(self):
+        staff = self.staff()
+        cash = self.account('Касса', 'cash', 'UZS', '5000.00')
+        self.link(staff['accountant'], 1003)
+        rid = self.at_director(staff, staff['employee'], account=cash)
+        self.decide(staff['director'], rid)
+        told = lambda: {(i['request_id'], i['assignee_user_id']) for i in self.pending()}
+        actions = lambda user: next(r['actions'] for r in user['client'].get('/api/requests', headers=user['h']).json() if r['id'] == rid)
+        self.assertIn('pay', actions(staff['accountant']))
+        self.assertEqual(told(), {(rid, staff['accountant']['id'])})
+        cashier = self.make_user('cashier', 'cashier')  # from now on it is the cashier's work
+        self.link(cashier, 1004)
+        self.assertEqual(told(), {(rid, cashier['id'])})
+
     def test_a_payer_without_operations_is_not_reminded_to_pay(self):
         # A payment is posted to «Операции»: with that section closed or only for looking the site answers 403.
         staff = self.staff()
