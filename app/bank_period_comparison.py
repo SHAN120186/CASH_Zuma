@@ -8,6 +8,7 @@ from urllib.parse import unquote
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from sqlalchemy import case, func, or_, select
+from starlette.concurrency import run_in_threadpool
 
 from .bank_period_parser import parse_period_statement
 from .bank_statement_api import _fingerprint, _line_data, _minor, _statement
@@ -32,6 +33,14 @@ CONTRACT_REFERENCE = re.compile(
     r'\s*(?:№|#|no?\.|no?(?=[\s\d]))\s*(\w+(?:[-/.]\w+)*)', re.I)
 CONTRACT_DASHES = str.maketrans('‐‑‒–—−', '------')
 CONTRACT_LOOKALIKES = str.maketrans('АВЕКМНОРСТХ', 'ABEKMHOPCTX')
+COMPARE_ATTEMPTS = 3
+
+
+class DataChanged(HTTPException):
+    """The company's data moved while a report was being read."""
+
+    def __init__(self):
+        super().__init__(409, 'Данные изменились во время сверки. Откройте выписку повторно.')
 
 
 def _contract_number(purpose):
@@ -400,7 +409,7 @@ def _report(s, user, account, source, binding, draft_id=None):
         last = balances(s, [account], end)[account.id] if end >= account.opening_date else None
     days = _operating_days(s, account, source, start, end, first)
     if revision(s) != stamp:
-        raise HTTPException(409, 'Данные изменились во время сверки. Откройте выписку повторно.')
+        raise DataChanged()
     return {'account': {'id': account.id, 'name': account.name, 'currency': account.currency},
             'statement': {k: v for k, v in source.items() if k != 'rows'}, 'binding': binding,
             'site': {'opening_balance': money(first['opening']) if first else None,
@@ -464,11 +473,26 @@ def account_statement_balances(s, user, accounts, as_of):
     return result
 
 
-def payment_document_rows(s, user, account, req, reference, fact_date):
-    """Show visible debits with the submitted order number and approved amount."""
-    if not reference.strip() or not _financial_reader(user) or 'hidden' in (
-            (getattr(user, '_sections', None) or {}).get(key) for key in ('requests', 'ledger')):
+def payment_document_rows(s, user, account, req, reference, fact_date, *, include_amount_mismatch=False, require_access=False):
+    """Show visible debits by order number; by default require the approved amount."""
+    accessible = _financial_reader(user) and 'hidden' not in (
+        (getattr(user, '_sections', None) or {}).get(key) for key in ('requests', 'ledger'))
+    if not accessible:
+        if require_access:
+            raise HTTPException(403, 'Проверка выписки недоступна. Обратитесь к бухгалтеру.')
         return []
+    # Fail closed on any private preview in the company, independent of the reference.
+    if require_access and user.role != 'admin':
+        b = BankStatementBatch
+        hidden_preview = s.scalar(select(b.id).where(
+            b.company_id == account.company_id, b.status == 'preview',
+            or_(b.created_by.is_(None), b.created_by != user.id)
+        ).limit(1))
+        if hidden_preview is not None:
+            raise HTTPException(403, 'Проверка выписки недоступна. Обратитесь к бухгалтеру.')
+    if not reference.strip():
+        return []
+
     b, line = BankStatementBatch, BankStatementLine
     rows = s.execute(select(b, line).join(line, line.batch_id == b.id).where(
         b.company_id == account.company_id, b.account_id == account.id, b.currency == account.currency,
@@ -477,7 +501,7 @@ def payment_document_rows(s, user, account, req, reference, fact_date):
         line.company_id == b.company_id, line.account_id == account.id, line.direction == 'out',
         line.date.between(b.period_from, b.period_to), line.date <= fact_date,
         line.date >= date.fromordinal(max(date.min.toordinal(), fact_date.toordinal()-31)),
-        line.document_number == reference.strip(), line.amount == req.amount
+        line.document_number == reference.strip(), or_(line.amount == req.amount, include_amount_mismatch)
     ).order_by((b.status == 'committed').desc(), b.period_to.desc(), b.id.desc(), line.line))
     items = {}
     for batch, row in rows:
@@ -561,16 +585,36 @@ def compare_saved(id: int, request: Request, account_id: int, currency: str = cu
 
 @router.post('/compare-period')
 async def compare_file(request: Request, account_id: int, currency: str = currency_param, confirm_account: bool = False):
-    with unit() as s:
-        _context(s, request, account_id, currency)
+    # Only the body is read on the event loop; session checks, parsing and the report run in the threadpool.
+    await run_in_threadpool(_compare_file_access, request, account_id, currency)
     filename = unquote(request.headers.get('X-Filename', ''))
     if len(filename) > 220 or not filename.lower().endswith(('.xlsx', '.xls', '.html', '.htm')):
         raise HTTPException(422, 'Выберите банковскую выписку IABS в формате XLSX, XLS или HTML.')
     raw = await read_upload(request, limit=MAX_BYTES, too_large='Файл больше 5 МБ.')
+    return await run_in_threadpool(_compare_file_report, request, raw, account_id, currency, confirm_account)
+
+
+def _compare_file_access(request, account_id, currency):
+    with unit() as s:
+        _context(s, request, account_id, currency)
+
+
+def _compare_file_report(request, raw, account_id, currency, confirm_account):
     try:
         source = parse_period_statement(raw)
     except StatementParseError as exc:
         raise HTTPException(422, str(exc)) from exc
+    # A colleague may save something while this thread reads. Nothing is written
+    # here, so read again instead of asking the user to send the file once more.
+    for attempt in range(1, COMPARE_ATTEMPTS + 1):
+        try:
+            return _compare_file_read(request, source, account_id, currency, confirm_account)
+        except DataChanged:
+            if attempt == COMPARE_ATTEMPTS:
+                raise
+
+
+def _compare_file_read(request, source, account_id, currency, confirm_account):
     with unit() as s:
         user, account = _context(s, request, account_id, currency)
         check_statement_currency(account, source)

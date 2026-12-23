@@ -18,7 +18,9 @@ from urllib.parse import unquote
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from sqlalchemy import or_, select
+from starlette.concurrency import run_in_threadpool
 
+from . import bank_statement_features as feature_flags
 from .bank_statement_models import BankStatementBatch, BankStatementLine
 from .bank_statement_approved_debit import check_early_debit, debit_predates_approval, payee_candidate, treasury_account
 from .bank_payment_date import documented_payee, may_correct
@@ -368,6 +370,9 @@ def _classify(s, lines, account, previous, user):
             # the debit is posted «На разбор» and a person matches it with the evidence.
             if line.date < local_date(direct.approved_at or direct.created_at):
                 line.status = 'review'; line.reason = PREDATES_APPROVAL; continue
+            if feature_flags.early_link_enabled(line.company_id) and (
+                    direct.approved_at is None or line.date == local_date(direct.approved_at)):
+                line.status = 'review'; line.reason = 'Дата или порядок согласования требует проверки.'; continue
             if 'pay_bank' not in perms_of(user) or not can_edit_section(user, 'requests', 'ledger'):
                 line.status = 'review'; line.reason = 'Для оплаты нужен доступ к заявкам и операциям.'; continue
             line.status = 'auto_pay_candidate'; line.reason = ''; line.request_id = direct.id; continue
@@ -1069,6 +1074,17 @@ def preview_drive_statement(data: DriveSelection, request: Request,
 async def preview(request: Request, account_id: int | None = None,
                   currency: str | None = Query(default=None, pattern=r'^(UZS|USD|EUR)$'),
                   fee_category_id: int | None = Query(default=None, ge=1)):
+    # Only the body is read on the event loop; session checks, parsing and the
+    # write transaction run in the threadpool so one upload does not stall the site.
+    await run_in_threadpool(_preview_access, request, account_id, currency)
+    filename = unquote(request.headers.get('X-Filename', '')).replace('\\', '/').split('/')[-1].strip()
+    if not filename or len(filename) > 220 or not filename.lower().endswith(('.xlsx', '.xls', '.html', '.htm')):
+        raise HTTPException(422, 'Выберите банковскую выписку IABS в формате XLSX, XLS или HTML.')
+    raw = await read_upload(request, limit=MAX_BYTES, too_large='Файл больше 5 МБ.')
+    return await run_in_threadpool(_parse_and_save_preview, request, raw, filename, account_id, currency, fee_category_id)
+
+
+def _preview_access(request, account_id, currency):
     with unit() as s:
         session_user(s, request, ('pay_bank', 'import'))
         if (account_id is None) != (currency is None):
@@ -1079,10 +1095,9 @@ async def preview(request: Request, account_id: int | None = None,
                 raise HTTPException(422, 'Выберите действующий банковский счёт.')
             if account.currency != currency:
                 raise HTTPException(422, 'Выбранная валюта не совпадает с валютой счёта.')
-    filename = unquote(request.headers.get('X-Filename', '')).replace('\\', '/').split('/')[-1].strip()
-    if not filename or len(filename) > 220 or not filename.lower().endswith(('.xlsx', '.xls', '.html', '.htm')):
-        raise HTTPException(422, 'Выберите банковскую выписку IABS в формате XLSX, XLS или HTML.')
-    raw = await read_upload(request, limit=MAX_BYTES, too_large='Файл больше 5 МБ.')
+
+
+def _parse_and_save_preview(request, raw, filename, account_id, currency, fee_category_id):
     try:
         source = parse_xlsx_statement(raw) if filename.lower().endswith('.xlsx') else parse_bank_statement(raw)
     except StatementParseError as exc:
@@ -1403,7 +1418,8 @@ def _list_unallocated(s, kind):
         Ledger.id == BankStatementLine.ledger_id).join(Account, Account.id == BankStatementLine.account_id).where(
         BankStatementBatch.status == 'committed', BankStatementLine.direction == kind,
         Ledger.category_id == unallocated_id, Ledger.kind == kind, Ledger.reversal_of.is_(None),
-        Ledger.id.not_in(reversed_ids), Ledger.id.not_in(deleted_ledger_ids(s)))).all()
+        Ledger.id.not_in(reversed_ids), Ledger.id.not_in(deleted_ledger_ids(s)))
+        .order_by(BankStatementLine.date.desc(), BankStatementLine.id)).all()
     # 2.44.0: «Вернуть на проверку» is offered exactly where the server accepts it.
     from .bank_statement_suspense import SUSPENSE_STATUSES, release_blocks
     blocked = release_blocks(s, [(line, entry) for line, entry, _ in rows])
@@ -1643,6 +1659,9 @@ def match(id: int, data: MatchInput, request: Request, draft: bool = False):
         grouped_ledgers, grouped_requests = grouped_operations(s, line.account_id, 'out')
         if prior or req.id in grouped_requests:
             raise HTTPException(409, 'Заявка уже связана с другой строкой выписки.')
+        from . import bank_statement_features as feature_flags
+        if feature_flags.early_link_enabled(s.info.get('company_id')) and (not req.approved_at or line.date == local_date(req.approved_at)):
+            raise HTTPException(409, 'Неизвестен порядок списания и согласования. Проверьте документы.')
         early = debit_predates_approval(line, req)
         document_id = None
         if early:
@@ -1708,7 +1727,7 @@ def daily(request: Request, date: date, currency: str = Query(pattern=r'^(UZS|US
             return {'date': str(date), 'currency': currency, 'credit_total': '0.00', 'debit_total': '0.00',
                     'accounts': [], 'source': 'bank_statements', 'available': False, 'uncertain': False}
         all_lines = list(s.scalars(select(BankStatementLine).where(BankStatementLine.batch_id.in_(list(batches)),
-                    BankStatementLine.date == date)))
+                    BankStatementLine.date == date).order_by(BankStatementLine.id)))
         lines = [line for line in all_lines if line.include_in_daily]
         uncertain = any(line.uncertain for line in all_lines)
         totals = {}

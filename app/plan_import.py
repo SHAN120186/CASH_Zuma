@@ -15,6 +15,7 @@ from typing import Literal
 from fastapi import APIRouter, Request, HTTPException, Query
 from pydantic import BaseModel, Field, ConfigDict
 from sqlalchemy import select
+from starlette.concurrency import run_in_threadpool
 from openpyxl.utils.datetime import from_excel
 from .category_catalog import catalog
 from .db import unit, User, Company, Category, CashPlan, PlanImportBatch
@@ -149,8 +150,15 @@ def preview(s,u,raw,name,company_id,year,month_from,month_to):
 @router.post('/api/plan-import/preview')
 async def plan_import_preview(request:Request,company_id:int,year:int=Query(ge=2000,le=2100),month_from:int=Query(ge=1,le=12),month_to:int=Query(ge=1,le=12)):
     if month_from>month_to:raise HTTPException(422,'Начальный месяц позже конечного.')
-    with unit() as s:u,_=session_user(s,request,'import');uid=u.id
+    # Только чтение тела выполняется в цикле событий; проверка сеанса, разбор XLSX и запись — в пуле потоков.
+    await run_in_threadpool(plan_import_access,request)
     raw=await read_upload(request)
+    return await run_in_threadpool(plan_import_save,request,raw,company_id,year,month_from,month_to)
+
+def plan_import_access(request):
+    with unit() as s:session_user(s,request,'import')
+
+def plan_import_save(request,raw,company_id,year,month_from,month_to):
     name=Path(unquote(request.headers.get('X-Filename','cash-flow-plan.xlsx'))).name
     if not name.lower().endswith('.xlsx'):raise HTTPException(422,'Для планов поддерживается только XLSX.')
     with unit(True) as s:

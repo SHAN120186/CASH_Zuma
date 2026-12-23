@@ -16,6 +16,7 @@ from hashlib import sha256
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from sqlalchemy import String, cast, or_, select
+from . import bank_statement_features as feature_flags
 
 from .bank_statement_api import REQUEST_ID, _can_read_requests, _ledger_edit_token
 from .bank_statement_guard import accounted_line_ids
@@ -35,6 +36,7 @@ router = APIRouter()
 LINK_ACTION = 'Списание выписки привязано к заявке'
 UNLINK_ACTION = 'Списание выписки отвязано от заявки'
 POLICY = 'existing_bank_debit_to_approved_request_no_new_ledger_v1'
+EARLY = 'Банк списал деньги раньше утверждения заявки.'
 # Lines whose bank debit is still open for review count towards ambiguity: if
 # such a line could also be the payment of the request, linking is unsafe.
 OPEN_STATUSES = ('review', 'reviewed', 'ambiguous_duplicate')
@@ -175,7 +177,7 @@ def _strict_counts(lines, requests):
     return per_line, per_request
 
 
-def _candidates(s, user, batch, account, ctx=None):
+def _candidates(s, user, batch, account, ctx=None, allow_early=False):
     """Pairs of posted debits of one statement with approved requests of its account.
 
     ``ctx`` (2.41.0, «Закрыть оплаченные по выпискам») carries the same reads
@@ -254,9 +256,11 @@ def _candidates(s, user, batch, account, ctx=None):
     else:
         blocked, unknown, names, payer = ctx['blocked'], ctx['unknown'], ctx['names'], ctx['payer']
     rows = []
+    guard_same_day = feature_flags.early_link_enabled(s.info.get('company_id'))
     for line, entry, req in pairs:
         numbers = _request_ids(line)
         reason = ''
+        order_unknown = bool(guard_same_day and req.approved_at and entry.date == local_date(req.approved_at))
         if len(numbers) > 1:
             reason = 'В назначении указано несколько заявок.'
         elif numbers and req.id not in numbers:
@@ -269,8 +273,10 @@ def _candidates(s, user, batch, account, ctx=None):
             reason = 'Правило уже назначило списанию другую статью. Привязка недоступна.'
         elif not route_complete(req):
             reason = 'Заявка не прошла все этапы согласования.'
-        elif req.approved_at is None or entry.date < local_date(req.approved_at):
-            reason = 'Банк списал деньги раньше утверждения заявки.'
+        elif req.approved_at is None and allow_early:
+            reason = 'Дата утверждения заявки неизвестна. Привязка недоступна.'
+        elif not allow_early and (req.approved_at is None or entry.date < local_date(req.approved_at)):
+            reason = EARLY
         elif req.id in blocked:
             reason = blocked[req.id]
         elif per_line[line.id] > 1:
@@ -279,12 +285,18 @@ def _candidates(s, user, batch, account, ctx=None):
             reason = MANY_DEBITS
         elif req.id in payer:
             reason = payer[req.id]
+        elif allow_early and entry.date < local_date(req.approved_at):
+            reason = EARLY
+        if not reason and order_unknown:
+            reason = 'Дата оплаты и согласования совпадает; порядок в течение дня неизвестен.'
         rows.append({'line_id': line.id, 'ledger_id': entry.id, 'request_id': req.id, 'number': _number(req.id),
             'request_version': req.version, 'date': str(line.date), 'document_number': line.document_number,
             'counterparty': line.correspondent_name, 'counterparty_inn': line.correspondent_inn,
             'request_counterparty': req.counterparty, 'request_inn': req.counterparty_inn,
             'amount': money(line.amount), 'request_amount': money(req.amount), 'due_date': str(req.due_date),
             'approved_on': str(local_date(req.approved_at)) if req.approved_at else None,
+            **({'_order_unknown': order_unknown} if guard_same_day else {}),
+            **({'paid_before_approval': bool(req.approved_at and entry.date < local_date(req.approved_at))} if allow_early else {}),
             'from_category_id': entry.category_id, 'from_category_name': names.get(entry.category_id, ''),
             'category_id': req.category_id, 'category_name': names.get(req.category_id, ''),
             'status': 'blocked' if reason else 'ready', 'reason': reason,
@@ -336,6 +348,8 @@ def _review(s, user, batch, account):
         'policy': POLICY, 'rows': [{key: row[key] for key in ('line_id', 'ledger_id', 'request_id',
             'request_version', 'status', 'reason', 'from_category_id', 'category_id', '_fingerprint', '_entry')}
             for row in rows]}
+    if feature_flags.early_link_enabled(s.info.get('company_id')):
+        snapshot['same_day_guard'] = True
     encoded = json.dumps(snapshot, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()
     token = hmac.new(jwt_key().encode(), encoded, sha256).hexdigest()
     public = [{key: value for key, value in row.items() if not key.startswith('_')} for row in rows]

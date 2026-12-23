@@ -34,9 +34,10 @@ from collections import Counter, defaultdict
 from hashlib import sha256
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictBool
 from sqlalchemy import func, or_, select
 
+from .bank_statement_request_links import EARLY
 from .bank_account_move import _Journal, _flows
 from .bank_statement_api import _line_data, _posting_summary, _statement, _validate_bank_binding
 from .bank_statement_approved_debit import debit_predates_approval, payee_candidate
@@ -65,7 +66,9 @@ ALLOCATION_ACTION = 'Распределено банковское списан�
 OTHER_BANK = 'На другом банке компании есть заявка с той же суммой и ИНН.'
 ALLOCATED = 'Списание распределено вручную как отдельный расход.'
 # Only these leave a pair valid apart from the choice itself: a person may choose.
-MANUAL_REASONS = AMBIGUOUS | {OTHER_BANK, ALLOCATED}
+from . import bank_statement_features as feature_flags
+ORDER_UNKNOWN = 'Дата оплаты и согласования совпадает; порядок в течение дня неизвестен.'
+MANUAL_REASONS = AMBIGUOUS | {OTHER_BANK, ALLOCATED, EARLY}
 NOT_RECONCILED = ('Выписка пока не сходится с учётом. Если раньше по этому счёту есть выписки с незакрытыми '
                   'списаниями, закройте их и проверьте заново, иначе сопоставьте строку вручную.')
 NOT_AUTOMATIC = 'Однозначной пары нет (другая дата без номера CF или несколько совпадений): сопоставьте строку вручную.'
@@ -77,7 +80,7 @@ BEFORE_CUTOFF = ('Списание учтено выпиской старого 
 PAYER_RIGHT = 'Оплату банковской заявки проводит расчётный бухгалтер.'
 PAYER_PARTICIPANT = 'Автор, редакторы и согласующие заявки (в том числе в прежних кругах согласования) не проводят её оплату.'
 SIGNED = ('kind', 'batch_id', 'line_id', 'ledger_id', 'request_id', 'request_version', 'status', 'reason',
-          'from_category_id', 'category_id', '_fingerprint', '_entry')
+          'from_category_id', 'category_id', '_fingerprint', '_entry', 'paid_before_approval', '_other_bank_ids', '_allocated')
 CHUNK = 500
 HISTORY_CHUNK = 300
 LIMIT = 200
@@ -87,6 +90,7 @@ class Pair(BaseModel):
     model_config = ConfigDict(extra='forbid')
     line_id: StrictInt = Field(ge=1)
     request_id: StrictInt = Field(ge=1)
+    documents_checked: StrictBool = False
 
 
 class CloseConfirm(BaseModel):
@@ -298,7 +302,12 @@ def _context(s, user, eligible, approved, visible, names):
 
 # ---------------------------------------------------------------- rows of a payer
 
-def _match_row(batch, account, line, reason, ctx):
+def _order_unknown(s, line, req):
+    return bool(feature_flags.early_link_enabled(s.info.get('company_id')) and
+                (not req.approved_at or line.date == local_date(req.approved_at)))
+
+
+def _match_row(s, batch, account, line, reason, ctx):
     """A review line for the existing /match route (its candidates are what that route accepts)."""
     if line.status != 'review':
         return None
@@ -306,6 +315,7 @@ def _match_row(batch, account, line, reason, ctx):
     found = [req for req in ctx['requests'].get(account.id, []) if req.id in ctx['visible']
              and req.amount == line.amount and payee_candidate(line, req, False)
              and (not numbers or numbers == {req.id}) and not debit_predates_approval(line, req)
+             and not _order_unknown(s, line, req)
              and req.id not in ctx['blocked'] and req.id not in ctx['payer']]
     if not found:
         return None
@@ -347,7 +357,7 @@ def _pay_rows(s, user, ctx, pay, pay_context, skipped, blocked, manual):
                 req = by_id[decision['request_id']]
                 # The planned-date key does not look at the approval; post_ledger refuses a bank date before it.
                 early = line.date < local_date(req.approved_at or req.created_at)
-                stop = (PREDATES_APPROVAL if early else '') or ctx['blocked'].get(req.id) or ctx['payer'].get(req.id) or ''
+                stop = (PREDATES_APPROVAL if early else '') or ctx['blocked'].get(req.id) or ctx['payer'].get(req.id) or '' or ('Неизвестен порядок списания и согласования' if _order_unknown(s, line, req) else '')
                 if summary['partial_allowed'] or stop:
                     rows.append({'kind': 'pay', **_place(batch, account), **_line_fields(line), 'ledger_id': None,
                         'request_id': req.id, 'number': _number(req.id), 'request_version': decision['request_version'],
@@ -363,7 +373,7 @@ def _pay_rows(s, user, ctx, pay, pay_context, skipped, blocked, manual):
             if decision.get('reason') == PREDATES_APPROVAL:
                 blocked.append(_blocked({'kind': 'pay', **_place(batch, account), **_line_fields(line)}, PREDATES_APPROVAL))
                 continue
-            row = _match_row(batch, account, line, NOT_AUTOMATIC if summary['partial_allowed'] else NOT_RECONCILED, ctx)
+            row = _match_row(s, batch, account, line, NOT_AUTOMATIC if summary['partial_allowed'] else NOT_RECONCILED, ctx)
             if row:
                 choices.append((line, row))
         # 2.41.3: nor is a person offered to pay it a second time.
@@ -375,15 +385,16 @@ def _pay_rows(s, user, ctx, pay, pay_context, skipped, blocked, manual):
     return rows
 
 
-def _rows(s, user, eligible, approved, visible, accounts, categories):
+def _rows(s, user, eligible, approved, visible, accounts, categories, early_enabled):
     """Ready, manual and blocked rows for a payer; nothing is written."""
+    manual_reasons = (MANUAL_REASONS | {ORDER_UNKNOWN}) if early_enabled else (MANUAL_REASONS - {EARLY})
     names = {c.id: c.name for c in categories}
     ctx, pay, pay_context = _context(s, user, eligible, approved, visible, names)
     approved_by_id = {req.id: req for req in approved}
     link_rows = []
     for batch, account in eligible:
         lines = {line.id: line for line in ctx['lines'][batch.id]}
-        for row in _candidates(s, user, batch, account, ctx):
+        for row in _candidates(s, user, batch, account, ctx, allow_early=early_enabled):
             line = lines[row['line_id']]
             link_rows.append({**row, 'kind': 'link', **_place(batch, account),
                               'basis': 'cf_number' if request_numbers(line.purpose) == {row['request_id']} else 'amount_inn',
@@ -399,7 +410,7 @@ def _rows(s, user, eligible, approved, visible, accounts, categories):
             elsewhere[key].add(req.account_id)
             twins[key].append((req.account_id, req.id))
     allocated = set()
-    for chunk in _chunks({str(row['ledger_id']) for row in ready if row['kind'] == 'link'}):
+    for chunk in _chunks({str(row['ledger_id']) for row in (link_rows if early_enabled else ready) if row['kind'] == 'link'}):
         allocated |= set(s.scalars(select(Audit.entity_id).where(Audit.entity == 'ledger', Audit.entity_id.in_(chunk),
                                                                 Audit.action == ALLOCATION_ACTION)))
     unclassified = {c.id for c in categories if c.activity == 'unclassified'}
@@ -411,11 +422,20 @@ def _rows(s, user, eligible, approved, visible, accounts, categories):
         elif row['kind'] == 'link' and row['from_category_id'] not in unclassified and str(row['ledger_id']) in allocated:
             # A person allocated this debit to the article as a separate expense (as in payment_guards).
             row['status'], row['reason'] = 'blocked', ALLOCATED
+    # Preserve independent warnings and competing IDs for manual links.
+    for row in (link_rows if early_enabled else []):
+        if row['status'] == 'ready' or row['reason'] in manual_reasons:
+            line = row['_line']
+            row['_other_bank_ids'] = sorted({rid for inn in payee_inns(line)
+                for account_id, rid in twins[(row['currency'], line.amount, inn)]
+                if account_id != row['account_id']})
+            row['_allocated'] = (row['from_category_id'] not in unclassified
+                and str(row['ledger_id']) in allocated)
     ready = [row for row in ready if row['status'] == 'ready']
     # One-to-one across both kinds and every statement: a posted debit that is a valid link
     # candidate apart from the choice (it goes to the manual list) still claims its request, so
     # a review line of the same request is not paid in one click either.
-    claims = ready + [row for row in link_rows if row['status'] != 'ready' and row['reason'] in MANUAL_REASONS
+    claims = ready + [row for row in link_rows if row['status'] != 'ready' and (row['reason'] in manual_reasons or row.get('_order_unknown'))
                       and row['request_id'] not in ctx['payer']]
     lines_used = Counter(row['line_id'] for row in claims)
     requests_used = Counter(row['request_id'] for row in claims)
@@ -426,34 +446,38 @@ def _rows(s, user, eligible, approved, visible, accounts, categories):
     for row in link_rows:
         if row['status'] == 'ready':
             continue
-        if row['reason'] in MANUAL_REASONS and row['request_id'] not in ctx['payer']:
+        if row['reason'] in manual_reasons and row['request_id'] not in ctx['payer']:
             line = row['_line']
             group = groups.setdefault(row['line_id'], {'kind': 'link', **_place(row['_batch'], row['_account']),
                 **_line_fields(line), 'ledger_id': row['ledger_id'], 'purpose': line.purpose, 'reason': row['reason'],
                 'reasons': [], 'candidates': [], '_rows': {}, '_others': set()})
             if row['reason'] not in group['reasons']:
                 group['reasons'].append(row['reason'])
-            group['candidates'].append({**_candidate(approved_by_id[row['request_id']], names), 'reason': row['reason']})
+            if row.get('_other_bank_ids') and OTHER_BANK not in group['reasons']:
+                group['reasons'].append(OTHER_BANK)
+            if row.get('_allocated') and ALLOCATED not in group['reasons']:
+                group['reasons'].append(ALLOCATED)
+            group['candidates'].append({**_candidate(approved_by_id[row['request_id']], names), **({'reason': row['reason'], 'paid_before_approval': row['paid_before_approval'], 'order_unknown': bool(row.get('_order_unknown'))} if early_enabled else {'reason': row['reason']})})
             group['_rows'][row['request_id']] = row
-            if row['reason'] == OTHER_BANK:
+            if row['reason'] == OTHER_BANK or row.get('_other_bank_ids'):
                 # The request of another bank that made the choice manual is an alternative for the journal.
                 group['_others'].update(rid for inn in sorted(payee_inns(line))
                                         for account_id, rid in twins[(row['currency'], line.amount, inn)]
                                         if account_id != row['account_id'])
         else:
-            if row['reason'] in MANUAL_REASONS:
+            if row['reason'] in manual_reasons or row.get('_order_unknown'):
                 # A competitor of the same line that this payer may not pay: not offered, but still an alternative.
                 competitors[row['line_id']].add(row['request_id'])
             # The payer check comes after the ambiguity reasons in _candidates; it still forbids a choice.
-            blocked.append(_blocked(row, ctx['payer'][row['request_id']] if row['reason'] in MANUAL_REASONS
+            blocked.append(_blocked(row, ctx['payer'].get(row['request_id'], row['reason']) if row['reason'] in manual_reasons
                                     else row['reason']))
     for line_id, group in groups.items():
         group['_others'] |= competitors[line_id]
     for row in pay_rows:
         if row['status'] == 'ready':
             continue
-        match = (_match_row(row['_batch'], row['_account'], row['_line'], row['reason'], ctx)
-                 if row['reason'] in MANUAL_REASONS else None)
+        match = (_match_row(s, row['_batch'], row['_account'], row['_line'], row['reason'], ctx)
+                 if row['reason'] in manual_reasons else None)
         if match:
             manual.append(match)
         else:
@@ -589,6 +613,8 @@ def _linked(s, user, accounts, names):
 
 def _review(s, user):
     """The whole company in one read-only pass. Returns the reply and the signed rows for the commit."""
+    company_id = s.info.get('company_id')
+    early_enabled = feature_flags.early_link_enabled(company_id)
     linker = can_link(user)
     accounts = {account.id: account for account in s.scalars(select(Account))}
     categories = list(s.scalars(select(Category)))
@@ -605,15 +631,16 @@ def _review(s, user):
     visible = {req.id for req in approved if can_view_request(s, user, req)}
     rows = {'ready': [], 'manual': [], 'blocked': [], 'skipped': [], 'signed': [], 'unknown': None}
     if linker and eligible:
-        rows = _rows(s, user, eligible, approved, visible, accounts, categories)
+        rows = _rows(s, user, eligible, approved, visible, accounts, categories, early_enabled)
     skipped += rows['skipped']
     hidden = hidden_card_ids(s, accounts.values())
     stuck = _stuck(s, accounts, hidden, approved, visible, categories, {row['request_id'] for row in rows['ready']})
     linked = _linked(s, user, accounts, names)
     snapshot = {'user': user.id, 'company': s.info.get('company_id'), 'policy': POLICY, 'unallocated': rows['unknown'],
+                'early_enabled': early_enabled,
         'batches': [[batch.id, batch.sha256, account.id] for batch, account in eligible],
         'skipped': sorted(item['batch_id'] for item in skipped),
-        'rows': [{key: row.get(key) for key in SIGNED} for row in rows['signed']],
+        'rows': [{key: row.get(key) for key in (SIGNED + ('_order_unknown',) if early_enabled else SIGNED)} for row in rows['signed']],
         'manual': [[row['kind'], row['line_id'], [[c['request_id'], c['request_version']] for c in row['candidates']]]
                    for row in rows['manual']]}
     encoded = json.dumps(snapshot, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()
@@ -690,6 +717,8 @@ def commit_company(data: CloseConfirm, request: Request):
             raise HTTPException(409, 'Выбранная строка недоступна для закрытия. Проверьте заново.')
         if any((pair.line_id, pair.request_id) not in private['manual'] for pair in data.pairs):
             raise HTTPException(409, 'Ручной выбор доступен только для спорной строки. Проверьте заново.')
+        if any(any(private['manual'][(pair.line_id, pair.request_id)].get(key) for key in ('paid_before_approval', '_order_unknown')) and not pair.documents_checked for pair in data.pairs):
+            raise HTTPException(422, 'Подтвердите сверку документов для выбранной пары.')
         links = ([dict(private['link'][line_id], _manual=False) for line_id in data.line_ids]
                  + [dict(private['manual'][(pair.line_id, pair.request_id)], _manual=True) for pair in data.pairs])
         pays = [private['pay'][line_id] for line_id in data.pay_line_ids]
@@ -703,6 +732,10 @@ def commit_company(data: CloseConfirm, request: Request):
             if row['_manual']:
                 extra['alternatives'] = row['_alternatives']
                 extra['ambiguity'] = row['_ambiguity']
+                if row.get('paid_before_approval'):
+                    extra.update({'paid_before_approval': True, 'documents_checked': True})
+                if row.get('_order_unknown'):
+                    extra.update({'order_unknown': True, 'paid_before_approval': bool(row.get('paid_before_approval')), 'documents_checked': True})
             try:
                 with s.begin_nested():
                     done = _link_one(s, user, row, row['_batch'], row['_account'], data.reason, extra)

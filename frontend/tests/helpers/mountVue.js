@@ -15,9 +15,14 @@ export async function compileComponent(url, overrides = {}) {
   for (const [statement, bindings, , specifier] of imports) {
     let module;
     if (specifier === 'vue') module = Vue;
-    else if (overrides[specifier]) module = {default: overrides[specifier]};
+    // An SFC override is the component; any other override is the module's exports.
+    else if (overrides[specifier]) module = specifier.endsWith('.vue') ? {default: overrides[specifier]} : overrides[specifier];
     else if (specifier.endsWith('.vue')) module = {default: {render: () => Vue.h('component-stub')}};
-    else if (specifier.endsWith('.json')) module = {default: JSON.parse(fs.readFileSync(new URL(specifier, url), 'utf8'))};
+    else if (specifier.endsWith('.json')) {
+      // As in Vite, top-level JSON keys are also named exports.
+      const json = JSON.parse(fs.readFileSync(new URL(specifier, url), 'utf8'));
+      module = {...json, default: json};
+    }
     else module = await import(new URL(specifier, url).href);
     const index = modules.push(module) - 1;
     const variable = bindings.startsWith('{') ? bindings.replace(/\s+as\s+/g, ': ') : bindings;

@@ -23,6 +23,7 @@ from fastapi import APIRouter, HTTPException, Path, Query, Request, Response
 from openpyxl import load_workbook
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import func, or_, select
+from starlette.concurrency import run_in_threadpool
 
 from .bot_api import authenticate_bot, linked_user
 from .clock import LOCAL_TZ
@@ -276,6 +277,17 @@ async def upload_file(request: Request, format: Literal['pdf', 'xlsx'], id: int 
                       company_id: int = Query(gt=0),
                       telegram_user_id: TelegramId = Query(default=None, gt=0, lt=2**53)):
     # Authenticate before reading bytes, then repeat inside the write transaction after streaming.
+    # Only the body is read on the event loop; checks, XLSX validation and the write run in the threadpool.
+    lifecycle = await run_in_threadpool(_upload_access, request, id, company_id, telegram_user_id)
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > MAX_REPORT_SIZE:
+            raise HTTPException(413, 'Файл больше 20 МБ.')
+        raw.extend(chunk)
+    return await run_in_threadpool(_upload_save, request, format, id, company_id, telegram_user_id, lifecycle, raw)
+
+
+def _upload_access(request, id, company_id, telegram_user_id):
     authenticate_bot(request)
     ensure_archive_storage(request.app)
     with unit() as s:
@@ -284,12 +296,10 @@ async def upload_file(request: Request, format: Literal['pdf', 'xlsx'], id: int 
         own_draft(record, user)
         if record.status == 'deleted':
             raise HTTPException(409, 'Отчёт удалён. Сначала восстановите его.')
-        lifecycle = archive_lifecycle(s, id)
-    raw = bytearray()
-    async for chunk in request.stream():
-        if len(raw) + len(chunk) > MAX_REPORT_SIZE:
-            raise HTTPException(413, 'Файл больше 20 МБ.')
-        raw.extend(chunk)
+        return archive_lifecycle(s, id)
+
+
+def _upload_save(request, format, id, company_id, telegram_user_id, lifecycle, raw):
     content = bytes(raw)
     filename = valid_file(content, request.headers.get('X-Filename'), format)
     sha = hashlib.sha256(content).hexdigest()

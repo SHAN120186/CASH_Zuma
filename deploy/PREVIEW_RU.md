@@ -28,7 +28,7 @@
 ## Публикация следующей версии
 
 1. Внести изменения, обновить `release.json` (версию, дату и описание).
-2. Выполнить подходящие проверки: `node --test frontend/tests/*.test.js`, сборку из `frontend`, `python tests/test_site.py`, `python -m unittest discover -s tests -p test_preview.py`.
+2. Выполнить подходящие проверки: `pnpm --dir frontend test` (подключает узбекский словарь; простой `node --test` без него выдаёт ложные ошибки), сборку из `frontend`, `python tests/test_site.py`, `python -m unittest discover -s tests -p test_preview.py`.
 3. Проверить `git diff` и состав коммита, выполнить `git commit` и `git push`.
 4. Запустить `UPDATE_PREVIEW.bat` или `.venv-local/Scripts/python.exe deploy/preview.py --update`.
 5. Проверить сайт, `/health` и `/version.json`. Передать пользователю ссылку на коммит и временный адрес.

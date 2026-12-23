@@ -7,6 +7,7 @@ from urllib.parse import unquote, quote
 from typing import Literal
 from fastapi import APIRouter, Request, HTTPException
 from fastapi.responses import Response
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, ConfigDict
 from sqlalchemy import select
 from .db import *
@@ -112,8 +113,15 @@ def template(request:Request):
 
 @router.post('/api/import/preview')
 async def import_preview(request:Request):
-    with unit() as s:u,_=session_user(s,request,'import');uid=u.id
+    # Только чтение тела выполняется в цикле событий; проверка сеанса, разбор файла и запись — в пуле потоков.
+    await run_in_threadpool(import_preview_access,request)
     raw=await read_upload(request)
+    return await run_in_threadpool(import_preview_save,request,raw)
+
+def import_preview_access(request):
+    with unit() as s:session_user(s,request,'import')
+
+def import_preview_save(request,raw):
     name=Path(unquote(request.headers.get('X-Filename','transactions.csv'))).name
     with unit(True) as s:
         u,_=session_user(s,request,'import')
@@ -189,8 +197,16 @@ def writable_ledger(s,u,id):
 
 @router.post('/api/ledger/{id}/document')
 async def add_document(id:int,request:Request):
-    with unit() as s:u,_=session_user(s,request);uid=u.id;writable_ledger(s,u,id)
+    # Только чтение тела выполняется в цикле событий; проверки и запись — в пуле потоков.
+    uid=await run_in_threadpool(add_document_access,id,request)
     raw=await read_upload(request, MAX_DOCUMENT, 'Файл больше 10 МБ.')
+    return await run_in_threadpool(add_document_save,id,request,raw,uid)
+
+def add_document_access(id,request):
+    with unit() as s:u,_=session_user(s,request);uid=u.id;writable_ledger(s,u,id)
+    return uid
+
+def add_document_save(id,request,raw,uid):
     name=Path(unquote(request.headers.get('X-Filename','document'))).name
     suffix=Path(name).suffix.lower();name=safe_filename(name,suffix)
     allowed={'.pdf':('application/pdf',b'%PDF-'),'.png':('image/png',b'\x89PNG\r\n\x1a\n'),'.jpg':('image/jpeg',b'\xff\xd8\xff'),'.jpeg':('image/jpeg',b'\xff\xd8\xff')}
@@ -299,11 +315,19 @@ def request_documents(id:int,request:Request,history:bool=False):
 
 @router.post('/api/requests/{id}/documents')
 async def add_request_document(id:int,kind:Literal['internal','contract','other'],request:Request):
+    # Только чтение тела выполняется в цикле событий; проверки, разбор файла и запись — в пуле потоков.
+    uid=await run_in_threadpool(add_request_document_access,id,kind,request)
+    raw=await read_upload(request,MAX_DOCUMENT,'Файл больше 10 МБ.')
+    return await run_in_threadpool(add_request_document_save,id,kind,request,raw,uid)
+
+def add_request_document_access(id,kind,request):
     with unit() as s:
         user,_=session_user(s,request);payment=get(s,PaymentRequest,id);mode=request_document_access(s,user,payment,True)
         if mode=='closing' and kind!='other':raise HTTPException(409,'После оплаты картой прикладываются только прочие (закрывающие) документы.')
         check_document_version(payment,request_version_of(request));uid=user.id
-    raw=await read_upload(request,MAX_DOCUMENT,'Файл больше 10 МБ.')
+    return uid
+
+def add_request_document_save(id,kind,request,raw,uid):
     name=Path(unquote(request.headers.get('X-Filename','document'))).name
     suffix=Path(name).suffix.lower();name=safe_filename(name,suffix);mime=request_file_type(raw,suffix)
     with unit(True) as s:

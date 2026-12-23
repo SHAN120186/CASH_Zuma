@@ -1,5 +1,7 @@
 from __future__ import annotations
+import logging as _logging
 import os
+import re as _re
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -685,14 +687,57 @@ PERFORMANCE_INDEXES = [
     'CREATE INDEX IF NOT EXISTS ix_payment_requests_category_status ON payment_requests (category_id, status, due_date)',
     'CREATE INDEX IF NOT EXISTS ix_request_cash_fundings_fee_state ON request_cash_fundings (fee_category_id, state)',
     'CREATE INDEX IF NOT EXISTS ix_request_documents_request_active ON request_documents (request_id, active)',
+    # Выписки и переводы: строки пакета, строки счёта за дни, связь с операцией, пакеты счёта по статусу, входящие переводы.
+    'CREATE INDEX IF NOT EXISTS ix_bank_statement_lines_batch ON bank_statement_lines (batch_id)',
+    'CREATE INDEX IF NOT EXISTS ix_bank_statement_lines_account_date ON bank_statement_lines (account_id, date)',
+    'CREATE INDEX IF NOT EXISTS ix_bank_statement_lines_ledger ON bank_statement_lines (ledger_id)',
+    'CREATE INDEX IF NOT EXISTS ix_bank_statement_batches_account_status ON bank_statement_batches (account_id, status)',
+    'CREATE INDEX IF NOT EXISTS ix_ledger_to_account ON ledger (to_account_id)',
 ]
+
+def _index_table(ddl):
+    return _re.search(r' ON (\w+) \(', ddl).group(1)
+
+def _index_name(ddl):
+    return ddl.split(' ON ')[0].rsplit(' ', 1)[-1]
+
+def _existing_indexes(engine):
+    """Names of indexes already on the indexed tables; empty when the catalogue cannot be read."""
+    from sqlalchemy import inspect
+    try:
+        with engine.connect() as conn:
+            schema = inspect(conn)
+            tables = {_index_table(ddl) for ddl in PERFORMANCE_INDEXES} & set(schema.get_table_names())
+            return {index['name'] for table in sorted(tables) for index in schema.get_indexes(table)}
+    except Exception:
+        return set()
+
+def ensure_performance_indexes(engine):
+    """Additive indexes for a database that skips initialize(); one failure never stops start-up."""
+    from sqlalchemy import text
+    log = _logging.getLogger(__name__)
+    # CREATE INDEX IF NOT EXISTS still locks the table on PostgreSQL: skip indexes that are already there.
+    existing = _existing_indexes(engine)
+    for ddl in PERFORMANCE_INDEXES:
+        if _index_name(ddl) in existing:continue
+        try:
+            with engine.begin() as conn:
+                # A long transaction holding the table must not hang start-up: give up after 3 s.
+                if engine.dialect.name == 'postgresql':conn.execute(text("SET LOCAL lock_timeout = '3s'"))
+                conn.execute(text(ddl))
+        except Exception as exc:
+            reason = (str(getattr(exc, 'orig', None) or exc).splitlines() or [''])[0][:200]
+            log.warning('Performance index skipped: %s (%s: %s)', _index_name(ddl), type(exc).__name__, reason)
 
 def initialize():
     Base.metadata.create_all(engine)
     # Additive migration of the pilot schema. Existing financial rows are kept.
     from sqlalchemy import inspect, text
     with engine.begin() as conn:
-        for ddl in PERFORMANCE_INDEXES:conn.execute(text(ddl))
+        # Bank statement tables exist only when their models were imported (the site, not every script).
+        present = set(inspect(conn).get_table_names())
+        for ddl in PERFORMANCE_INDEXES:
+            if _index_table(ddl) in present:conn.execute(text(ddl))
     with engine.begin() as conn:
         if not SQLITE:conn.execute(text('SELECT pg_advisory_xact_lock(7312801)'))
         schema = inspect(conn)

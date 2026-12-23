@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from sqlalchemy import select, func
+from starlette.concurrency import run_in_threadpool
 from .db import CashFlowOsvSource, CashFlowOsvPreview, Setting, now, unit
 from .security import session_user, require_permission, perms_of
 from .section_access import can_edit_section
@@ -81,11 +82,18 @@ def list_sources(request:Request):
 
 @router.post('/api/cashflow-osv/preview')
 async def upload_preview(request:Request):
-    with unit() as s:edit(s,request)
+    # Только чтение тела выполняется в цикле событий; проверка прав, разбор XLSX и запись — в пуле потоков.
+    await run_in_threadpool(upload_preview_access,request)
     raw_body=bytearray()
     async for chunk in request.stream():
         raw_body.extend(chunk)
         if len(raw_body)>MAX_BODY:raise HTTPException(413,'Запрос больше 24 МБ.')
+    return await run_in_threadpool(upload_preview_save,request,raw_body)
+
+def upload_preview_access(request):
+    with unit() as s:edit(s,request)
+
+def upload_preview_save(request,raw_body):
     try:data=PreviewIn.model_validate_json(bytes(raw_body))
     except ValidationError:raise HTTPException(422,'Нужны банковский XLSX и, при наличии, XLSX образца отчёта.')
     name,bank=decode_file(data.bank_filename,data.bank_base64)

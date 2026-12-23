@@ -23,6 +23,7 @@ from .security import perms_of
 from .services import budget_state, deleted_ledger_ids, local_date, log, money, post_ledger
 from .bank_statement_unallocated import ensure_category
 from .bank_statement_line_group import pays_inn
+from . import bank_statement_features as feature_flags
 from .bank_statement_suspense import DOCUMENT, FEE, NO_INN, NO_RULE_HINTS, OWN_OUT, REQUEST, TWIN_OUT, released_ids
 
 
@@ -221,9 +222,9 @@ def classify_unallocated_out(s, batch, lines, account, user, outgoing_category_i
     funded = [item for item in funded if legs[item.id] is not None and legs[item.id].id not in leg_links]
 
     def linkable(req, line):
-        """The request can be closed with this debit later by «Заявки, уже оплаченные банком»: approved not later
-        than the bank date, on this account, the same payee and amount, nothing the link refuses."""
-        return (req.status == 'approved' and req.approved_at is not None and local_date(req.approved_at) <= line.date
+        """The request can be closed with this debit later by «Заявки, уже оплаченные банком»: approved at a known date
+        with early linking enabled if later; on this account, the same payee and amount, nothing the link refuses."""
+        return (req.status == 'approved' and req.approved_at is not None and (local_date(req.approved_at) <= line.date or (feature_flags.early_link_enabled(batch.company_id) and line.date < local_date(req.approved_at)))
                 and req.account_id == account.id and req.amount == line.amount and bool(req.counterparty_inn)
                 and pays_inn(line, req.counterparty_inn) and req.id not in unlinkable)
 

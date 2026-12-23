@@ -2,6 +2,23 @@
 // Терминология как в bank_request_links.js: привязать / отвязать — bog‘lash / uzish, списание — chiqim,
 // выписка — ko‘chirma, сопоставить — moslashtirish, однозначные — bir qiymatli, спорные — munozarali.
 export default {
+  'Я сверил номер, дату и назначение банковских документов с документами всех выбранных заявок, требующих сверки; подтверждаю привязку без новой проводки': "Tekshiruv talab qiladigan barcha tanlangan arizalar bo'yicha bank hujjatlarining raqami, sanasi va maqsadini ariza hujjatlari bilan solishtirdim; yangi operatsiyasiz bog'lashni tasdiqlayman",
+  'Выбрано однозначных: {count}': 'Tanlangan bir qiymatli juftliklar: {count}',
+  'Требуют выбора: {count}': 'Tanlash kerak: {count}',
+  'Заявка для спорной строки': 'Munozarali satr uchun ariza',
+  'Дата или порядок согласования требует проверки.': 'Tasdiqlash sanasi yoki ketma-ketligi tekshirilishi kerak.',
+  'Неизвестен порядок списания и согласования. Проверьте документы.': 'Mablag‘ yechilishi va tasdiqlash ketma-ketligi noma’lum. Hujjatlarni tekshiring.',
+  'Дата оплаты и согласования совпадает; порядок в течение дня неизвестен.': 'To‘lov va tasdiqlash sanasi bir xil; kun ichidagi ketma-ketlik noma’lum.',
+  'Неизвестен порядок списания и согласования': 'Mablag‘ yechilishi va tasdiqlash ketma-ketligi noma’lum',
+  'Подтвердите сверку документов для выбранной пары.': 'Tanlangan juftlik uchun hujjatlar solishtirilganini tasdiqlang.',
+  'Банк списал деньги раньше утверждения заявки.': 'Bank pulni ariza tasdiqlanishidan oldin yechgan.',
+  'Дата утверждения заявки неизвестна. Привязка недоступна.': 'Ariza tasdiqlangan sana noma’lum. Bog‘lash mumkin emas.',
+  'Проверка выписки недоступна. Обратитесь к бухгалтеру.': 'Ko‘chirma tekshiruvi mavjud emas. Buxgalterga murojaat qiling.',
+  'Проверьте дату и документы перед привязкой.': 'Bog‘lashdan oldin sana va hujjatlarni tekshiring.',
+  'Возможное ранее частичное списание. Сверьте документы до оплаты.': 'Oldin qisman mablag‘ yechilgan bo‘lishi mumkin. To‘lashdan oldin hujjatlarni solishtiring.',
+  'Номер документа есть в выписке. Сверьте дату, сумму и получателя; совпадение не доказывает повтор.': 'Hujjat raqami ko‘chirmada mavjud. Sana, summa va oluvchini solishtiring; moslik takroriy operatsiyani isbotlamaydi.',
+  'Оплата до утверждения заявки. Я сверил номер, дату и назначение банковского документа с документами заявки; подтверждаю привязку без новой проводки': 'To‘lov ariza tasdiqlanishidan oldin amalga oshirilgan. Bank hujjatining raqami, sanasi va maqsadini ariza hujjatlari bilan solishtirdim; yangi operatsiyasiz bog‘lashni tasdiqlayman',
+  'Порядок оплаты и утверждения неизвестен: даты совпадают. Я сверил номер, дату и назначение банковского документа с документами заявки; подтверждаю привязку без новой проводки': 'To‘lov va tasdiqlash ketma-ketligi noma’lum: sanalar bir xil. Bank hujjatining raqami, sanasi va maqsadini ariza hujjatlari bilan solishtirdim; yangi operatsiyasiz bog‘lashni tasdiqlayman',
  'Закрыть оплаченные по выпискам': 'Ko‘chirmalar bo‘yicha to‘langanlarni yopish',
  'Проверяются все подтверждённые выписки компании: банк уже списал деньги, а утверждённая заявка ещё ждёт оплаты. Однозначные пары закрываются одним подтверждением, спорные выбираются вручную.':
   'Kompaniyaning barcha tasdiqlangan ko‘chirmalari tekshiriladi: bank pulni allaqachon yechgan, tasdiqlangan ariza esa hali to‘lovni kutmoqda. Bir qiymatli juftliklar bitta tasdiq bilan yopiladi, munozaralilari qo‘lda tanlanadi.',
