@@ -181,7 +181,7 @@ const snow = '<div class="ny-snow"><i></i><i></i><i></i></div>';
 export function signInScene(st, {narrow = false, visible = 210, label = ''} = {}) {
   const up = 210 - visible;
   if (narrow) return sky(st, {n: 22, d: .6, r: 16}) + layers(sceneM(st, visible), festiveNight(st) ? [[128,34 + up,17,'#FFC857'],[196,20 + up,13,'#5FE3F5'],[242,46 + up * .8,11,'#FF7D90']] : []) + snow;
-  return sky(st) + layers(scene(st, {label}), festiveNight(st) ? [[140,30,32,'#FFC857'],[300,-8,42,'#5FE3F5'],[462,12,28,'#FF7D90']] : []) + snow + '<div class="ny-veil"></div>';
+  return sky(st) + layers(scene(st, {label}), festiveNight(st) ? [[130,90,28,'#FFC857'],[252,76,24,'#5FE3F5'],[528,-18,28,'#FF7D90']] : []) + snow + '<div class="ny-veil"></div>';
 }
 export const morningScene = (st, narrow = false) => morning(st, narrow);
 export const treeIcon = firIcon;

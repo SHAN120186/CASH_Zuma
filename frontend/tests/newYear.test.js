@@ -96,3 +96,10 @@ test('the look is a separate chunk and leaves the usual sign-in page in place', 
   assert.equal((app.match(/<NewYear v-if="festive"/g) || []).length, 4);
   assert.match(app, /Решения — вовремя\./); assert.doesNotMatch(app, /newyear\/art\.js|newyear\.css/);
 });
+
+test('the lights and the snow come to rest: an open page costs nothing', () => {
+  // Without a graphics card endless motion took half a core on the sign-in page and a quarter on every work screen.
+  const css = fs.readFileSync(new URL('../src/newyear/newyear.css', import.meta.url), 'utf8');
+  assert.ok(css.includes('animation:'));
+  assert.doesNotMatch(css, /infinite/);
+});

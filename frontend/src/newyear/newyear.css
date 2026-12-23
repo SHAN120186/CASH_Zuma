@@ -1,10 +1,12 @@
 /* Новогоднее оформление: только рамка интерфейса. Карточки, таблицы, суммы и кнопки не меняются.
-   Анимируются прозрачность и сдвиг целых слоёв, поэтому браузер не перерисовывает рисунок. */
+   Анимируются прозрачность и сдвиг целых слоёв, поэтому браузер не перерисовывает рисунок.
+   Движение не бесконечное: на компьютере без видеокарты вход занимал бы половину ядра, пока открыта страница.
+   На входе и выборе компании оно длится полторы минуты, под верхней панелью — 12 секунд, затем картинка стоит. */
 @keyframes nyTwinkle{0%,100%{opacity:1}50%{opacity:.12}}
 @keyframes nyFall{from{transform:translate3d(0,-50%,0)}to{transform:translate3d(0,0,0)}}
 @keyframes nyFirework{0%{transform:scale(.12);opacity:0}12%{opacity:1}45%{transform:scale(1);opacity:1}72%,100%{transform:scale(1.12);opacity:0}}
-.ny-l0,.ny-l1,.ny-l2{animation:nyTwinkle 3.6s ease-in-out infinite;will-change:opacity}.ny-l1{animation-delay:-1.2s}.ny-l2{animation-delay:-2.4s}
-.ny-fw{animation:nyFirework 4.2s ease-out infinite}.ny-f1{animation-delay:-1.4s}.ny-f2{animation-delay:-2.8s}
+.ny-l0,.ny-l1,.ny-l2{animation:nyTwinkle 3.6s ease-in-out 25}.ny-l1{animation-delay:-1.2s}.ny-l2{animation-delay:-2.4s}
+.ny-fw{animation:nyFirework 4.2s ease-out 21}.ny-f1{animation-delay:-1.4s}.ny-f2{animation-delay:-2.8s}
 
 /* вход */
 .login-art.ny{--ny-sky:linear-gradient(180deg,#0B1026 0%,#17154C 30%,#33299E 58%,#6A48DA 78%,#B78CF2 92%);position:relative;isolation:isolate;overflow:hidden;justify-content:flex-start;background:var(--ny-sky)}
@@ -13,13 +15,14 @@
 .ny-login>*{position:absolute}
 .ny-sky{inset:0}
 .ny-moon{right:3.4%;top:44px;width:min(21%,172px);z-index:1}
-.ny-ground{left:0;bottom:0;width:100%;height:auto;overflow:visible}
-.ny-snow{inset:0;overflow:hidden}
-.ny-snow i{position:absolute;left:0;right:0;top:0;height:200%;will-change:transform;animation:nyFall linear infinite}
-.ny-snow i:nth-child(1){background:var(--ny-snow-far) 0 0/220px 220px;animation-duration:44s;opacity:.55}
-.ny-snow i:nth-child(2){background:var(--ny-snow-mid) 0 0/300px 300px;animation-duration:30s;opacity:.75}
-.ny-snow i:nth-child(3){background:var(--ny-snow-near) 0 0/420px 420px;animation-duration:20s;opacity:.9}
-/* чистое небо под текстом: снежинки не мешают читать */
+.ny-ground{left:0;bottom:0;width:100%;height:auto;overflow:visible;z-index:1}
+/* снежинки летят перед ёлкой и городом, но не поверх текста */
+.ny-snow{inset:0;overflow:hidden;z-index:2;-webkit-mask-image:radial-gradient(ellipse 64% 20% at 38% 26.5%,transparent 62%,#000);mask-image:radial-gradient(ellipse 64% 20% at 38% 26.5%,transparent 62%,#000)}
+.ny-snow i{position:absolute;left:0;right:0;top:0;height:200%;animation:nyFall linear 1}
+.ny-snow i:nth-child(1){background:var(--ny-snow-far) 0 0/220px 220px;animation-duration:44s;animation-iteration-count:2;opacity:.55}
+.ny-snow i:nth-child(2){background:var(--ny-snow-mid) 0 0/300px 300px;animation-duration:30s;animation-iteration-count:3;opacity:.75}
+.ny-snow i:nth-child(3){background:var(--ny-snow-near) 0 0/420px 420px;animation-duration:20s;animation-iteration-count:4;opacity:.9}
+/* чистое небо под текстом: звёзды не мешают читать; гирлянда, звезда и салют — перед ним */
 .ny-veil{inset:0;background:var(--ny-sky);-webkit-mask-image:radial-gradient(ellipse 64% 20% at 38% 26.5%,#000 62%,transparent);mask-image:radial-gradient(ellipse 64% 20% at 38% 26.5%,#000 62%,transparent)}
 .login-art.ny .ny-words{margin-top:clamp(28px,8.6vh,88px);max-width:560px}
 .login-art.ny h1{margin:0 0 18px;font-size:clamp(30px,2.92vw,42px);text-wrap:balance}
@@ -32,7 +35,7 @@
 /* выбор компании, меню и фон раздела */
 .ny-season .company-choice{position:relative;isolation:isolate}
 .ny-morning{position:absolute;left:0;right:0;bottom:0;height:min(356px,42vh);z-index:-1;pointer-events:none}
-.ny-morning svg{display:block;width:100%;height:100%}
+.ny-morning svg{display:block;width:100%;height:100%;overflow:visible}
 .ny-season .side{background:var(--ny-menu) bottom center/100% auto no-repeat,var(--sidebar)}
 .ny-season .workspace{background:var(--ny-mountains) right 60px/max(100%,1000px) auto no-repeat}
 
@@ -40,8 +43,8 @@
 .ny-garland{position:absolute;left:0;right:0;top:100%;height:38px;overflow:hidden;pointer-events:none;transition:transform .35s ease,opacity .35s ease}
 .ny-garland i{position:absolute;inset:0;background-repeat:repeat-x}
 .ny-garland i:nth-child(1){background-image:var(--ny-garland)}
-.ny-garland i:nth-child(2){background-image:var(--ny-garland-a);animation:nyTwinkle 4s ease-in-out infinite}
-.ny-garland i:nth-child(3){background-image:var(--ny-garland-b);animation:nyTwinkle 4s ease-in-out -2s infinite}
+.ny-garland i:nth-child(2){background-image:var(--ny-garland-a);animation:nyTwinkle 4s ease-in-out 3}
+.ny-garland i:nth-child(3){background-image:var(--ny-garland-b);animation:nyTwinkle 4s ease-in-out -2s 3}
 .ny-garland.tucked{transform:translateY(-105%);opacity:0}
 .ny-badge-box{position:relative}
 .ny-badge{min-height:34px;padding:0 14px 0 9px;gap:7px;font-size:13px;background:var(--sidebar);border-color:var(--sidebar);color:var(--side-strong)}
@@ -60,6 +63,8 @@
  .ny-pop{position:fixed;left:14px;right:14px;top:76px;width:auto;max-width:none}
  .ny-season .workspace{background-size:900px auto}
 }
+/* низкое окно ноутбука: текст выше и мельче, гирлянда его не пересекает */
+@media (min-width:921px) and (max-height:690px){.login-art.ny .ny-words{margin-top:10px}.login-art.ny h1{font-size:28px;margin-bottom:8px}}
 /* рядом с названием компании и пометкой «Только просмотр» хватает места только ёлочке */
 @media (max-width:1180px){.ny-badge{width:38px;min-height:38px;padding:0;border-radius:50%}.ny-badge-text{display:none}}
 /* на самом маленьком телефоне важнее кнопка «Войти»: вход обычный, без рисунка */
