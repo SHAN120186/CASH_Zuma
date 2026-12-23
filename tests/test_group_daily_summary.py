@@ -545,6 +545,11 @@ class WhoCanDecideTests(unittest.TestCase):
             self.assertEqual(payers(), [], mode)
         self.sections(staff['accountant'], ledger='default', budgets='hidden')
         self.assertEqual(payers(), [(rid, 'bank_payment')])
+        # A corporate card is paid in the request card, but the operation is posted to the same section.
+        self.to_card(rid)
+        self.assertEqual(payers(), [(rid, 'bank_payment')])
+        self.sections(staff['accountant'], ledger='view')
+        self.assertEqual(payers(), [])
 
     def ready_to_pay(self, staff, author, checker, account=None):
         rid = self.new_request(author, account=account)
@@ -552,6 +557,11 @@ class WhoCanDecideTests(unittest.TestCase):
         self.decide(staff['finance'], rid)
         self.decide(staff['director'], rid)
         return rid
+
+    def to_card(self, rid):
+        account = self.account('Корп. карта', 'card', 'UZS', '5000')
+        with unit(True) as s:
+            s.get(PaymentRequest, rid).account_id = account
 
     def payable(self):
         """(what the bot shows as waiting for payment, what nobody can pay), by request number."""
@@ -562,7 +572,7 @@ class WhoCanDecideTests(unittest.TestCase):
     def pays_on_site(self, user):
         r = user['client'].get('/api/requests', params={'state': 'approved', 'paginated': 'true', 'page_size': 100}, headers=user['h'])
         self.assertEqual(r.status_code, 200, r.text)
-        return {row['id'] for row in r.json()['items'] if {'pay', 'cash_withdraw', 'cash_receive'} & set(row['actions'])}
+        return {row['id'] for row in r.json()['items'] if {'pay', 'card_pay', 'cash_withdraw', 'cash_receive'} & set(row['actions'])}
 
     def test_approved_requests_nobody_can_pay_are_named_too(self):
         # «Ожидают оплаты — 4» while the only accountant wrote all four: the site offers the payment to nobody.
@@ -572,12 +582,14 @@ class WhoCanDecideTests(unittest.TestCase):
         ordinary = self.ready_to_pay(staff, staff['employee'], staff['accountant'])
         # Checking a request does not bar the accountant from paying it, from the bank or from the desk.
         cash = self.ready_to_pay(staff, staff['employee'], staff['accountant'], account=desk)
-        everything = {own, ordinary, cash}
+        by_card = self.ready_to_pay(staff, staff['employee'], staff['accountant'])
+        self.to_card(by_card)
+        everything = {own, ordinary, cash, by_card}
         self.assertEqual((self.payable(), self.pays_on_site(second)), ((everything, set()), everything))
         before = self.data()['revision']
         with unit(True) as s:
             s.get(User, second['id']).active = False
-        self.assertEqual((self.payable(), self.pays_on_site(staff['accountant'])), (({ordinary, cash}, {own}), {ordinary, cash}))
+        self.assertEqual((self.payable(), self.pays_on_site(staff['accountant'])), ((everything - {own}, {own}), everything - {own}))
         self.assertEqual(self.data()['revision'], before)
         # A payment is posted to «Операции»: without that section the site refuses it.
         for mode in ('view', 'hidden'):

@@ -912,9 +912,7 @@ def decision_marks(s, companies, accounts, requests, fundings=None):
             # The accountant who only checked the request may also pay it from the desk; reminders go to another person.
             took_part = participants(r, include_check=False) | past['without_check']
             people += [u for u in users if u.id not in took_part and 'accountant' in roles_in(u, company, members, acting)]
-        # A payment is posted to «Операции»; a corporate card is paid in the request card itself.
-        sections = ('ledger',) if funding or account.kind != 'card' else ()
-        if not any(works(u, company, *sections) for u in people):
+        if not any(works(u, company, 'ledger') for u in people):  # every payment is posted to «Операции»
             result[r.id] = {'can_decide': False}
     return result
 
@@ -990,8 +988,8 @@ def pending_items(s, user_id=None, company_id=None):
             past = set(past) | converters[r.id]
         stage, people = responsible(r, account, company, users, members, acting, past,funding)
         # The site refuses an action in a section that is hidden or only for looking: no reminder about it either.
-        # A payment is posted to «Операции»; a corporate card is paid in the request card itself.
-        sections=('requests','ledger') if r.status=='approved' and (funding or account.kind!='card') else ('requests',)
+        # Every payment is posted to «Операции», a corporate card too.
+        sections=('requests','ledger') if r.status=='approved' else ('requests',)
         for u in people:
             if (u.id,company.id,sections) not in able:able[(u.id,company.id,sections)]=can_work_in(s,u,company,members,acting,*sections)
         people=[u for u in people if able[(u.id,company.id,sections)]]

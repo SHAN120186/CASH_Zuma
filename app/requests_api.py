@@ -100,9 +100,9 @@ def request_actions(s, u, r, batch=None, director_limit=None):
         actions.append('close')
     if 'request_edit' in perms and r.status in ('pending', 'approved'):
         actions.append('reschedule')
-    # A payment is posted to «Операции»: where that section is closed or only for looking, the server refuses it, so the
-    # button is not offered either. A corporate card is paid in the request card itself.
-    if r.status == 'approved' and pay_right(account) in perms and (account.kind == 'card' or can_edit_section(u, 'ledger')) \
+    # A payment is posted to «Операции», a corporate card too: where that section is closed or only for looking, the
+    # server refuses it, so the button is not offered either.
+    if r.status == 'approved' and pay_right(account) in perms and can_edit_section(u, 'ledger') \
             and route_complete(r) and u.id not in all_participants(s, r, include_check=account.kind!='bank' and not has_role(u,'accountant'), batch=batch) and (funding is None or (funding.state=='received' and funding.mode!='batch')):
         actions.append('pay')
     if 'pay' in actions:
