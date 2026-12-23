@@ -153,6 +153,21 @@ def decision_excluded(s, u, r, batch=None):
     return stage != 'check' and u.id in (history['converters'] if history is not None else converters_of(s, r))
 
 
+def payment_excluded(s, u, r, batch=None):
+    """Why the payer of this channel has no payment button: 'participant' or 'section'; '' when there is nothing to say.
+    The bot writes «Некому оплатить» about such a request, so the card must tell the only accountant the reason."""
+    from .cash_funding import funding_for
+    account = s.get(Account, r.account_id)
+    funding = batch['fundings'].get(r.id) if batch is not None else funding_for(s, r.id)
+    if r.status != 'approved' or (funding and funding.state != 'unfunded' and (funding.state != 'received' or funding.mode == 'batch')):
+        return ''
+    if ('pay_bank' if funding and funding.state == 'unfunded' else pay_right(account)) not in perms_of(u):
+        return ''
+    if u.id in all_participants(s, r, include_check=account.kind != 'bank' and not has_role(u, 'accountant'), batch=batch):
+        return 'participant'
+    return '' if can_edit_section(u, 'requests', 'ledger') else 'section'
+
+
 def request_view(s, u, r, batch=None):
     data = request_json(s, r, batch=batch)
     from .request_payment_account import request_account_hidden
@@ -268,6 +283,7 @@ def request_card(id: int, request: Request):
         names.update({getattr(r,field):name for field,name in zip(PEOPLE_FIELDS,reference[9:]) if name is not None})
         show_ip = 'audit' in perms_of(u)
         data['decision_excluded'] = decision_excluded(s, u, r, batch)
+        data['payment_excluded'] = payment_excluded(s, u, r, batch)
         data['people'] = {k: names.get(getattr(r, k), '') for k in ('creator_id', 'last_editor_id', 'checked_by', 'finance_approved_by', 'approved_by')}
         data['documents_list'] = [document_json(d, names) for d in docs]
         from .treasury import history_detail

@@ -590,11 +590,16 @@ class WhoCanDecideTests(unittest.TestCase):
         with unit(True) as s:
             s.get(User, second['id']).active = False
         self.assertEqual((self.payable(), self.pays_on_site(staff['accountant'])), ((everything - {own}, {own}), everything - {own}))
+        # The card tells the only accountant why there is no button; nobody else is told anything.
+        card = lambda user, rid: user['client'].get(f'/api/requests/{rid}', headers=user['h']).json()['payment_excluded']
+        self.assertEqual([card(staff['accountant'], rid) for rid in (own, ordinary, cash)], ['participant', '', ''])
+        self.assertEqual([card(staff[role], own) for role in ('finance', 'director')], ['', ''])
         self.assertEqual(self.data()['revision'], before)
         # A payment is posted to «Операции»: without that section the site refuses it.
         for mode in ('view', 'hidden'):
             self.sections(staff['accountant'], ledger=mode)
             self.assertEqual((self.payable(), self.pays_on_site(staff['accountant'])), ((set(), everything), set()), mode)
+            self.assertEqual([card(staff['accountant'], rid) for rid in (own, ordinary, cash)], ['participant', 'section', 'section'], mode)
         self.sections(staff['accountant'], ledger='default')
         deputy = self.make_user('operator', 'pay_deputy')
         d = self.post('/api/delegations', {'user_id': deputy['id'], 'replaced_user_id': staff['accountant']['id'], 'role': 'accountant',
@@ -645,8 +650,8 @@ class WhoCanDecideTests(unittest.TestCase):
         self.assertEqual((self.counted(), self.on_site(staff['director'])), (({rid}, set()), {rid}))
         self.assertEqual((row()['stage_label'], row()['purpose']), ('Утверждение директором', 'Пополнение кассы для группы заявок'))
         # The overview counts it beside the total: its money is already in the requests of the group.
-        board = self.client.get('/api/dashboard', headers=staff['director']['h']).json()
-        self.assertEqual((board['pending_count'], board['pending_amount'], board['pending_refills']), (0, '0.00', 1))
+        board = lambda: self.client.get('/api/dashboard', headers=staff['director']['h']).json()
+        self.assertEqual([board()[key] for key in ('pending_count', 'pending_amount', 'pending_refills', 'cash_tasks')], [0, '0.00', 1, []])
         # «/summary» names what waits for approval by the same rule; the refill is never listed there as a payment.
         summary = self.summary().json()
         self.assertEqual([(r['stage_label'], r['purpose']) for r in summary['pending_approvals']],
@@ -655,12 +660,15 @@ class WhoCanDecideTests(unittest.TestCase):
                              ('cancelled', 'Снятие наличных отменено, удалите заявку на сайте')):
             with unit(True) as s:
                 s.get(PaymentRequest, rid).status = 'approved'
+                s.get(PaymentRequest, rid).due_date = self.today + timedelta(days=9)  # the bot counts it before the day, too
                 s.scalar(select(CashFunding).where(CashFunding.request_id == rid)).state = state
             self.assertEqual(row()['stage_label'], label)
+            self.assertEqual(board()['cash_tasks'], [{'id': rid, 'number': f'CF-{rid:05d}', 'state': state}])
         self.assertFalse(self.summary().json()['payments_today'])
         with unit(True) as s:
             s.scalar(select(CashFunding).where(CashFunding.request_id == rid)).state = 'received'
         self.assertIsNone(row())
+        self.assertEqual(board()['cash_tasks'], [])
 
     def test_first_stages_follow_the_same_rule(self):
         staff = self.staff()

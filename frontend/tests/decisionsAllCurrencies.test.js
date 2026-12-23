@@ -113,13 +113,13 @@ test('refills of the cash desk are named beside the total: their money is alread
   const {view} = mountFor(rows, {pendingCount: 1, refills: 3});
   t.after(view.unmount); await settle(); await settle();
   assert.equal(view.state.decisions.length, 4);
-  assert.match(text(block(view)), /Всего на согласовании в UZS:\s*1\s.*Пополнения кассы на согласовании в UZS: 3/s);
+  assert.match(text(block(view)), /Всего на согласовании в UZS:\s*1\s.*Кроме того, пополнения кассы на согласовании в UZS: 3/s);
   const reader = mountFor(rows, {rights: ['view', 'requests-view'], pendingCount: 0, refills: 4});
   t.after(reader.view.unmount); await settle(); await settle();
-  assert.match(text(reader.view.container), /Пополнения кассы на согласовании в UZS: 4/);
+  assert.match(text(reader.view.container), /Кроме того, пополнения кассы на согласовании в UZS: 4/);
   const none = mountFor(rows, {pendingCount: 4});
   t.after(none.view.unmount); await settle(); await settle();
-  assert.doesNotMatch(text(none.view.container), /Пополнения кассы/);
+  assert.doesNotMatch(text(none.view.container), /ополнения кассы/);
 });
 
 test('a request the server does not let this person decide is not counted as theirs', async t => {

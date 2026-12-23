@@ -87,15 +87,29 @@ test('compact payment and upcoming lists exclude funding-only parent totals',asy
  assert.deepEqual(view.state.upcoming.map(row=>row.id),[future.id]);
 });
 
-test('a refill that waits for cash is named under the payments and opens its card, without joining their totals',async t=>{
+test('cash that waits for somebody is named under the payments and opens its card, without joining their totals',async t=>{
  const opened=[],view=mount(overview,{...propsFor(companies[0],apiFixture([]),ownRole('cashier')),onOpenRequest:row=>opened.push(row.id)});t.after(view.unmount);await settle();
  const refill=(id,state,row=overdue)=>({...row,id,number:`SYN-${id}`,cash_funding:{mode:'batch',state}});
- view.state.s.approved=[overdue,refill(900,'in_transit'),refill(901,'unfunded'),refill(902,'cancelled'),refill(903,'received'),refill(904,'unfunded',future)];await settle();
+ // A refill of the coming days waits already: the bot counts it, and the accountant may withdraw the cash today. A request
+ // with a cancelled withdrawal is no payment: it can only be deleted.
+ view.state.s.approved=[overdue,refill(900,'in_transit'),refill(901,'unfunded'),refill(902,'cancelled'),refill(903,'received'),refill(904,'unfunded',future),
+  {...overdue,id:905,number:'SYN-905',cash_funding:{mode:'single',state:'cancelled'}},{...future,id:906,number:'SYN-906',cash_funding:{mode:'single',state:'cancelled'}}];await settle();
  assert.deepEqual(view.state.payments.map(row=>row.id),[overdue.id]);
- assert.match(text(view.container),/Пополнения кассы ждут снятия или получения наличных: 2\s*SYN-900\s*SYN-901/);
- assert.doesNotMatch(text(view.container),/SYN-90[234]/);
+ assert.deepEqual(view.state.upcoming.map(row=>row.id),[]);
+ assert.match(text(view.container),/Пополнения кассы ждут снятия или получения наличных: 3\s*SYN-900\s*SYN-901\s*SYN-904/);
+ assert.match(text(view.container),/Снятие наличных отменено, удалите заявку:\s*SYN-902\s*SYN-905\s*SYN-906/);
+ assert.doesNotMatch(text(view.container),/SYN-903/);
  await find(view.container,x=>x.tag==='button'&&text(x)==='SYN-901').props.onClick();
  assert.deepEqual(opened,[901]);
+ view.state.s.approved=Array.from({length:8},(_,i)=>refill(910+i,'unfunded'));await settle();
+ assert.match(text(view.container),/наличных: 8\s*SYN-910.*SYN-915\s*Ещё 2 — в разделе «Заявки»\./s);
+});
+
+test('the full overview takes the waiting cash of its currency from the totals',async t=>{
+ const view=mount(overview,propsFor(companies[0],apiFixture([]),ownRole('director')));t.after(view.unmount);await settle();await settle();
+ view.state.s.dash={...view.state.s.dash,cash_tasks:[{id:900,number:'SYN-900',state:'unfunded'},{id:902,number:'SYN-902',state:'cancelled'}]};await settle();
+ assert.match(text(view.container),/Пополнения кассы в UZS ждут снятия или получения наличных: 1\s*SYN-900/);
+ assert.match(text(view.container),/Снятие наличных отменено, удалите заявку:\s*SYN-902/);
 });
 
 function assertCompact(view) {

@@ -277,7 +277,7 @@ const upcoming = computed(() => {
   if (props.requestsOnly) {
     if (!props.canOpenRequests) return [];
     const until = addDays(props.today, horizon.value - 1);
-    return [...(s.value.approved || [])].filter(r => r.cash_funding?.mode !== 'batch' && r.date > props.today && r.date <= until).sort(byDue).slice(0, 5)
+    return [...(s.value.approved || [])].filter(r => isPayment(r) && r.date > props.today && r.date <= until).sort(byDue).slice(0, 5)
       .map(r => ({id: r.id, date: r.date, name: r.counterparty, amount: r.amount, currency: r.currency}));
   }
   const out = [];
@@ -294,11 +294,22 @@ const hasUnreconciledBalance = computed(() => accountList.value.some(a => a.curr
 const pendingPreview = computed(() => props.showRequestPanels ? [...(s.value.pendingAll || [])].sort(byDue).slice(0, PENDING_PREVIEW) : []);
 
 const byDue = (a, b) => a.date.localeCompare(b.date) || a.id - b.id;
-const payments = computed(() => props.showRequestPanels ? (s.value.approved || []).filter(r => r.cash_funding?.mode !== 'batch' && r.date <= props.today).sort(byDue) : []);
-// A refill of the cash desk is no payment of its own: its money is already in the requests of its group. But somebody
-// must still withdraw it or receive it, and the bot counts it, so it is named under the payments.
-const refills = computed(() => props.showRequestPanels ? (s.value.approved || []).filter(r => r.cash_funding?.mode === 'batch'
-  && ['unfunded', 'in_transit'].includes(r.cash_funding.state) && r.date <= props.today).sort(byDue) : []);
+// A refill of the cash desk is no payment of its own: its money is already in the requests of its group. A request whose
+// withdrawal was cancelled cannot be paid any more, only deleted.
+const isPayment = r => r.cash_funding?.mode !== 'batch' && r.cash_funding?.state !== 'cancelled';
+const payments = computed(() => props.showRequestPanels ? (s.value.approved || []).filter(r => isPayment(r) && r.date <= props.today).sort(byDue) : []);
+// Both still wait for somebody and the bot counts them whatever their date, so they are named under the payments. The
+// short overview reads every approved request; the full one gets them with the totals of the selected currency.
+const cashTasks = computed(() => !props.showRequestPanels ? [] : !props.requestsOnly ? s.value.dash?.cash_tasks || []
+  : (s.value.approved || []).filter(r => !isPayment(r) && ['unfunded', 'in_transit', 'cancelled'].includes(r.cash_funding.state)).sort(byDue)
+    .map(r => ({id: r.id, number: r.number, state: r.cash_funding.state})));
+const cashNotes = computed(() => {
+  const waiting = cashTasks.value.filter(r => r.state !== 'cancelled'), dead = cashTasks.value.filter(r => r.state === 'cancelled');
+  const words = {n: waiting.length, currency: props.currency};
+  return [{rows: waiting, text: props.requestsOnly && canPay.value ? tx('Пополнения кассы ждут снятия или получения наличных: {n}', words)
+    : tx('Пополнения кассы в {currency} ждут снятия или получения наличных: {n}', words)},
+    {rows: dead, text: tx('Снятие наличных отменено, удалите заявку:')}].filter(x => x.rows.length);
+});
 const decisions = computed(() => props.showRequestPanels ? [...(s.value.pending || [])].sort(byDue) : []);
 // How many of them are in each currency: the list in «Заявки» is filtered by one. Its button opens the selected
 // currency, or the one where the requests are if the selected one has none.
@@ -476,7 +487,7 @@ const signedLedger = t => (t.kind === 'out' ? -1 : t.kind === 'in' ? 1 : 0) * (t
      <button v-for="x in decisionCurrencies" :key="x.currency" type="button" class="linkish" :class="{on: decisionCurrency === x.currency}" :aria-pressed="decisionCurrency === x.currency" @click="decisionCurrency = decisionCurrency === x.currency ? '' : x.currency">{{x.currency}} — {{x.count}}</button></p>
     <p v-if="s.pendingLoaded < s.pendingTotal" class="panel-note">{{tx('Прочитаны {loaded} из {total} заявок на согласовании; остальные — в разделе «Заявки».', {loaded: s.pendingLoaded, total: s.pendingTotal})}}</p>
     <p v-if="s.dash?.pending_count" class="ov-pend-total">{{tx('Всего на согласовании в {currency}:', {currency})}} <b>{{s.dash.pending_count}}</b> {{plural(s.dash.pending_count, tx('заявка на сумму'), tx('заявки на сумму'), tx('заявок на сумму'))}} <b :title="amountTitle(toCents(s.dash.pending_amount), currency)">{{formatAmount(toCents(s.dash.pending_amount), currency)}}</b> {{currency}}</p>
-    <p v-if="s.dash?.pending_refills" class="ov-pend-total">{{tx('Пополнения кассы на согласовании в {currency}: {n}', {currency, n: s.dash.pending_refills})}}</p>
+    <p v-if="s.dash?.pending_refills" class="ov-pend-total">{{tx('Кроме того, пополнения кассы на согласовании в {currency}: {n}', {currency, n: s.dash.pending_refills})}}</p>
    </section>
    <section v-else-if="showRequestPanels" class="panel span-7" aria-labelledby="ov-pend-h">
     <header class="panel-h"><h2 id="ov-pend-h">{{tx('На согласовании')}}</h2><button v-if="has('requests-view') && (!requestsOnly || canOpenRequests)" type="button" class="ghost tiny" @click="emit('go', 'requests', {status: 'pending'})">{{tx('Все заявки')}} <AppIcon name="arrow"/></button></header>
@@ -485,7 +496,7 @@ const signedLedger = t => (t.kind === 'out' ? -1 : t.kind === 'in' ? 1 : 0) * (t
     <div v-if="s.loading" class="panel-sk" aria-hidden="true"><span class="sk"></span></div>
     <p v-else-if="s.dash?.pending_count" class="ov-pend"><b>{{s.dash.pending_count}}</b> {{plural(s.dash.pending_count, tx('заявка на сумму'), tx('заявки на сумму'), tx('заявок на сумму'))}} <b :title="amountTitle(toCents(s.dash.pending_amount), currency)">{{formatAmount(toCents(s.dash.pending_amount), currency)}}</b> {{currency}}</p>
     <p v-else-if="!s.dash && s.errors.dash" class="panel-err">{{tx('Сводка не загрузилась: {error}', {error: tx(s.errors.dash)})}}</p>
-    <p v-if="s.dash?.pending_refills" class="ov-pend-total">{{tx('Пополнения кассы на согласовании в {currency}: {n}', {currency, n: s.dash.pending_refills})}}</p>
+    <p v-if="s.dash?.pending_refills" class="ov-pend-total">{{tx('Кроме того, пополнения кассы на согласовании в {currency}: {n}', {currency, n: s.dash.pending_refills})}}</p>
     <div v-if="s.requestsLoading && !s.loading" class="panel-sk" aria-hidden="true"><span class="sk"></span><span class="sk"></span></div>
     <p v-else-if="s.errors.pending" class="panel-err">{{tx('Заявки не загрузились: {error}', {error: tx(s.errors.pending)})}}</p>
     <ul v-else-if="pendingPreview.length" class="rows">
@@ -576,8 +587,9 @@ const signedLedger = t => (t.kind === 'out' ? -1 : t.kind === 'in' ? 1 : 0) * (t
     <p v-if="payments.length > SHOWN_ROWS" class="panel-note">{{tx('Ещё {n} — в разделе «Заявки».', {n: payments.length - SHOWN_ROWS})}}</p>
     <p v-if="elsewhere(paymentCurrencies)" class="panel-note ov-by-currency"><span>{{tx('По валютам:')}}</span>
      <button v-for="x in paymentCurrencies" :key="x.currency" type="button" class="linkish" :disabled="!canOpenRequests" @click="emit('go', 'requests', {status: 'approved', currency: x.currency, to: today})">{{x.currency}} — {{x.count}}</button></p>
-    <p v-if="refills.length" class="panel-note ov-by-currency"><span>{{tx('Пополнения кассы ждут снятия или получения наличных: {n}', {n: refills.length})}}</span>
-     <button v-for="r in refills.slice(0, SHOWN_ROWS)" :key="r.id" type="button" class="linkish" :disabled="!canOpenRequests" @click="showRequest(r)">{{r.number}}</button></p>
+    <p v-for="note in cashNotes" :key="note.text" class="panel-note ov-by-currency"><span>{{note.text}}</span>
+     <button v-for="r in note.rows.slice(0, SHOWN_ROWS)" :key="r.id" type="button" class="linkish" :disabled="!canOpenRequests" @click="showRequest(r)">{{r.number}}</button>
+     <span v-if="note.rows.length > SHOWN_ROWS">{{tx('Ещё {n} — в разделе «Заявки».', {n: note.rows.length - SHOWN_ROWS})}}</span></p>
     <p v-if="s.approvedLoaded < s.approvedTotal" class="panel-note">{{tx('Прочитаны {loaded} из {total} утверждённых заявок; остальные — в разделе «Заявки».', {loaded: s.approvedLoaded, total: s.approvedTotal})}}</p>
     <h3 class="ov-sub">{{tx('Ближайшие выплаты · план')}}</h3>
     <div v-if="s.loading || s.dashLoading || requestsOnly && s.requestsLoading" class="panel-sk" aria-hidden="true"><span class="sk"></span></div>
@@ -697,6 +709,7 @@ button.request-link:focus-visible,button.upcoming-request:focus-visible{outline:
 .ov-upc-n{min-width:0;overflow-wrap:break-word}
 .ov-upc-n small{display:block;font-size:11.5px;color:var(--muted);font-weight:600}
 .ov-pend-total{margin-top:auto;padding-top:10px;border-top:1px solid var(--line2);font-size:13px;color:var(--muted);font-weight:600;font-variant-numeric:tabular-nums}
+.ov-pend-total + .ov-pend-total{margin-top:0}
 .ov-pend-total b{color:var(--text);font-weight:800}
 .row.static{cursor:default}.row.static:hover{background:transparent}
 .row-main .trk{margin-top:6px}

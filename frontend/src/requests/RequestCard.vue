@@ -307,6 +307,9 @@ onUnmounted(() => document.removeEventListener('keydown', onKey));
           @busy="busy = $event" @done="bankChanged" @cancel="changingBank = false" @stale="bankStale" />
         <RequestBankMatches v-if="(can('pay') || can('pay_wait')) && r.channel === 'bank'" :api="api" :request="r" :money="money" @busy="busy = $event" @changed="treasuryChanged" />
 
+        <p v-if="r.payment_excluded" class="warning" style="margin-top:14px">{{ r.payment_excluded === 'section'
+          ? tx('Раздел «Заявки» или «Операции» закрыт для вас либо открыт только для просмотра, поэтому сайт не примет от вас оплату. Доступ меняет администратор.')
+          : tx('Оплату этой заявки проводит другой сотрудник: вы создали, изменили или согласовали её. Если его нет, администратор назначает второго бухгалтера или ВрИО из тех, кто в заявке не участвовал.') }}</p>
         <p v-if="r.decision_excluded" class="warning" style="margin-top:14px">{{ tx('Вы уже участвовали в этой заявке: создали или изменили её либо согласовали на другом этапе. Решение принимает другой сотрудник. Если его нет, администратор назначает ВрИО из тех, кто в заявке не участвовал.') }}</p>
         <form v-if="options.length" class="rq-decision card" @submit.prevent="decide">
           <h3>{{ tx('Решение') }}</h3>
