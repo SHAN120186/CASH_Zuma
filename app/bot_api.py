@@ -208,7 +208,7 @@ def funding_stage_label(funding,fallback):
     if funding and funding.state=='unfunded':return 'Снятие наличных из банка'
     if funding and funding.state=='in_transit':return 'Получение наличных в кассу'
     # Nobody can pay, withdraw or close it any more: the card on the site offers only to delete it.
-    if funding and funding.state=='cancelled':return 'Снятие отменено, заявку нужно удалить'
+    if funding and funding.state=='cancelled':return 'Снятие наличных отменено, удалите заявку на сайте'
     return fallback
 
 
@@ -305,7 +305,8 @@ def morning_summary(request: Request, chat_id: int, report_date: date, today: da
 
         payments = [request_line(r, f'Просрочено с {r.due_date:%d.%m.%Y}' if r.due_date < today else '')
                     for r in requests if r.status == 'approved' and r.due_date <= today]
-        pending = [request_line(r, STAGE_LABELS[approval_stage(r)])
+        undecidable = undecidable_requests(s, companies, all_accounts, requests)
+        pending = [request_line(r, STAGE_LABELS[approval_stage(r)] + (' — сейчас некому решить' if r.id in undecidable else ''))
                    for r in requests if r.status == 'pending']
 
         warnings = transit_report_warnings(s,companies,all_accounts,today)
@@ -483,7 +484,7 @@ def daily_summary_payload(s, chat_id, report_date, companies, codes, scope_id, c
                               'company_code': companies[a.company_id].code, 'currency': a.currency,
                               'amount': money(r.amount), 'purpose': mask_digits(request_purpose(r, funding, categories), 200),
                               'stage_label': label, 'status': r.status, 'due_date': str(r.due_date),
-                              # Only such requests carry the field: the revision of ordinary days stays the same.
+                              # Only such requests carry the field, and the revision below does not see it.
                               **({'can_decide': False} if r.id in undecidable else {})})
 
     result = {'chat_id': chat_id, 'report_date': str(report_date), 'generated_at': utc_iso(now()),
@@ -502,6 +503,9 @@ def daily_summary_payload(s, chat_id, report_date, companies, codes, scope_id, c
     financial_fields = ('report_date', 'companies', 'balances', 'opening_balances', 'income', 'expense',
                         'operations', 'open_requests', 'open_requests_as_of', 'warnings') + (('conversion',) if conversion else ())
     revision_payload = {key: result[key] for key in financial_fields}
+    # Who may decide is no change of money or of a request: appointing a deputy after 20:00 must not send the
+    # whole evening report again. The bot adds the marks to the token of its own pages.
+    revision_payload['open_requests'] = [{k: v for k, v in row.items() if k != 'can_decide'} for row in open_requests]
     result['revision'] = hashlib.sha256(json.dumps(revision_payload, ensure_ascii=False, sort_keys=True,
                                                   separators=(',', ':')).encode('utf-8')).hexdigest()
     return result

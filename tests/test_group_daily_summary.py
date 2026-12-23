@@ -459,18 +459,22 @@ class WhoCanDecideTests(unittest.TestCase):
         self.assertEqual(self.counted(), (mine | {own}, set()))
         self.assertEqual(self.on_site(other), mine | {own})
 
-    def test_the_mark_changes_the_revision_only_when_it_is_there(self):
+    def test_the_mark_is_no_financial_change(self):
+        # The evening report is sent again when the revision changes: an archived director or a new deputy is no reason.
         staff = self.staff()
         self.at_director(staff, staff['employee'])
         before = self.data()['revision']
         with unit(True) as s:
             s.get(User, staff['director']['id']).active = False
         marked = self.data()
-        self.assertNotEqual(marked['revision'], before)
+        self.assertEqual(marked['revision'], before)
         self.assertIs(marked['open_requests'][0]['can_decide'], False)
+        # «/summary» still names the stage, and says that nobody can decide it now.
+        self.assertEqual([r['stage_label'] for r in self.summary().json()['pending_approvals']], ['Утверждение директором — сейчас некому решить'])
         with unit(True) as s:
             s.get(User, staff['director']['id']).active = True
         self.assertEqual(self.data()['revision'], before)
+        self.assertEqual([r['stage_label'] for r in self.summary().json()['pending_approvals']], ['Утверждение директором'])
 
     def test_personal_section_settings_count_like_on_the_site(self):
         staff = self.staff()
@@ -527,7 +531,7 @@ class WhoCanDecideTests(unittest.TestCase):
         self.assertEqual([(r['stage_label'], r['purpose']) for r in summary['pending_approvals']],
                          [('Утверждение директором', 'Пополнение кассы для группы заявок')])
         for state, label in (('unfunded', 'Снятие наличных из банка'), ('in_transit', 'Получение наличных в кассу'),
-                             ('cancelled', 'Снятие отменено, заявку нужно удалить')):
+                             ('cancelled', 'Снятие наличных отменено, удалите заявку на сайте')):
             with unit(True) as s:
                 s.get(PaymentRequest, rid).status = 'approved'
                 s.scalar(select(CashFunding).where(CashFunding.request_id == rid)).state = state
