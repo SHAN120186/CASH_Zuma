@@ -799,7 +799,7 @@ def roles_in(user, company, members, acting):
 STAGE_ROLE = {'check': 'accountant', 'finance': 'finance', 'director': 'director'}
 
 
-def responsible(r, account, company, users, members, acting=None, past=None, funding=None, checker_pays=False):
+def responsible(r, account, company, users, members, acting=None, past=None, funding=None):
     """Stage of an actionable request and the people who can act on it now (app/main.py decide,
     services.check_payer). Nobody else is reminded: a reminder must lead to a possible action.
     Pending requests: accountant check, finance, then the director only when the route snapshot
@@ -828,7 +828,7 @@ def responsible(r, account, company, users, members, acting=None, past=None, fun
         elif funding is None or funding.state=='received':
             right = pay_right(account)
             stage = 'cash_payment' if account.kind == 'cash' else 'bank_payment'
-            excluded = participants(r, include_check=account.kind not in ('bank', 'card') and not checker_pays) | (past or set())
+            excluded = participants(r, include_check=account.kind not in ('bank', 'card')) | (past or set())
         else:return None,[]
         fits = lambda roles: any(right in PERMS.get(x, ()) for x in roles)
     else:
@@ -969,11 +969,6 @@ def pending_items(s, user_id=None, company_id=None):
         if r.id in converters:
             past = set(past) | converters[r.id]
         stage, people = responsible(r, account, company, users, members, acting, past,funding)
-        if not people and stage=='cash_payment' and include_check:
-            # A company without a cashier: the site lets the accountant who checked the cash request pay it
-            # (services.check_payer), and nobody else would be told.
-            people=[u for u in responsible(r,account,company,users,members,acting,all_participants(s,r,include_check=False),funding,checker_pays=True)[1]
-                    if 'accountant' in roles_in(u,company,members,acting)]
         # The site refuses an action in a section that is hidden or only for looking: no reminder about it either.
         # A payment is posted to «Операции»; a corporate card is paid in the request card itself.
         sections=('requests','ledger') if r.status=='approved' and (funding or account.kind!='card') else ('requests',)

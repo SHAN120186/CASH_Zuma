@@ -532,20 +532,6 @@ class WhoCanDecideTests(unittest.TestCase):
             s.add(Audit(company_id=self.companies['UZGERMED'], user_id=staff['director']['id'], entity='request', entity_id=str(ids[-1]), action='Новая версия документа заявки'))
         self.assertEqual(self.counted(), (set(ids[:-1]), {ids[-1]}))
 
-    def test_the_accountant_who_checked_a_cash_request_is_told_when_there_is_no_cashier(self):
-        staff = self.staff()
-        cash = self.account('Касса', 'cash', 'UZS', '5000.00')
-        self.link(staff['accountant'], 1003)
-        rid = self.at_director(staff, staff['employee'], account=cash)
-        self.decide(staff['director'], rid)
-        told = lambda: {(i['request_id'], i['assignee_user_id']) for i in self.pending()}
-        actions = lambda user: next(r['actions'] for r in user['client'].get('/api/requests', headers=user['h']).json() if r['id'] == rid)
-        self.assertIn('pay', actions(staff['accountant']))
-        self.assertEqual(told(), {(rid, staff['accountant']['id'])})
-        cashier = self.make_user('cashier', 'cashier')  # from now on it is the cashier's work
-        self.link(cashier, 1004)
-        self.assertEqual(told(), {(rid, cashier['id'])})
-
     def test_a_payer_without_operations_is_not_reminded_to_pay(self):
         # A payment is posted to «Операции»: with that section closed or only for looking the site answers 403.
         staff = self.staff()
