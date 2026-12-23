@@ -74,7 +74,8 @@ class RequestArchivePerformanceTests(base.SiteTests):
                 plan=[row[-1] for row in conn.exec_driver_sql('EXPLAIN QUERY PLAN '+page_sql,page_params)]
             # The closure lookup used to be a correlated audit scan per row.
             self.assertFalse(any('CORRELATED SCALAR SUBQUERY' in item for item in plan),plan)
-            self.assertEqual(sum('SCAN audit_log' in item for item in plan),1,plan)
+            # Read once: a scan, or a search by ix_audit_log_entity since 2.52.13.
+            self.assertEqual(sum(' audit_log' in item for item in plan),1,plan)
 
 
 def load_tests(loader,tests,pattern):
