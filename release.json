@@ -1,7 +1,12 @@
 {
-  "version": "2.52.11",
-  "date": "2026-12-23",
+  "version": "2.52.13",
+  "date": "2026-12-24",
   "changes": [
+    "На «Обзоре» директор, финансовый директор и бухгалтер видят все заявки, которые ждут их решения, в сумах, долларах и евро и могут раскрыть весь список. Бухгалтер и кассир видят так же и платежи. Раньше показывалась только выбранная валюта, и при открытии сайта в UZS список мог быть пустым.",
+    "Блок «Ждут вашего решения» больше не пропадает, если администратор изменил сотруднику доступ к другому разделу, например к «Бюджетам».",
+    "Пустой список в «Заявках» называет валюту и предлагает показать другую.",
+    "Отчёт бота в группе считает заявки так же, как сайт. Заявки, которые на их этапе некому согласовать, показаны отдельно и не приписываются директору. Для этого нужен бот 0.6.5.",
+    "Карточка заявки объясняет, почему нет кнопки согласования, если вы сами создали или меняли заявку либо согласовали её на другом этапе.",
     "Сайт быстрее: загрузка выписки, Excel или документа больше не останавливает работу других пользователей. Файл разбирается отдельно, правила проверки и сохранения не изменились.",
     "Первое открытие сайта легче почти вдвое: узбекский словарь загружается только при выборе узбекского языка, список изменений — только при открытии окна «Что нового». Открытая вкладка проверяет новую версию по маленькому файлу.",
     "Браузер запоминает файлы интерфейса и не скачивает их повторно до следующей версии. Для выписок добавлены индексы базы, сервер записывает в журнал запросы дольше 1 секунды.",
@@ -247,6 +252,11 @@
     "Длинные названия файлов и кнопки выбора шаблона переносятся на узком экране. В ТЭО дата архива отдельно обозначена и не подменяет начало финансового прогноза."
   ],
   "changes_uz": [
+    "«Umumiy koʻrinish»da direktor, moliya direktori va buxgalter qarorini kutayotgan barcha arizalarni soʻm, dollar va yevroda koʻradi va roʻyxatni toʻliq ochishi mumkin. Buxgalter va kassir toʻlovlarni ham shunday koʻradi. Ilgari faqat tanlangan valyuta koʻrsatilar, sayt UZS bilan ochilganda roʻyxat boʻsh boʻlishi mumkin edi.",
+    "Administrator xodimning boshqa boʻlimga, masalan «Byudjetlar»ga kirishini oʻzgartirsa ham «Qaroringizni kutmoqda» bloki endi yoʻqolmaydi.",
+    "«Arizalar» roʻyxati boʻsh boʻlsa, valyuta koʻrsatiladi va boshqasini ochish taklif qilinadi.",
+    "Botning guruhdagi hisoboti arizalarni sayt bilan bir xil hisoblaydi. Oʻz bosqichida hech kim tasdiqlay olmaydigan arizalar alohida koʻrsatiladi va direktorga yozilmaydi. Buning uchun bot 0.6.5 kerak.",
+    "Agar arizani oʻzingiz yaratgan yoki oʻzgartirgan yoxud boshqa bosqichda tasdiqlagan boʻlsangiz, ariza kartochkasi tasdiqlash tugmasi nega yoʻqligini tushuntiradi.",
     "Sayt tezroq: koʻchirma, Excel yoki hujjat yuklash boshqa foydalanuvchilar ishini toʻxtatmaydi. Fayl alohida tahlil qilinadi, tekshirish va saqlash qoidalari oʻzgarmadi.",
     "Saytni birinchi ochish deyarli ikki baravar yengil: oʻzbek lugʻati faqat oʻzbek tili tanlanganda, oʻzgarishlar roʻyxati esa faqat «Yangiliklar» oynasi ochilganda yuklanadi. Ochiq oyna yangi versiyani kichik fayl orqali tekshiradi.",
     "Brauzer interfeys fayllarini eslab qoladi va keyingi versiyagacha qayta yuklamaydi. Koʻchirmalar uchun baza indekslari qoʻshildi, server 1 soniyadan uzoq soʻrovlarni jurnalga yozadi.",

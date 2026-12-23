@@ -86,9 +86,12 @@ async function load() {
   // Request lists may take several pages; they fill in after the balance and
   // KPIs are already on screen. The API returns the earliest due dates first;
   // read the allowed page window to retain honest totals and stable previews.
+  // Whoever decides or pays gets the whole queue: the currency switch selects balances, and dollar requests
+  // must not look like «nothing to do» on a page that opens in UZS. The bot counts them the same way.
+  const decides = props.has('approve') || props.has('request_check'), pays = props.requestsOnly && canPayAny(props.has);
   const requests = props.showRequestPanels && (!props.requestsOnly || props.canOpenRequests) ? Promise.all([
-    settle(allPages('/api/requests', {state: 'pending', currency: c}, MAX_REQUEST_PAGES, gen)),
-    settle(allPages('/api/requests', {state: 'approved', currency: c, ...(!props.requestsOnly ? {date_to: today} : {})}, MAX_REQUEST_PAGES, gen)),
+    settle(allPages('/api/requests', {state: 'pending', ...(decides ? {} : {currency: c})}, MAX_REQUEST_PAGES, gen)),
+    settle(allPages('/api/requests', {state: 'approved', ...(pays ? {} : {currency: c}), ...(!props.requestsOnly ? {date_to: today} : {})}, MAX_REQUEST_PAGES, gen)),
   ]) : Promise.resolve(null);
   const receiveRequests = results => {
     if (gen !== generation || !results) return;
@@ -271,7 +274,7 @@ const upcoming = computed(() => {
     if (!props.canOpenRequests) return [];
     const until = addDays(props.today, horizon.value - 1);
     return [...(s.value.approved || [])].filter(r => r.cash_funding?.mode !== 'batch' && r.date > props.today && r.date <= until).sort(byDue).slice(0, 5)
-      .map(r => ({id: r.id, date: r.date, name: r.counterparty, amount: r.amount}));
+      .map(r => ({id: r.id, date: r.date, name: r.counterparty, amount: r.amount, currency: r.currency}));
   }
   const out = [];
   for (const d of s.value.dash?.forecast || []) {
@@ -289,6 +292,15 @@ const pendingPreview = computed(() => props.showRequestPanels ? [...(s.value.pen
 const byDue = (a, b) => a.date.localeCompare(b.date) || a.id - b.id;
 const payments = computed(() => props.showRequestPanels ? (s.value.approved || []).filter(r => r.cash_funding?.mode !== 'batch' && r.date <= props.today).sort(byDue) : []);
 const decisions = computed(() => props.showRequestPanels ? [...(s.value.pending || [])].sort(byDue) : []);
+// How many of them are in each currency: the list in «Заявки» is filtered by one. Its button opens the selected
+// currency, or the one where the requests are if the selected one has none.
+const byCurrency = rows => ['UZS', 'USD', 'EUR'].map(currency => ({currency, count: rows.filter(r => r.currency === currency).length})).filter(x => x.count);
+const target = counts => (!counts.length || counts.some(x => x.currency === props.currency) ? props.currency : [...counts].sort((a, b) => b.count - a.count)[0].currency);
+const elsewhere = counts => counts.some(x => x.currency !== props.currency);
+const decisionCurrencies = computed(() => byCurrency(decisions.value));
+const paymentCurrencies = computed(() => byCurrency(payments.value));
+// «Заявки» mixes the stages, so this block is the only list of one's own decisions: it opens to the end.
+const allDecisions = ref(false);
 // Решения по заявкам принимают согласующие и расчётный бухгалтер (проверка реквизитов).
 const approver = computed(() => props.showRequestPanels && (!props.requestsOnly || props.canOpenRequests) && (props.has('approve') || props.has('request_check')));
 // Paying a request needs a payment right; the general right to write never pays.
@@ -423,11 +435,11 @@ const signedLedger = t => (t.kind === 'out' ? -1 : t.kind === 'in' ? 1 : 0) * (t
 
   <div class="ov-grid">
    <section v-if="approver" id="ov-decisions" class="panel span-7" tabindex="-1" aria-labelledby="ov-dec-h">
-    <header class="panel-h"><h2 id="ov-dec-h">{{requestsOnly ? tx('На согласовании') : tx('Ждут вашего решения')}}</h2><button type="button" class="ghost tiny" @click="emit('go', 'requests', {status: 'pending'})">{{tx('Все заявки')}} <AppIcon name="arrow"/></button></header>
+    <header class="panel-h"><h2 id="ov-dec-h">{{requestsOnly ? tx('На согласовании') : tx('Ждут вашего решения')}}</h2><button type="button" class="ghost tiny" @click="emit('go', 'requests', {status: 'pending', currency: target(decisionCurrencies)})">{{tx('Все заявки')}} <AppIcon name="arrow"/></button></header>
     <div v-if="s.loading || s.requestsLoading" class="panel-sk" aria-hidden="true"><span class="sk"></span><span class="sk"></span></div>
     <p v-else-if="s.errors.pending" class="panel-err">{{tx('Заявки не загрузились: {error}', {error: tx(s.errors.pending)})}}</p>
     <ul v-else-if="decisions.length" class="rows">
-     <li v-for="r in decisions.slice(0, SHOWN_ROWS)" :key="r.id">
+     <li v-for="r in allDecisions ? decisions : decisions.slice(0, SHOWN_ROWS)" :key="r.id">
       <button type="button" class="row" :disabled="!canOpenRequests" @click="showRequest(r)">
        <span class="row-main"><b>{{r.number}} · {{r.counterparty}}</b><small>{{r.purpose}}</small><small>{{stage(r)}} · {{tx('до {date}', {date: formatShortDate(r.date)})}}<template v-if="r.priority !== 'normal'"> · <em class="prio">{{r.priority === 'urgent' ? tx('срочно') : tx('высокий приоритет')}}</em></template></small>
         <span v-if="track" class="trk"><template v-for="(st, i) in track(r)" :key="i"><span v-if="i" class="ln"></span><span class="st" :class="st.c === 'skip' ? '' : st.c"><u>{{marks[st.c]}}</u>{{tx(st.l)}}</span></template></span></span>
@@ -435,8 +447,10 @@ const signedLedger = t => (t.kind === 'out' ? -1 : t.kind === 'in' ? 1 : 0) * (t
       </button>
      </li>
     </ul>
-    <div v-else class="ov-empty"><span class="empty-ic" aria-hidden="true">✓</span><p>{{tx('Решений от вас по {currency} сейчас не требуется.', {currency})}}</p></div>
-    <p v-if="decisions.length > SHOWN_ROWS" class="panel-note">{{tx('Ещё {n} — в разделе «Заявки».', {n: decisions.length - SHOWN_ROWS})}}</p>
+    <div v-else class="ov-empty"><span class="empty-ic" aria-hidden="true">✓</span><p>{{tx('Решений от вас сейчас не требуется.')}}</p></div>
+    <button v-if="decisions.length > SHOWN_ROWS" type="button" class="secondary tiny ov-more" :aria-expanded="allDecisions" @click="allDecisions = !allDecisions">{{allDecisions ? tx('Свернуть') : tx('Показать ещё {n}', {n: decisions.length - SHOWN_ROWS})}}</button>
+    <p v-if="elsewhere(decisionCurrencies)" class="panel-note ov-by-currency"><span>{{tx('По валютам:')}}</span>
+     <button v-for="x in decisionCurrencies" :key="x.currency" type="button" class="linkish" :disabled="!canOpenRequests" @click="emit('go', 'requests', {status: 'pending', currency: x.currency})">{{x.currency}} — {{x.count}}</button></p>
     <p v-if="s.pendingLoaded < s.pendingTotal" class="panel-note">{{tx('Прочитаны {loaded} из {total} заявок на согласовании; остальные — в разделе «Заявки».', {loaded: s.pendingLoaded, total: s.pendingTotal})}}</p>
     <p v-if="s.dash?.pending_count" class="ov-pend-total">{{tx('Всего на согласовании:')}} <b>{{s.dash.pending_count}}</b> {{plural(s.dash.pending_count, tx('заявка на сумму'), tx('заявки на сумму'), tx('заявок на сумму'))}} <b :title="amountTitle(toCents(s.dash.pending_amount), currency)">{{formatAmount(toCents(s.dash.pending_amount), currency)}}</b> {{currency}}</p>
    </section>
@@ -514,7 +528,7 @@ const signedLedger = t => (t.kind === 'out' ? -1 : t.kind === 'in' ? 1 : 0) * (t
 
    </template>
    <section v-if="showRequestPanels" id="ov-payments" class="panel span-7" tabindex="-1" aria-labelledby="ov-pay-h">
-    <header class="panel-h"><h2 id="ov-pay-h">{{tx('Платежи')}}</h2><button v-if="has('requests-view') && (!requestsOnly || canOpenRequests)" type="button" class="ghost tiny" @click="emit('go', 'requests', {status: 'approved'})">{{canPay ? tx('К оплате') : tx('Все утверждённые')}} <AppIcon name="arrow"/></button></header>
+    <header class="panel-h"><h2 id="ov-pay-h">{{tx('Платежи')}}</h2><button v-if="has('requests-view') && (!requestsOnly || canOpenRequests)" type="button" class="ghost tiny" @click="emit('go', 'requests', {status: 'approved', currency: target(paymentCurrencies)})">{{canPay ? tx('К оплате') : tx('Все утверждённые')}} <AppIcon name="arrow"/></button></header>
     <p v-if="requestsOnly && !canOpenRequests" class="panel-note">{{tx('Раздел «Заявки» недоступен по вашим настройкам доступа.')}}</p>
     <template v-else>
     <h3 class="ov-sub">{{tx('Сегодня и просроченные')}}</h3>
@@ -533,8 +547,10 @@ const signedLedger = t => (t.kind === 'out' ? -1 : t.kind === 'in' ? 1 : 0) * (t
       </tbody>
      </table>
     </div>
-    <div v-else class="ov-empty"><span class="empty-ic ok" aria-hidden="true">✓</span><p>{{tx('Утверждённых платежей в {currency} со сроком по сегодня нет.', {currency})}}</p></div>
+    <div v-else class="ov-empty"><span class="empty-ic ok" aria-hidden="true">✓</span><p>{{requestsOnly && canPay ? tx('Утверждённых платежей со сроком по сегодня нет.') : tx('Утверждённых платежей в {currency} со сроком по сегодня нет.', {currency})}}</p></div>
     <p v-if="payments.length > SHOWN_ROWS" class="panel-note">{{tx('Ещё {n} — в разделе «Заявки».', {n: payments.length - SHOWN_ROWS})}}</p>
+    <p v-if="elsewhere(paymentCurrencies)" class="panel-note ov-by-currency"><span>{{tx('По валютам:')}}</span>
+     <button v-for="x in paymentCurrencies" :key="x.currency" type="button" class="linkish" :disabled="!canOpenRequests" @click="emit('go', 'requests', {status: 'approved', currency: x.currency})">{{x.currency}} — {{x.count}}</button></p>
     <p v-if="s.approvedLoaded < s.approvedTotal" class="panel-note">{{tx('Прочитаны {loaded} из {total} утверждённых заявок; остальные — в разделе «Заявки».', {loaded: s.approvedLoaded, total: s.approvedTotal})}}</p>
     <h3 class="ov-sub">{{tx('Ближайшие выплаты · план')}}</h3>
     <div v-if="s.loading || s.dashLoading || requestsOnly && s.requestsLoading" class="panel-sk" aria-hidden="true"><span class="sk"></span></div>
@@ -545,7 +561,7 @@ const signedLedger = t => (t.kind === 'out' ? -1 : t.kind === 'in' ? 1 : 0) * (t
       <component :is="canOpenRequests ? 'button' : 'div'" :type="canOpenRequests ? 'button' : undefined" class="upcoming-request" @click="showRequest(p)">
       <span class="ov-upc-d">{{formatShortDate(p.date)}}</span>
       <span class="ov-upc-n">{{p.name}}<small>{{tx('утверждено')}}</small><small v-if="hasCashFundingFee(p)">{{tx('Включая комиссию {amount}',{amount:formatCents(toCents(p.cash_funding_fee),currency)+' '+currency})}}</small></span>
-      <span class="ov-upc-a" :title="amountTitle(toCents(p.amount), currency)">{{formatAmount(toCents(p.amount), currency)}} <small>{{currency}}</small></span>
+      <span class="ov-upc-a" :title="amountTitle(toCents(p.amount), p.currency || currency)">{{formatAmount(toCents(p.amount), p.currency || currency)}} <small>{{p.currency || currency}}</small></span>
       </component>
      </li>
     </ul>
@@ -669,6 +685,8 @@ button.request-link:focus-visible,button.upcoming-request:focus-visible{outline:
 .ov-pend{font-size:14px;color:var(--muted);font-weight:600;font-variant-numeric:tabular-nums}
 .ov-pend b{color:var(--text);font-weight:800}.ov-pend b:first-child{font-size:24px;margin-right:2px}
 .panel-note{font-size:12px;color:var(--muted);font-weight:600}
+.ov-more{align-self:flex-start}
+.ov-by-currency{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:13px}
 .panel-err{color:var(--expense-ink);font-weight:600;background:var(--expense-soft);padding:10px 12px;border-radius:10px}
 .panel-sk{display:flex;flex-direction:column;gap:10px}
 .sk{display:block;height:42px;border-radius:10px;background:linear-gradient(90deg,var(--surface-muted) 0%,var(--bg) 50%,var(--surface-muted) 100%);background-size:200% 100%;animation:shimmer 1.3s linear infinite}
@@ -711,6 +729,8 @@ button.request-link:focus-visible,button.upcoming-request:focus-visible{outline:
 .tbl tbody tr:hover{background:var(--row-hover)}
 .tbl tr:last-child td{border-bottom:0}
 .tbl .r{text-align:right}.nowrap{white-space:nowrap}
+/* the accountant's narrow table: a long account name wraps, the amount and its currency stay in sight */
+.ov-requests-only .tbl .acc{white-space:normal}
 .tbl .num{font-variant-numeric:tabular-nums;font-weight:800}
 .tbl .in{color:var(--income-ink)}.tbl .out{color:var(--expense-ink)}
 .tbl small.cur{display:inline;font-size:11px}

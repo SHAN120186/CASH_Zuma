@@ -110,6 +110,8 @@ export default {
   'Проверено: реквизиты и комплектность': 'Tekshirildi: rekvizitlar va hujjatlar toʻliqligi',
   'Согласовать': 'Kelishish',
   'Вернуть на доработку': 'Qayta ishlashga qaytarish',
+  'Вы уже участвовали в этой заявке: создали или изменили её либо согласовали на другом этапе. Решение принимает другой сотрудник. Если его нет, администратор назначает ВрИО из тех, кто в заявке не участвовал.':
+    'Siz bu arizada allaqachon qatnashgansiz: uni yaratgansiz yoki oʻzgartirgansiz yoxud boshqa bosqichda tasdiqlagansiz. Qarorni boshqa xodim qabul qiladi. Bunday xodim boʻlmasa, administrator arizada qatnashmaganlardan birini v.b. etib tayinlaydi.',
   'Вернуть финансовому директору': 'Moliya direktoriga qaytarish',
   'Закрыть без оплаты': 'Toʻlovsiz yopish',
   'Перенести дату': 'Sanani koʻchirish',

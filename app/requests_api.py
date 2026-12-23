@@ -137,6 +137,18 @@ def request_actions(s, u, r, batch=None, director_limit=None):
     return actions
 
 
+def decision_excluded(s, u, r, batch=None):
+    """The stage is this person's, but they took part in the request, so another person decides
+    (services.ensure_new_participant). The card says it: a director without a button must know why."""
+    stage = approval_stage(r)
+    if stage is None or u.role == 'admin' or not has_role(u, STAGE_ROLE[stage]):
+        return False
+    if u.id in round_participants(s, r, batch=batch):
+        return True
+    history = (batch or {}).get('participant_history', {}).get(r.id)
+    return stage != 'check' and u.id in (history['converters'] if history is not None else converters_of(s, r))
+
+
 def request_view(s, u, r, batch=None):
     data = request_json(s, r, batch=batch)
     from .request_payment_account import request_account_hidden
@@ -251,6 +263,7 @@ def request_card(id: int, request: Request):
         data = request_view(s, u, r, batch=batch)
         names.update({getattr(r,field):name for field,name in zip(PEOPLE_FIELDS,reference[9:]) if name is not None})
         show_ip = 'audit' in perms_of(u)
+        data['decision_excluded'] = decision_excluded(s, u, r, batch)
         data['people'] = {k: names.get(getattr(r, k), '') for k in ('creator_id', 'last_editor_id', 'checked_by', 'finance_approved_by', 'approved_by')}
         data['documents_list'] = [document_json(d, names) for d in docs]
         from .treasury import history_detail

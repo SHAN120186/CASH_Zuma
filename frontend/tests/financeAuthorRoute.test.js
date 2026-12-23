@@ -32,6 +32,15 @@ test('the actual card displays accountant then director without a fictitious fin
   assert.equal(view.state.r.finance_approved_by,null);assert.equal(view.state.financeAuthor,true);
 });
 
+test('the card tells a director who took part in the request that another person decides',async t=>{
+  const waiting=source({checked_by:8,approval_stage:'director',actions:['edit','return','close'],decision_excluded:true});
+  const {view,replace}=await fixture(t,waiting);
+  assert.match(text(view.container),/Вы уже участвовали в этой заявке.*Решение принимает другой сотрудник/);
+  assert.ok(!view.state.options.some(option=>option[0]==='approve'));
+  await replace(source({checked_by:8,approval_stage:'director',actions:['approve','return'],decision_excluded:false}));
+  assert.doesNotMatch(text(view.container),/Вы уже участвовали/);
+});
+
 test('funding state labels respect draft, return, approval stages and settled facts in RU and UZ',()=>{
   const previous=lang.value;try{
     for(const language of ['ru','uz']){setLang(language);

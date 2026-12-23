@@ -234,8 +234,17 @@ test('compact overview remains request-only after horizon, scenario, currency an
   view.app._instance.props.refresh += 1;
   await settle(); await settle();
   assert.equal(calls.length, requestCalls(calls).length, 'hidden forecast/report watchers never fetch financial aggregates');
-  assert.ok(calls.some(url => new URL(url, 'https://synthetic.test').searchParams.get('currency') === 'USD'));
+  assert.ok(!calls.some(url => new URL(url, 'https://synthetic.test').searchParams.has('currency')),
+    'who checks and pays sees both queues in every currency, whatever the switch says');
   assertCompact(view);
+  const reading = [];
+  const reader = mount(overview, propsFor(companies[0], apiFixture(reading), ownRole('employee'), ['requests-view']));
+  t.after(reader.unmount);
+  await settle(); await settle();
+  reader.app._instance.props.currency = 'USD';
+  await settle(); await settle();
+  assert.deepEqual(requestCalls(reading).map(url => new URL(url, 'https://synthetic.test').searchParams.get('currency')), ['UZS', 'UZS', 'USD', 'USD'],
+    'who only reads keeps the lists of the selected currency');
 });
 
 test('finance, director and admin retain the complete overview and their existing requests in both companies', async t => {

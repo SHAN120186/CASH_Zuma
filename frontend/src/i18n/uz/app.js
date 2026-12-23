@@ -197,8 +197,8 @@ export default {
   'Прогноз на конец дня: текущие остатки + ожидаемые поступления − утверждённые неоплаченные заявки. Проверяется также нехватка на каждом счёте; переводы между счетами автоматически не предполагаются. Отрицательный остаток требует проверки даже при разрешённом овердрафте: его лимит не задан. Просрочка отнесена на сегодня. Порядок платежей внутри дня не учитывается. Модель и бюджеты повторно не добавляются.':
     'Kun oxiriga prognoz: joriy qoldiqlar + kutilayotgan tushumlar − tasdiqlangan, toʻlanmagan arizalar. Har bir hisobdagi yetishmovchilik ham tekshiriladi; hisoblar oʻrtasidagi oʻtkazmalar avtomatik nazarda tutilmaydi. Overdraft ruxsat etilgan boʻlsa ham manfiy qoldiq tekshirilishi kerak: uning limiti belgilanmagan. Muddati oʻtganlar bugungi kunga kiritilgan. Kun ichidagi toʻlovlar tartibi hisobga olinmaydi. Model va byudjetlar qayta qoʻshilmaydi.',
   'Заявки на согласовании': 'Kelishishdagi arizalar',
-  'Согласующий видит блок «Ждут вашего решения» — заявки выбранной валюты, которые можно решить сейчас, и общую сумму на согласовании. Остальные роли видят сводку и ближайшие заявки. У каждой заявки показаны этапы: заявитель → проверка бухгалтера → финансовый директор → директор по политике статьи.':
-    'Kelishuvchi «Qaroringizni kutmoqda» blokini koʻradi — tanlangan valyutadagi hozir hal qilish mumkin boʻlgan arizalar va kelishishdagi umumiy summa. Boshqa rollar xulosa va yaqin arizalarni koʻradi. Har bir ariza uchun bosqichlar koʻrsatilgan: arizachi → buxgalter tekshiruvi → moliya direktori → modda siyosati boʻyicha direktor.',
+  'Согласующий видит блок «Ждут вашего решения» — заявки во всех валютах, которые можно решить сейчас, и общую сумму на согласовании в выбранной валюте. Остальные роли видят сводку и ближайшие заявки. У каждой заявки показаны этапы: заявитель → проверка бухгалтера → финансовый директор → директор по политике статьи.':
+    'Kelishuvchi «Qaroringizni kutmoqda» blokini koʻradi — barcha valyutalardagi hozir hal qilish mumkin boʻlgan arizalar va tanlangan valyuta boʻyicha kelishishdagi umumiy summa. Boshqa rollar xulosa va yaqin arizalarni koʻradi. Har bir ariza uchun bosqichlar koʻrsatilgan: arizachi → buxgalter tekshiruvi → moliya direktori → modda siyosati boʻyicha direktor.',
 
   // Help: Cash Flow report
   'Форма отчёта': 'Hisobot shakli',
@@ -434,8 +434,8 @@ export default {
   'Д': 'D',
   'О': 'T',
   'Открыть': 'Ochish',
-  'Заявок не найдено': 'Arizalar topilmadi',
-  'Измените период, статус, поисковый запрос или сумму.': 'Davrni, holatni, qidiruv soʻrovini yoki summani oʻzgartiring.',
+  'Заявок в {currency} не найдено': '{currency} boʻyicha arizalar topilmadi',
+  'Измените валюту, период, статус, поисковый запрос или сумму.': 'Valyutani, davrni, holatni, qidiruv soʻrovini yoki summani oʻzgartiring.',
   'Очистить сумму': 'Summani tozalash',
   'Фильтр по сумме': 'Summa boʻyicha filtr',
   'Введите от двух цифр подряд в любой части суммы. Для точного поиска укажите дробную часть, например 25 000,00.': 'Summaning istalgan joyidan ketma-ket kamida ikkita raqam kiriting. Aniq qidirish uchun kasr qismini ham yozing, masalan 25 000,00.',

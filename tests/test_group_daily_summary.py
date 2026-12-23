@@ -1,4 +1,5 @@
 """Daily group reports use disposable data and never contact Telegram or a real site."""
+import json
 import unittest
 from datetime import datetime, timedelta
 from unittest.mock import patch
@@ -6,8 +7,8 @@ from unittest.mock import patch
 # Configure the existing disposable bot API database before importing the app.
 from tests import test_bot_api as base
 from sqlalchemy import select
-from app.db import (Account, Audit, Category, Company, CompanyUser, Delegation, Ledger, PaymentRequest,
-                    TelegramGroup, TelegramLink, User, engine, unit)
+from app.db import (Account, Audit, CashFunding, Category, Company, CompanyUser, Delegation, Ledger, PaymentRequest,
+                    Setting, TelegramGroup, TelegramLink, User, engine, unit)
 
 
 PATH = '/api/bot/v1/group-daily-summary'
@@ -392,6 +393,151 @@ class GroupDailySummaryTests(unittest.TestCase):
         self.assertEqual(self.director_companies(telegram_id).json()['linked'], False)
         self.assertEqual(self.director_access(telegram_id)['director_companies'], [])
         self.assertEqual(self.director_summary(telegram_id).status_code, 403)
+
+
+class WhoCanDecideTests(unittest.TestCase):
+    """23.12.2026: the group read «Директор — 38» while the director had nothing to decide on the site.
+
+    The number of a stage must be the number of requests that this person can open and decide."""
+    for _name in ('setUp', 'tearDown', 'account', 'post', 'zuma', 'category', 'admin_headers', 'make_user', 'request_body',
+                  'new_request', 'version', 'decide', 'checker', 'check', 'pending', 'link', 'summary'):
+        locals()[_name] = getattr(base.BotApiTests, _name)
+    del _name
+    data = GroupDailySummaryTests.data
+    daily = GroupDailySummaryTests.daily
+
+    def staff(self, headers=None):
+        prefix = 'z_' if headers else ''
+        return {role: self.make_user(role, prefix + role, headers=headers) for role in ('employee', 'accountant', 'finance', 'director')}
+
+    def at_director(self, staff, author, account=None, amount='600', headers=lambda user: None, category=None):
+        rid = self.new_request(author, amount, account=account, category=category, headers=headers(author))
+        self.decide(staff['accountant'], rid, 'check', headers=headers(staff['accountant']))
+        self.decide(staff['finance'], rid, headers=headers(staff['finance']))
+        return rid
+
+    def counted(self, chat=base.GROUP):
+        """(what the bot shows at the director, what nobody can decide), by request number."""
+        rows = [r for r in self.data(chat=chat)['open_requests'] if r['stage_label'] == 'Утверждение директором']
+        return ({int(r['number'][3:]) for r in rows if r.get('can_decide', True)},
+                {int(r['number'][3:]) for r in rows if not r.get('can_decide', True)})
+
+    def on_site(self, user, headers=None):
+        """What this person may decide on the site, over all currencies."""
+        r = user['client'].get('/api/requests', params={'state': 'pending', 'paginated': 'true', 'page_size': 100}, headers=headers or user['h'])
+        if r.status_code == 403:
+            return set()
+        self.assertEqual(r.status_code, 200, r.text)
+        return {row['id'] for row in r.json()['items'] if {'approve', 'check'} & set(row['actions'])}
+
+    def sections(self, user, **modes):
+        with unit(True) as s:
+            key = f'sections:{self.companies["UZGERMED"]}:{user["id"]}'
+            s.merge(Setting(key=key, value=json.dumps({'version': 1, 'sections': modes})))
+
+    def test_director_count_equals_what_the_director_can_decide_in_every_currency(self):
+        staff = self.staff()
+        dollars = self.account('Dollar bank', 'bank', 'USD', '5000.00')
+        euros = self.account('Euro bank', 'bank', 'EUR', '5000.00')
+        mine = {self.at_director(staff, staff['employee']), self.at_director(staff, staff['employee'], account=dollars),
+                self.at_director(staff, staff['employee'], account=euros)}
+        waiting = self.new_request(staff['employee'])  # still with the accountant: not the director's
+        own = self.at_director(staff, staff['director'])  # nobody approves their own request
+        self.assertEqual(self.counted(), (mine, {own}))
+        self.assertEqual(self.on_site(staff['director']), mine)
+        rows = {int(r['number'][3:]): r for r in self.data()['open_requests']}
+        self.assertNotIn('can_decide', rows[waiting])
+        self.assertIs(rows[own]['can_decide'], False)
+        # The card tells the director why there is no button; nobody else is told anything about themselves.
+        card = lambda user, rid: user['client'].get(f'/api/requests/{rid}', headers=user['h']).json()
+        self.assertIs(card(staff['director'], own)['decision_excluded'], True)
+        self.assertNotIn('approve', card(staff['director'], own)['actions'])
+        self.assertIs(card(staff['director'], min(mine))['decision_excluded'], False)
+        self.assertIs(card(staff['finance'], own)['decision_excluded'], False)
+        # A second director may decide what the first one wrote: the mark goes away by itself.
+        other = self.make_user('director', 'second_director')
+        self.assertEqual(self.counted(), (mine | {own}, set()))
+        self.assertEqual(self.on_site(other), mine | {own})
+
+    def test_the_mark_changes_the_revision_only_when_it_is_there(self):
+        staff = self.staff()
+        self.at_director(staff, staff['employee'])
+        before = self.data()['revision']
+        with unit(True) as s:
+            s.get(User, staff['director']['id']).active = False
+        marked = self.data()
+        self.assertNotEqual(marked['revision'], before)
+        self.assertIs(marked['open_requests'][0]['can_decide'], False)
+        with unit(True) as s:
+            s.get(User, staff['director']['id']).active = True
+        self.assertEqual(self.data()['revision'], before)
+
+    def test_personal_section_settings_count_like_on_the_site(self):
+        staff = self.staff()
+        self.link(staff['director'], 1002)
+        rid = self.at_director(staff, staff['employee'])
+        reminded = lambda: {i['request_id'] for i in self.pending()}
+        self.sections(staff['director'], budgets='hidden')  # another section changes nothing
+        self.assertEqual((self.counted(), self.on_site(staff['director']), reminded()), (({rid}, set()), {rid}, {rid}))
+        for mode in ('view', 'hidden'):
+            self.sections(staff['director'], requests=mode)
+            self.assertEqual((self.counted(), self.on_site(staff['director']), reminded()), ((set(), {rid}), set(), set()), mode)
+        self.sections(staff['director'], requests='edit')
+        self.assertEqual((self.counted(), self.on_site(staff['director']), reminded()), (({rid}, set()), {rid}, {rid}))
+
+    def test_cash_for_a_group_of_requests_is_counted_until_it_is_in_the_desk(self):
+        # The site offers this request to the director and then to the accountant and the cashier; the bot left it out.
+        staff = self.staff()
+        cash = self.account('Касса', 'cash', 'UZS', '0')
+        rid = self.at_director(staff, staff['employee'])
+        row = lambda: next((r for r in self.data()['open_requests'] if r['number'] == f'CF-{rid:05d}'), None)
+        with unit(True) as s:
+            s.add(CashFunding(company_id=self.companies['UZGERMED'], request_id=rid, mode='batch', bank_account_id=self.acc,
+                              cash_account_id=cash, created_by=staff['employee']['id'], gross_amount=60000, net_amount=60000, fee_amount=0, fee_percent='0', fee_category_id=self.cat,
+                              state='unfunded', version=1))
+        self.assertEqual((self.counted(), self.on_site(staff['director'])), (({rid}, set()), {rid}))
+        self.assertEqual((row()['stage_label'], row()['purpose']), ('Утверждение директором', 'Пополнение кассы для группы заявок'))
+        # «/summary» names what waits for approval by the same rule; the refill is never listed there as a payment.
+        summary = self.summary().json()
+        self.assertEqual([(r['stage_label'], r['purpose']) for r in summary['pending_approvals']],
+                         [('Утверждение директором', 'Пополнение кассы для группы заявок')])
+        for state, label in (('unfunded', 'Снятие наличных из банка'), ('in_transit', 'Получение наличных в кассу'),
+                             ('cancelled', 'Снятие отменено, заявку нужно удалить')):
+            with unit(True) as s:
+                s.get(PaymentRequest, rid).status = 'approved'
+                s.scalar(select(CashFunding).where(CashFunding.request_id == rid)).state = state
+            self.assertEqual(row()['stage_label'], label)
+        self.assertFalse(self.summary().json()['payments_today'])
+        with unit(True) as s:
+            s.scalar(select(CashFunding).where(CashFunding.request_id == rid)).state = 'received'
+        self.assertIsNone(row())
+
+    def test_first_stages_follow_the_same_rule(self):
+        staff = self.staff()
+        rid = self.new_request(staff['employee'])
+        own = self.new_request(staff['accountant'])
+        marks = lambda: {int(r['number'][3:]) for r in self.data()['open_requests'] if not r.get('can_decide', True)}
+        self.assertEqual(marks(), {own})  # the only accountant wrote it and cannot check it
+        self.assertEqual(self.on_site(staff['accountant']), {rid})
+        self.decide(staff['accountant'], rid, 'check')
+        with unit(True) as s:
+            s.get(User, staff['finance']['id']).active = False
+        self.assertEqual(marks(), {own, rid})
+
+    def test_companies_do_not_answer_for_each_other(self):
+        here, zuma = self.staff(), self.zuma
+        there = self.staff(headers=self.zuma())
+        scoped = lambda user: zuma(user['h'])
+        bank = self.account('Zuma bank', 'bank', 'USD', '1000.00', headers=self.zuma())
+        category = self.category(self.zuma())
+        wrote_director = self.at_director(there, there['director'], account=bank, headers=scoped, category=category)
+        ordinary = self.at_director(there, there['employee'], account=bank, headers=scoped, category=category)
+        local = self.at_director(here, here['employee'])
+        # The director of UZGERMED never makes a ZUMA request decidable, and the other way round.
+        self.assertEqual(self.counted(chat=base.GROUP_ZUMA), ({ordinary}, {wrote_director}))
+        self.assertEqual(self.counted(), ({local}, set()))
+        self.assertEqual(self.on_site(there['director'], scoped(there['director'])), {ordinary})
+        self.assertEqual(self.on_site(here['director']), {local})
 
 
 if __name__ == '__main__':
