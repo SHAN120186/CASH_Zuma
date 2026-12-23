@@ -594,6 +594,9 @@ class WhoCanDecideTests(unittest.TestCase):
         card = lambda user, rid: user['client'].get(f'/api/requests/{rid}', headers=user['h']).json()['payment_excluded']
         self.assertEqual([card(staff['accountant'], rid) for rid in (own, ordinary, cash)], ['participant', '', ''])
         self.assertEqual([card(staff[role], own) for role in ('finance', 'director')], ['', ''])
+        # The older «/summary» says it beside the payment; the other lines stay as they were.
+        labels = {r['number']: r['stage_label'] for r in self.summary().json()['payments_today']}
+        self.assertEqual((labels.pop(f'CF-{own:05d}'), set(labels.values())), ('сейчас некому провести оплату', {''}))
         self.assertEqual(self.data()['revision'], before)
         # A payment is posted to «Операции»: without that section the site refuses it.
         for mode in ('view', 'hidden'):

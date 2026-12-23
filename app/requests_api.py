@@ -155,7 +155,7 @@ def decision_excluded(s, u, r, batch=None):
 
 def payment_excluded(s, u, r, batch=None):
     """Why the payer of this channel has no payment button: 'participant' or 'section'; '' when there is nothing to say.
-    The bot writes «Некому оплатить» about such a request, so the card must tell the only accountant the reason."""
+    The bot writes «Некому провести оплату» about such a request, so the card must tell the only accountant the reason."""
     from .cash_funding import funding_for
     account = s.get(Account, r.account_id)
     funding = batch['fundings'].get(r.id) if batch is not None else funding_for(s, r.id)

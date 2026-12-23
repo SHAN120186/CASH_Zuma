@@ -44,7 +44,7 @@ test('the card tells a director who took part in the request that another person
 test('the card tells the only accountant why there is no payment button',async t=>{
   const paid=extra=>source({status:'approved',approval_stage:null,checked_by:8,approved_by:9,approved_on:'2026-11-06',cash_funding:null,...extra});
   const {view,replace}=await fixture(t,paid({payment_excluded:'participant'}));
-  assert.match(text(view.container),/Оплату этой заявки проводит другой сотрудник.*назначает второго бухгалтера или ВрИО/);
+  assert.match(text(view.container),/Оплату этой заявки проводит другой сотрудник.*второй раз не платите.*назначает второго бухгалтера или ВрИО/);
   await replace(paid({payment_excluded:'section'}));
   assert.match(text(view.container),/Раздел «Заявки» или «Операции» закрыт для вас.*Доступ меняет администратор/);
   assert.doesNotMatch(text(view.container),/проводит другой сотрудник/);

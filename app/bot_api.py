@@ -303,9 +303,12 @@ def morning_summary(request: Request, chat_id: int, report_date: date, today: da
                     'amount': money(r.amount), 'purpose': request_purpose(r, fundings.get(r.id), categories),
                     'stage_label':funding_stage_label(fundings.get(r.id),label) if r.status=='approved' else label}
 
-        payments = [request_line(r, f'Просрочено с {r.due_date:%d.%m.%Y}' if r.due_date < today else '')
-                    for r in requests if r.status == 'approved' and r.due_date <= today]
-        marks = decision_marks(s, companies, all_accounts, [r for r in requests if r.status == 'pending'])
+        due = [r for r in requests if r.status == 'approved' and r.due_date <= today]
+        marks = decision_marks(s, companies, all_accounts, [r for r in requests if r.status == 'pending'] + due, fundings)
+        payments = [request_line(r, f'Просрочено с {r.due_date:%d.%m.%Y}' if r.due_date < today else '') for r in due]
+        for r, line in zip(due, payments):
+            if r.id in marks:
+                line['stage_label'] = ' — '.join(filter(None, (line['stage_label'], 'сейчас некому провести оплату')))
         who = {None: '', 'can_decide': ' — сейчас некому решить', 'decided_by': ' — решает ВрИО'}
         pending = [request_line(r, STAGE_LABELS[approval_stage(r)] + who[next(iter(marks.get(r.id, ())), None)])
                    for r in requests if r.status == 'pending']
@@ -876,6 +879,10 @@ def decision_marks(s, companies, accounts, requests, fundings=None):
         return {}
     users = list(s.scalars(select(User).where(User.active.is_(True)).order_by(User.id)))
     members, acting = company_members(s), acting_roles(s)
+    # Only people who can move a request on in some role, once per company: hundreds of requests are checked against them.
+    rights = {'request_check', 'approve', 'pay_bank', 'pay_cash'}
+    staff = {company.id: [u for u in users if any(rights & PERMS.get(role, set()) for role in roles_in(u, company, members, acting))]
+             for company in companies.values()}
     history = {}
     for start in range(0, len(pending) + len(approved), 200):
         history.update(request_participant_history(s, [r.id for r in (pending + approved)[start:start + 200]])[0])
@@ -893,7 +900,7 @@ def decision_marks(s, companies, accounts, requests, fundings=None):
         past = round_participants(s, r, batch={'participant_history': history})
         if approval_stage(r) != 'check':
             past = set(past) | history[r.id]['converters']
-        stage, people = responsible(r, account, company, users, members, acting, past)
+        stage, people = responsible(r, account, company, staff[company.id], members, acting, past)
         people = [u for u in people if works(u, company)]
         if not people:
             result[r.id] = {'can_decide': False}
@@ -907,11 +914,11 @@ def decision_marks(s, companies, accounts, requests, fundings=None):
         company = companies[account.company_id]
         from_desk = account.kind == 'cash' and (funding is None or funding.state == 'received')
         past = history[r.id]
-        stage, people = responsible(r, account, company, users, members, acting, past['all' if from_desk else 'without_check'], funding)
+        stage, people = responsible(r, account, company, staff[company.id], members, acting, past['all' if from_desk else 'without_check'], funding)
         if stage and from_desk:
             # The accountant who only checked the request may also pay it from the desk; reminders go to another person.
             took_part = participants(r, include_check=False) | past['without_check']
-            people += [u for u in users if u.id not in took_part and 'accountant' in roles_in(u, company, members, acting)]
+            people += [u for u in staff[company.id] if u.id not in took_part and 'accountant' in roles_in(u, company, members, acting)]
         if not any(works(u, company, 'ledger') for u in people):  # every payment is posted to «Операции»
             result[r.id] = {'can_decide': False}
     return result
