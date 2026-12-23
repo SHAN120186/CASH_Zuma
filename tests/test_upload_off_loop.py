@@ -10,6 +10,7 @@ import io
 import os
 import unittest
 from contextlib import ExitStack, contextmanager
+from copy import deepcopy
 from unittest.mock import patch
 from urllib.parse import quote
 from uuid import uuid4
@@ -207,6 +208,26 @@ class BankStatementPreviewTests(OffLoopTestCase):
             r = compare(broken)
         self.assertEqual((r.status_code, r.json()['detail']), (422, 'Synthetic broken period.'))
         self.assertEqual(parsed, [False]); self.assertOffLoop(calls)
+
+    def test_compare_period_reads_again_when_a_colleague_saves_meanwhile(self):
+        """In a worker thread other requests go on: a change between two reads must not reach the user as an error."""
+        source = {**self.source(), 'owner_name': 'OOO UZGERMED TEST'}; untouched = deepcopy(source); parsed = []
+        def compare(revisions):
+            parsed.clear(); seen = iter(revisions)
+            with patch.object(bank_period_comparison, 'parse_period_statement', lambda raw: parsed.append(1) or source), \
+                    patch.object(bank_period_comparison, 'revision', lambda s: next(seen)):
+                return self.client.post('/api/bank-statements/compare-period',
+                    params={'account_id': self.acc, 'currency': 'UZS', 'confirm_account': True},
+                    headers={**self.h, 'X-Filename': 'Synthetic.xlsx'}, content=b'synthetic'), list(seen)
+        quiet, rest = compare([[1, 1], [1, 1]])
+        self.assertEqual((quiet.status_code, rest), (200, []), quiet.text)
+        busy, rest = compare([[1, 1], [2, 2], [2, 2], [3, 3], [3, 3], [3, 3]])
+        self.assertEqual((busy.status_code, busy.json(), rest), (200, quiet.json(), []))
+        self.assertEqual(parsed, [1], 'the file is parsed once')
+        self.assertEqual(source, untouched, 'an attempt leaves no traces for the next one')
+        refused, rest = compare([[n, n] for n in range(8)])
+        self.assertEqual((refused.status_code, refused.json()['detail'], len(rest)),
+                         (409, 'Данные изменились во время сверки. Откройте выписку повторно.', 2))
 
 
 class ImportUploadTests(OffLoopTestCase):

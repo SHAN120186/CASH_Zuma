@@ -64,7 +64,29 @@ test('a saved Uzbek choice is applied before the first render by languageReady',
   assert.equal(await i18n.languageReady, 'uz');
   assert.equal(i18n.lang.value, 'uz');
   assert.equal(i18n.tx('Отчёты'), 'Hisobotlar');
-  assert.deepEqual(writes.filter(([, value]) => value !== 'uz'), [], 'the saved choice is kept');
+  assert.deepEqual(writes, [], 'the start applies the saved choice and does not write it again');
+});
+
+test('Russian chosen after a failed Uzbek start is saved although it is already shown', async t => {
+  const writes = withStorage(t, 'ru');
+  const i18n = await freshI18n();
+  i18n.setDictionaryLoader(staleChunk);
+  assert.equal(await i18n.startLanguage('uz'), 'ru');
+  assert.equal(await i18n.setLang('ru'), 'ru');
+  assert.deepEqual(writes, [['cash-zuma-language', 'ru']], 'the next visit opens in Russian');
+});
+
+test('Russian chosen while the Uzbek start is still loading wins and is saved', async t => {
+  const writes = withStorage(t, 'ru');
+  const i18n = await freshI18n();
+  const chunk = deferred();
+  i18n.setDictionaryLoader(() => chunk.promise);
+  const starting = i18n.startLanguage('uz');
+  i18n.setLang('ru');
+  chunk.resolve({entries: {'Отчёты': 'Hisobotlar'}, patterns: []});
+  assert.equal(await starting, 'ru');
+  assert.equal(i18n.lang.value, 'ru');
+  assert.deepEqual(writes, [['cash-zuma-language', 'ru']], 'the late dictionary does not write uz back');
 });
 
 test('a failed dictionary chunk falls back to Russian, keeps the saved choice and can be retried', async t => {
@@ -131,7 +153,8 @@ test('the language switch keeps Russian and explains a failed Uzbek chunk', asyn
   chunk.reject(new TypeError('Synthetic stale chunk /static/erp/assets/uz-old.js returned 404'));
   await settle();
   assert.equal(i18n.lang.value, 'ru');
-  assert.match(text(alert()), /Узбекский язык не загрузился/);
+  assert.match(text(alert()), /Узбекский язык не загрузился.*Oʻzbek tili yuklanmadi/);
+  assert.equal(find(alert(), node => node.props?.lang === 'uz') !== undefined, true, 'the Uzbek line does not need the dictionary');
   assert.equal(uz().props['aria-busy'], false);
   chunk = deferred();
   uz().props.onClick();

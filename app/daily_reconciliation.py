@@ -106,7 +106,7 @@ def build(s, day, currency):
         BankStatementBatch.period_from <= day, BankStatementBatch.period_to >= day)))
     batch_ids = [b.id for b in batches]
     period_rows = list(s.scalars(select(BankStatementLine).where(
-        BankStatementLine.batch_id.in_(batch_ids)))) if batch_ids else []
+        BankStatementLine.batch_id.in_(batch_ids)).order_by(BankStatementLine.id))) if batch_ids else []
     lines = [line for line in period_rows if line.date == day]
     banks, problems, statement_rows = [], [], []
     for a in accounts:
