@@ -278,5 +278,13 @@ class BuildInfoTests(unittest.TestCase):
         with mock.patch.dict(os.environ,{'RENDER_GIT_COMMIT':'abc123'}):
             self.assertEqual(client.get('/build.json').json(),{'version':release['version'],'commit':'abc123'})
         client.close()
+    def test_new_year_look_can_be_switched_off_for_everyone(self):
+        client=TestClient(app)
+        with mock.patch.dict(os.environ,{'NEW_YEAR_THEME':' OFF '}):
+            self.assertIs(client.get('/build.json').json()['new_year'],False)
+        for value in ('','on'):
+            with mock.patch.dict(os.environ,{'NEW_YEAR_THEME':value}):
+                self.assertNotIn('new_year',client.get('/build.json').json())
+        client.close()
 
 if __name__=='__main__':unittest.main(verbosity=2)
