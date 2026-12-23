@@ -12,9 +12,10 @@ const request = (id, currency, extra = {}) => ({id, number: `SYN-${id}`, status:
   approval_stage: 'director', actions: ['approve', 'return', 'close'], ...extra});
 const director = {role: 'director', company_role: 'director', holding_role: null};
 
-function mountFor(rows, {currency = 'UZS', rights = ['view', 'approve', 'requests-view', 'export'], requestsOnly = false, go = []} = {}) {
+function mountFor(rows, {currency = 'UZS', rights = ['view', 'approve', 'requests-view', 'export'], requestsOnly = false, go = [], gate = () => null, pendingCount = 0} = {}) {
   const calls = [];
   const api = async url => {
+    await gate();
     const parsed = new URL(url, 'https://synthetic.test'), q = parsed.searchParams;
     calls.push(parsed);
     if (parsed.pathname === '/api/requests') {
@@ -25,21 +26,30 @@ function mountFor(rows, {currency = 'UZS', rights = ['view', 'approve', 'request
     if (parsed.pathname === '/api/accounts') return [];
     if (parsed.pathname === '/api/ledger') return {items: [], total: 0};
     if (parsed.pathname === '/api/budgets') return [];
-    if (parsed.pathname === '/api/dashboard') return {pending_count: 0, pending_amount: '0.00', reserve: '0.00', forecast: []};
+    if (parsed.pathname === '/api/dashboard') return {pending_count: pendingCount, pending_amount: '0.00', reserve: '0.00', forecast: []};
     return {};
   };
-  const view = mount(overview, {api, companyId: 3, company: {id: 3, code: 'ZUMA', name: 'ZUMA'}, currency, today,
+  const view = mount(overview, {api, companyId: 3, company: {id: 3, code: 'ZUMA', name: 'ZUMA'}, currency, today, refresh: 0,
     showRequestPanels: true, requestsOnly, has: right => rights.includes(right), canDecide, canOpenRequests: true,
     onGo: (...args) => go.push(args)});
   return {view, calls, go};
 }
 const block = view => find(view.container, node => node.tag === 'section' && node.props.id === 'ov-decisions');
 const buttons = node => all(node, x => x.tag === 'button');
+// A page that can be scrolled: the test renderer has no real document.
+function page(t) {
+  const scrolled = [], saved = ['document', 'window'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]);
+  globalThis.document = {getElementById: id => ({scrollIntoView() { scrolled.push(id); }, focus() {}})};
+  globalThis.window = {matchMedia: () => ({matches: true})};
+  t.after(() => { for (const [key, value] of saved) if (value) Object.defineProperty(globalThis, key, value); else delete globalThis[key]; });
+  return scrolled;
+}
 
 test('the director opens the site in UZS and sees every waiting request, whatever its currency', async t => {
   const rows = [...Array.from({length: 30}, (_, i) => request(100 + i, 'USD')), ...Array.from({length: 8}, (_, i) => request(200 + i, 'EUR'))];
   const {view, calls, go} = mountFor(rows);
   t.after(view.unmount); await settle(); await settle();
+  const scrolled = page(t);
   assert.equal(view.state.decisions.length, 38);
   const chip = view.state.chips.find(x => x.target === 'ov-decisions');
   assert.equal(`${chip.text} ${chip.words}`, '38 заявок ждут вашего решения');
@@ -53,16 +63,23 @@ test('the director opens the site in UZS and sees every waiting request, whateve
   assert.equal((text(block(view)).match(/Synthetic recipient/g) || []).length, 38, 'the whole queue opens in place');
   await buttons(block(view)).find(x => text(x) === 'Свернуть').props.onClick(); await settle();
   assert.equal((text(block(view)).match(/Synthetic recipient/g) || []).length, 6);
+  assert.deepEqual(scrolled, ['ov-decisions'], 'the folded list brings the person back to its top');
   assert.match(shown, /По валютам:\s*USD — 30\s*EUR — 8/);
   const pending = calls.filter(u => u.pathname === '/api/requests' && u.searchParams.get('state') === 'pending');
   assert.equal(pending.length, 1, 'one read for all currencies, not one per currency');
   assert.equal(pending[0].searchParams.has('currency'), false);
-  // The list in «Заявки» is filtered by one currency: the buttons open the one with the requests.
-  for (const label of ['Все заявки', 'USD — 30', 'EUR — 8']) {
-    await buttons(block(view)).find(x => text(x).startsWith(label)).props.onClick();
-  }
-  assert.deepEqual(go, [['requests', {status: 'pending', currency: 'USD'}], ['requests', {status: 'pending', currency: 'USD'}],
-    ['requests', {status: 'pending', currency: 'EUR'}]]);
+  // «Заявки» is filtered by one currency and mixes the stages: the numbers narrow this list in place, and the
+  // button opens the section in the currency on screen.
+  const press = async label => { await buttons(block(view)).find(x => text(x).startsWith(label)).props.onClick(); await settle(); };
+  await press('Все заявки');
+  await press('EUR — 8');
+  assert.match(text(block(view)), /Показать ещё 2/);
+  assert.match(text(block(view)), /Synthetic recipient 200/);
+  assert.doesNotMatch(text(block(view)), /Synthetic recipient 100/);
+  await press('Все заявки');
+  await press('EUR — 8');
+  assert.match(text(block(view)), /Показать ещё 32/);
+  assert.deepEqual(go, [['requests', {status: 'pending', currency: 'USD'}], ['requests', {status: 'pending', currency: 'EUR'}]]);
 });
 
 test('with requests only in the selected currency nothing is added to the block', async t => {
@@ -72,6 +89,23 @@ test('with requests only in the selected currency nothing is added to the block'
   assert.doesNotMatch(text(block(view)), /По валютам/);
   await buttons(block(view)).find(x => text(x).startsWith('Все заявки')).props.onClick();
   assert.deepEqual(go, [['requests', {status: 'pending', currency: 'UZS'}]]);
+});
+
+test('an opened queue stays on screen while the same page is read again', async t => {
+  let release = null;
+  const gate = () => (release === null ? null : new Promise(done => { release.push(done); }));
+  const {view} = mountFor(Array.from({length: 9}, (_, i) => request(1 + i, 'USD')), {gate, pendingCount: 11});
+  t.after(view.unmount); await settle(); await settle(); page(t);
+  await buttons(block(view)).find(x => text(x) === 'Показать ещё 3').props.onClick(); await settle();
+  const shown = () => (text(block(view)).match(/Synthetic recipient/g) || []).length;
+  assert.match(text(block(view)), /Всего на согласовании в UZS:\s*11/, 'the total names its currency: the list above has all of them');
+  release = []; view.app._instance.props.refresh += 1; await settle();
+  assert.equal(shown(), 9, 'a decision or the refresh button does not blank the list');
+  while (release.length) release.splice(0).forEach(done => done()), await settle();
+  assert.equal(shown(), 9);
+  release = []; view.app._instance.props.currency = 'EUR'; await settle();
+  assert.equal(shown(), 0, 'another currency is another page: nothing old stays under its name');
+  release.splice(0).forEach(done => done());
 });
 
 test('a request the server does not let this person decide is not counted as theirs', async t => {
@@ -106,4 +140,22 @@ test('the accountant sees checks and payments of every currency, as the bot coun
   await buttons(payments).find(x => text(x).startsWith('К оплате')).props.onClick();
   assert.equal(go.at(-1)[1].status, 'approved');
   assert.ok(['USD', 'EUR'].includes(go.at(-1)[1].currency));
+  // The number counts what is due by today, so the opened list is cut there too.
+  await buttons(payments).find(x => text(x) === 'EUR — 1').props.onClick();
+  assert.deepEqual(go.at(-1), ['requests', {status: 'approved', currency: 'EUR', to: today}]);
+});
+
+test('with nothing due today «К оплате» opens the currency of the next payments', async t => {
+  const {view, go} = mountFor([request(4, 'EUR', {status: 'approved', date: '2026-12-29', account: 'Euro bank', approval_stage: null, actions: []})],
+    {rights: ['request_check', 'pay_bank', 'pay_cash', 'requests-view'], requestsOnly: true});
+  t.after(view.unmount); await settle(); await settle();
+  const payments = find(view.container, node => node.tag === 'section' && node.props.id === 'ov-payments');
+  await buttons(payments).find(x => text(x).startsWith('К оплате')).props.onClick();
+  assert.deepEqual(go, [['requests', {status: 'approved', currency: 'EUR'}]]);
+});
+
+test('the counter of payments names its currency beside the decisions of all currencies', async t => {
+  const {view} = mountFor([request(1, 'USD'), request(2, 'UZS', {status: 'approved', date: today, account: 'Bank', approval_stage: null, actions: []})]);
+  t.after(view.unmount); await settle(); await settle();
+  assert.deepEqual(view.state.chips.slice(0, 2).map(x => `${x.text} ${x.words}`), ['1 заявка ждёт вашего решения', '1 платёж к оплате в UZS']);
 });

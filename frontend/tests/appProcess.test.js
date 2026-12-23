@@ -51,11 +51,26 @@ test('a personal setting of another section never takes the decisions off the fi
  };
  assert.deepEqual(rights(null),['approve']);
  assert.deepEqual(rights({home:'view',budgets:'hidden',requests:'edit'}),['approve']);
- assert.deepEqual(rights({home:'view',requests:'edit'},['request_check','pay_bank','pay_cash']),['request_check','pay_bank','pay_cash']);
+ assert.deepEqual(rights({home:'view',requests:'edit',ledger:'edit'},['request_check','pay_bank','pay_cash']),['request_check','pay_bank','pay_cash']);
  // The server refuses decisions in a section that is hidden or only for looking, so nothing is offered there.
  for(const requests of ['view','hidden'])assert.deepEqual(rights({home:'view',requests}),[]);
  assert.equal(view.state.overviewHas('requests-view'),view.state.has('requests-view'));
  await settle();
+});
+
+test('a link from the overview opens the list in its currency, and the short home page hides a switch without effect',async t=>{
+ const calls=[];
+ const {view}=await fixture(t,async url=>{calls.push(url);return {ok:true,status:200,json:async()=>({items:[],total:0,pending_count:0,pending_amount:'0.00',forecast:[]})};});
+ view.state.user={...user,company_role:'accountant',role:'accountant',permissions:['request','request_check','pay_bank','pay_cash','ledger','home_view']};
+ view.state.boot={...view.state.boot,accounts:['UZS','USD'].map((currency,id)=>({id,currency,name:currency}))};
+ view.state.page='home';await settle();
+ assert.equal(view.state.showCurrency,false);
+ await view.state.goWith('requests',{status:'pending',currency:'USD'});await settle();
+ assert.equal(view.state.currency,'USD');assert.equal(view.state.showCurrency,true);
+ assert.match(calls.filter(url=>url.startsWith('/api/requests?')).at(-1),/currency=USD/);
+ // Paying is also posted to «Операции»: with that section only for looking the payments are not offered as one's own.
+ view.state.user={...view.state.user,sections:{home:'view',requests:'edit',ledger:'view'}};
+ assert.deepEqual(['request_check','pay_bank','pay_cash'].filter(view.state.overviewHas),['request_check']);
 });
 
 test('an overview left open is read again when the person returns to the tab and the site answers',async t=>{
@@ -83,6 +98,7 @@ test('expired session clears company choices and private caches before another l
  assert.equal(view.state.user,null);assert.equal(view.state.csrf,'');assert.equal(view.state.companyId,null);assert.equal(view.state.companyReady,false);
  assert.deepEqual(view.state.boot.companies,[]);assert.deepEqual(view.state.boot.accounts,[]);assert.deepEqual(view.state.rows,[]);assert.equal(view.state.showCompanyControls,false);
  assert.doesNotMatch(text(view.container),/Expired private|Synthetic company|Other synthetic company/);
+ assert.equal(view.state.error,'Synthetic session expired'); // the sign-in form says why it is there
 });
 
 test('late startup session restoration cannot clear a newer authenticated session',async t=>{

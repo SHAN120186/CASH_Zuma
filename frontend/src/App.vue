@@ -183,7 +183,8 @@ const has=p=>p==='home-view'?canOpenOverview(user.value):user.value?.sections?.[
 // «Обзор» shows work that is done in «Заявки»: the rights to decide and to pay follow that section. «Обзор» itself
 // is only for looking, so one personal section setting (even for «Бюджеты») used to hide «Ждут вашего решения».
 const requestWork=new Set(['approve','request_check','pay_bank','pay_cash']);
-const overviewHas=p=>requestWork.has(p)&&user.value?.sections?user.value.sections.requests==='edit'&&!!user.value.permissions?.includes(p):has(p);
+// A payment is also posted to «Операции», so paying needs both.
+const overviewHas=p=>requestWork.has(p)&&user.value?.sections?user.value.sections.requests==='edit'&&(!p.startsWith('pay_')||user.value.sections.ledger==='edit')&&!!user.value.permissions?.includes(p):has(p);
 const isSales=computed(()=>!user.value?.holding_role&&(user.value?.company_role||user.value?.role)==='sales');
 const nav=computed(()=>allNav.filter(n=>(user.value?.sections&&n[0]!=='profile'?['view','edit'].includes(user.value.sections[sectionKey(n[0])]):(!isSales.value||['home','calendar','profile'].includes(n[0]))&&(!n[3]||has(n[3])||['home','calendar'].includes(n[0])&&has('overview')))));
 const canNavigate=name=>nav.value.some(n=>n[0]===name);
@@ -431,7 +432,7 @@ async function api(url,opts={}){
   const r=await fetch(url,{credentials:'same-origin',...opts,signal:controller.signal,headers:{'X-CSRF-Token':csrf.value,...(companyId.value?{'X-Company-ID':String(companyId.value)}:{}),...opts.headers}});
   let data;try{data=await r.json()}catch{throw Object.assign(Error(N_('Некорректный ответ сервера')),{status:r.status})}
   if(epoch!==companyEpoch)throw new DOMException(N_('Компания изменена'),'AbortError');
-  if(!r.ok){if(r.status===401)endSession();if(r.status===403&&data.detail===N_('Компания отключена. Обратитесь к администратору.')&&companyId.value!=null)leaveSuspendedCompany(companyId.value);throw Object.assign(Error(Array.isArray(data.detail)?data.detail.map(x=>`${x.loc?.slice(1).join('.')}: ${x.msg}`).join('; '):data.detail||N_('Ошибка запроса')),{status:r.status})}
+  if(!r.ok){if(r.status===401){const signedIn=!!user.value;endSession();if(signedIn&&typeof data.detail==='string')error.value=data.detail;}if(r.status===403&&data.detail===N_('Компания отключена. Обратитесь к администратору.')&&companyId.value!=null)leaveSuspendedCompany(companyId.value);throw Object.assign(Error(Array.isArray(data.detail)?data.detail.map(x=>`${x.loc?.slice(1).join('.')}: ${x.msg}`).join('; '):data.detail||N_('Ошибка запроса')),{status:r.status})}
   if(ticket)requestProgress.complete(ticket,N_('Действие завершено'));return data;
  }catch(e){if(ticket&&epoch===companyEpoch){if(url==='/api/me'&&e.status===401)requestProgress.reset();else requestProgress.fail(ticket,e.name==='AbortError'?N_('Действие отменено'):e)}throw e}
  finally{pendingCalls.delete(controller)}
@@ -747,7 +748,7 @@ function onHashChange(){
   if(boot.value.companies.length)followRequestLink();
   return;
  }
- const target=location.hash.slice(1);
+ const target=location.hash.slice(1)||'home';
  if(companyReady.value&&target!==page.value&&canNavigate(target)){page.value=target;load()}
 }
 window.addEventListener('hashchange',onHashChange);
