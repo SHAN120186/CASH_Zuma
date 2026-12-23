@@ -485,6 +485,31 @@ class WhoCanDecideTests(unittest.TestCase):
         self.sections(staff['director'], requests='edit')
         self.assertEqual((self.counted(), self.on_site(staff['director']), reminded()), (({rid}, set()), {rid}, {rid}))
 
+    def test_a_payer_without_operations_is_not_reminded_to_pay(self):
+        # A payment is posted to «Операции»: with that section closed or only for looking the site answers 403.
+        staff = self.staff()
+        self.link(staff['accountant'], 1003)
+        rid = self.at_director(staff, staff['employee'])
+        self.decide(staff['director'], rid)
+        payers = lambda: [(i['request_id'], i['stage']) for i in self.pending()]
+        self.assertEqual(payers(), [(rid, 'bank_payment')])
+        for mode in ('view', 'hidden'):
+            self.sections(staff['accountant'], ledger=mode)
+            self.assertEqual(payers(), [], mode)
+        self.sections(staff['accountant'], ledger='default', budgets='hidden')
+        self.assertEqual(payers(), [(rid, 'bank_payment')])
+
+    def test_moving_the_payment_date_is_not_a_new_request_for_the_director(self):
+        staff = self.staff()
+        self.link(staff['director'], 1002)
+        rid = self.at_director(staff, staff['employee'])
+        entered = self.pending()[0]['stage_entered_at']
+        body = {'action': 'reschedule', 'date': str(self.today + timedelta(days=3)), 'note': 'Поставщик перенёс отгрузку',
+                'version': self.version(rid, staff['director']['h'])}
+        moved = self.post(f'/api/requests/{rid}/decision', body, staff['director']['client'], staff['director']['h'])
+        self.assertEqual(moved.status_code, 200, moved.text)
+        self.assertEqual([(i['request_id'], i['stage'], i['stage_entered_at']) for i in self.pending()], [(rid, 'director', entered)])
+
     def test_cash_for_a_group_of_requests_is_counted_until_it_is_in_the_desk(self):
         # The site offers this request to the director and then to the accountant and the cashier; the bot left it out.
         staff = self.staff()

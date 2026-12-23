@@ -22,7 +22,7 @@ const props = defineProps({
   accounts: {type: Array, default: () => []},
   categories: {type: Array, default: () => []},
 });
-const emit = defineEmits(['close', 'changed', 'edit', 'record-payment', 'payments-recorded', 'open-request']);
+const emit = defineEmits(['close', 'changed', 'edit', 'record-payment', 'payments-recorded', 'open-request', 'loaded']);
 
 const r = ref(null), error = ref(''), busy = ref(false), notice = ref(''), dialog = ref(null), rules = ref(props.dues);
 const decision = ref({action: '', note: '', date: ''}), showHistory = ref({}), removing = ref(null), removeReason = ref('');
@@ -56,6 +56,7 @@ async function load(afterAction = false) {
   try {
     const shownDate = r.value?.date;
     r.value = await props.api(`/api/requests/${props.id}`);
+    emit('loaded', r.value);
     if (!options.value.some(o => o[0] === decision.value.action)) decision.value = {action: options.value[0]?.[0] || '', note: '', date: r.value.date};
     // 2.43.0: дата, которую сотрудник не менял, следует за заявкой (иначе повтор после обновления вернул бы прежнюю дату).
     else if (decision.value.date === shownDate || !decision.value.date) decision.value.date = r.value.date;

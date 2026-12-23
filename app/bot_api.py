@@ -843,11 +843,6 @@ def can_work_in(s,user,company,members,acting,*sections):
     return all(modes.get(section)=='edit' for section in sections)
 
 
-def funding_reminder_sections(s,user,company,members,acting):
-    """Cash from the bank is confirmed in «Заявки» and posted to «Операции»."""
-    return can_work_in(s,user,company,members,acting,'requests','ledger')
-
-
 def company_members(s):
     """Assignments of every company: {company: {user: role}}; ``_valid`` keeps the real business ones,
     because a person assigned to several companies works in none (can_open)."""
@@ -933,10 +928,12 @@ def pending_items(s, user_id=None, company_id=None):
     # with entity='request'; the latest one is when it entered its current stage.
     entered = {}
     # 2.40.0 и 2.48.0: смена банка оплаты или банка получения наличных не меняет этап заявки и не сбрасывает срок ожидания.
+    # Перенос даты согласующим (2.43.0) тоже: после него директору приходило «🆕 Заявка ждёт вашего действия» о его же переносе.
     from .services import CASH_BANK_ACTION, PAYMENT_ACCOUNT_ACTION
     for entity_id, stamp in s.execute(select(Audit.entity_id, func.max(Audit.created_at))
                                       .where(Audit.entity == 'request',
-                                             Audit.action.not_in((PAYMENT_ACCOUNT_ACTION, CASH_BANK_ACTION)))
+                                             Audit.action.not_in((PAYMENT_ACCOUNT_ACTION, CASH_BANK_ACTION,
+                                                                  'Действие по заявке: pay_date')))
                                       .group_by(Audit.entity_id)):
         if str(entity_id).isdigit():
             entered[int(entity_id)] = stamp
@@ -961,13 +958,12 @@ def pending_items(s, user_id=None, company_id=None):
         if r.id in converters:
             past = set(past) | converters[r.id]
         stage, people = responsible(r, account, company, users, members, acting, past,funding)
-        if funding and r.status=='approved':
-            people=[u for u in people if funding_reminder_sections(s,u,company,members,acting)]
-        elif r.status=='pending':
-            # The site refuses a decision in a section that is hidden or only for looking: no reminder about it either.
-            for u in people:
-                if (u.id,company.id) not in able:able[(u.id,company.id)]=can_work_in(s,u,company,members,acting,'requests')
-            people=[u for u in people if able[(u.id,company.id)]]
+        # The site refuses an action in a section that is hidden or only for looking: no reminder about it either.
+        # A payment is posted to «Операции»; a corporate card is paid in the request card itself.
+        sections=('requests','ledger') if r.status=='approved' and (funding or account.kind!='card') else ('requests',)
+        for u in people:
+            if (u.id,company.id,sections) not in able:able[(u.id,company.id,sections)]=can_work_in(s,u,company,members,acting,*sections)
+        people=[u for u in people if able[(u.id,company.id,sections)]]
         since = entered.get(r.id, r.created_at)
         if r.status == 'approved':
             # Payment waits from the start of the working day it is due, not from the approval.

@@ -408,6 +408,10 @@ const forecastRows=computed(()=>calendarMonth.value ? allForecastRows.value.filt
 // Оплату проводит плательщик канала (банк — pay_bank, касса — pay_cash), не участвовавший в заявке; сервер проверяет то же.
 const canPayRequest=r=>r.status==='approved'&&r.cash_funding?.mode!=='batch'&&(r.actions||[]).includes('pay');
 const editor=ref(null),cardId=ref(null);
+// The card opened by a link from Telegram: the list behind it follows its currency, otherwise a dollar request
+// closes over «Заявок в UZS не найдено».
+let linkedCard=null;
+function cardLoaded(r){if(r.id!==linkedCard)return;linkedCard=null;if(r.currency!==currency.value&&['UZS','USD','EUR'].includes(r.currency))switchCurrency(r.currency)}
 watch(()=>[page.value,modal.value,editor.value,documents.value,companyId.value,!!user.value],clearFieldFeedback);
 // Выход, истёкшая сессия или смена компании закрывают форму и карточку заявки.
 watch(()=>!!user.value&&companyReady.value,on=>{if(!on){editor.value=null;cardId.value=null}});
@@ -505,7 +509,7 @@ async function selectCompany(id,link=null){
   }
   if(!nav.value.some(n=>n[0]===page.value))page.value=nav.value[0][0];
   companyReady.value=true;
-  if(link)openRequest(link);
+  if(link){linkedCard=link.id;openRequest(link)}
   await load();
  }catch(e){
   if(selectionEpoch===companyEpoch&&e.name!=='AbortError'){
@@ -1048,7 +1052,7 @@ onMounted(async()=>{const epoch=companyEpoch;try{const r=await api('/api/me');if
 
  <!-- Заявка: форма и карточка -->
  <RequestEditor v-if="editor" :api="api" :boot="boot" :company="company" :request="editor.request" :currency="currency" :money="money" :company-url="companyUrl" @close="editorClosed" @saved="editorSaved" @open-card="editorOpenCard"/>
- <RequestCard v-if="cardId" :key="cardId" :id="cardId" :api="api" :company-url="companyUrl" :money="money" :dues="boot.due_minimums" :accounts="boot.accounts" :categories="boot.categories" @close="cardId=null" @changed="load" @edit="cardEdit" @record-payment="cardPay" @payments-recorded="batchPaymentsRecorded" @open-request="openRequestCard"/>
+ <RequestCard v-if="cardId" :key="cardId" :id="cardId" :api="api" :company-url="companyUrl" :money="money" :dues="boot.due_minimums" :accounts="boot.accounts" :categories="boot.categories" @close="cardId=null" @changed="load" @edit="cardEdit" @record-payment="cardPay" @payments-recorded="batchPaymentsRecorded" @open-request="openRequestCard" @loaded="cardLoaded"/>
 
  <!-- Формы -->
  <div v-if="modal&&!modal.inlineDay" class="modal-backdrop"><form v-modal-focus class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" @submit.prevent="save" @keydown.esc="!saving&&(modal=null)"><div class="section-head"><h2 id="modal-title">{{tx(modal.title,modal.titleParams)}}</h2><button type="button" class="ghost icon-btn" :aria-label="tx('Закрыть')" @click="modal=null" :disabled="saving"><AppIcon name="x"/></button></div><p v-if="modal.note" class="form-note">{{tx(modal.note,modal.noteParams)}}</p><div class="form-grid"><label v-for="f in modalFields" :key="f.key" :class="{wide:f.type==='textarea'}">{{tx(f.label)}}<select v-if="f.type==='select'" v-model="form[f.key]" :required="f.required" :disabled="f.disabled"><option v-for="o in f.options" :key="o[0]" :value="o[0]">{{o[1]}}</option></select><textarea v-else-if="f.type==='textarea'" v-model="form[f.key]" :required="f.required" :minlength="f.minlength"  :maxlength="f.maxlength||3000"></textarea><MoneyInput v-else-if="modal.receipt&&f.key==='amount'" v-model="form[f.key]" :required="f.required" :disabled="f.disabled"/><input v-else v-model="form[f.key]" :type="amountFields.includes(f.key)?'text':f.type" :inputmode="f.inputmode||(amountFields.includes(f.key)?'decimal':undefined)" :pattern="f.pattern||(amountFields.includes(f.key)?'[0-9]+([.][0-9]{1,2})?':undefined)" :maxlength="f.maxlength" :required="f.required" :disabled="f.disabled" :min="f.min" :max="f.max" :minlength="f.minlength" :list="f.key==='counterparty'&&modal.receipt?'receipt-counterparties':undefined" @input="f.key==='counterparty'&&receiptPartyChanged()" :step="f.step||'0.01'"></label></div><div v-if="modal?.receipt && receiptPartyStatus === 'ambiguous'" class="form-note" role="status">{{tx('Найдено несколько контрагентов с таким названием. Выберите ИНН или введите его вручную.')}} <button v-for="item in receiptPartyMatches" :key="item.id" type="button" class="secondary tiny" @click="chooseReceiptParty(item)">{{item.name}} · {{item.inn || '—'}}</button></div><p v-if="modal?.receipt && receiptPartyStatus === 'error'" class="warning" role="status">{{tx('Не удалось найти ИНН. Введите его вручную.')}}</p><p v-if="categoryHint" class="warning category-hint" role="status">{{categoryHint}}</p><PaymentBankEvidence v-if="canCompareBank&&paymentBankAccount" :api="api" :company-id="companyId" :account="paymentBankAccount" :request-id="modal.paymentRequestId" :reference="form.reference" :day="form.date" :can-open="!saving && canNavigate('ledger') && has('pay_bank')" @open-source="openPaymentSource" @already-paid="alreadyPaid"/><p v-if="formError" class="error">{{tx(formError)}}</p><datalist v-if="modal.receipt" id="receipt-counterparties"><option v-for="c in boot.counterparties" :key="c.name" :value="c.name">{{c.inn}}</option></datalist><div class="form-actions"><button type="button" class="secondary" @click="modal=null" :disabled="saving">{{tx('Отмена')}}</button><button :disabled="saving">{{saving?tx('Сохраняем…'):modal.saveLabel?tx(modal.saveLabel):tx('Сохранить')}}</button></div></form></div>
