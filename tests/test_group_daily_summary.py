@@ -580,8 +580,9 @@ class WhoCanDecideTests(unittest.TestCase):
         self.assertEqual((self.payable(), self.pays_on_site(staff['accountant'])), (({ordinary, cash}, {own}), {ordinary, cash}))
         self.assertEqual(self.data()['revision'], before)
         # A payment is posted to «Операции»: without that section the site refuses it.
-        self.sections(staff['accountant'], ledger='view')
-        self.assertEqual(self.payable(), (set(), everything))
+        for mode in ('view', 'hidden'):
+            self.sections(staff['accountant'], ledger=mode)
+            self.assertEqual((self.payable(), self.pays_on_site(staff['accountant'])), ((set(), everything), set()), mode)
         self.sections(staff['accountant'], ledger='default')
         deputy = self.make_user('operator', 'pay_deputy')
         d = self.post('/api/delegations', {'user_id': deputy['id'], 'replaced_user_id': staff['accountant']['id'], 'role': 'accountant',

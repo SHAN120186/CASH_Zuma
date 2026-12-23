@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, ConfigDict
 from sqlalchemy import select, func, literal, union_all, true, case
 from .db import (unit, now, User, Account, Category, PaymentRequest, RequestDocument, CalendarDay, Delegation, Audit)
 from .security import (session_user, perms_of, has_role, payment_channels, pay_right, ROLES, COMPANY_ROLES)
+from .section_access import can_edit_section
 from .services import (get, log, money, amount, today, approval_stage, round_participants, all_participants, route_complete,
                        DOCUMENT_KINDS, REQUIRED_DOCUMENTS, REQUIRED_DOCUMENTS_BY_CHANNEL, REQUEST_DEPARTMENTS,
                        THRESHOLD_FIELDS, category_policy, converters_of, request_json, request_journal, request_batch, request_reference_query)
@@ -99,7 +100,10 @@ def request_actions(s, u, r, batch=None, director_limit=None):
         actions.append('close')
     if 'request_edit' in perms and r.status in ('pending', 'approved'):
         actions.append('reschedule')
-    if r.status == 'approved' and pay_right(account) in perms and route_complete(r) and u.id not in all_participants(s, r, include_check=account.kind!='bank' and not has_role(u,'accountant'), batch=batch) and (funding is None or (funding.state=='received' and funding.mode!='batch')):
+    # A payment is posted to «Операции»: where that section is closed or only for looking, the server refuses it, so the
+    # button is not offered either. A corporate card is paid in the request card itself.
+    if r.status == 'approved' and pay_right(account) in perms and (account.kind == 'card' or can_edit_section(u, 'ledger')) \
+            and route_complete(r) and u.id not in all_participants(s, r, include_check=account.kind!='bank' and not has_role(u,'accountant'), batch=batch) and (funding is None or (funding.state=='received' and funding.mode!='batch')):
         actions.append('pay')
     if 'pay' in actions:
         # 2.43.0: до даты оплаты, назначенной согласующим, «Факт оплаты» закрыт (карточка показывает дату).
