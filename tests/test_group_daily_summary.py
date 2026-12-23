@@ -569,6 +569,9 @@ class WhoCanDecideTests(unittest.TestCase):
                               state='unfunded', version=1))
         self.assertEqual((self.counted(), self.on_site(staff['director'])), (({rid}, set()), {rid}))
         self.assertEqual((row()['stage_label'], row()['purpose']), ('Утверждение директором', 'Пополнение кассы для группы заявок'))
+        # The overview counts it beside the total: its money is already in the requests of the group.
+        board = self.client.get('/api/dashboard', headers=staff['director']['h']).json()
+        self.assertEqual((board['pending_count'], board['pending_amount'], board['pending_refills']), (0, '0.00', 1))
         # «/summary» names what waits for approval by the same rule; the refill is never listed there as a payment.
         summary = self.summary().json()
         self.assertEqual([(r['stage_label'], r['purpose']) for r in summary['pending_approvals']],

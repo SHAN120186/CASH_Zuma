@@ -472,6 +472,7 @@ const signedLedger = t => (t.kind === 'out' ? -1 : t.kind === 'in' ? 1 : 0) * (t
      <button v-for="x in decisionCurrencies" :key="x.currency" type="button" class="linkish" :class="{on: decisionCurrency === x.currency}" :aria-pressed="decisionCurrency === x.currency" @click="decisionCurrency = decisionCurrency === x.currency ? '' : x.currency">{{x.currency}} — {{x.count}}</button></p>
     <p v-if="s.pendingLoaded < s.pendingTotal" class="panel-note">{{tx('Прочитаны {loaded} из {total} заявок на согласовании; остальные — в разделе «Заявки».', {loaded: s.pendingLoaded, total: s.pendingTotal})}}</p>
     <p v-if="s.dash?.pending_count" class="ov-pend-total">{{tx('Всего на согласовании в {currency}:', {currency})}} <b>{{s.dash.pending_count}}</b> {{plural(s.dash.pending_count, tx('заявка на сумму'), tx('заявки на сумму'), tx('заявок на сумму'))}} <b :title="amountTitle(toCents(s.dash.pending_amount), currency)">{{formatAmount(toCents(s.dash.pending_amount), currency)}}</b> {{currency}}</p>
+    <p v-if="s.dash?.pending_refills" class="ov-pend-total">{{tx('Пополнения кассы на согласовании в {currency}: {n}', {currency, n: s.dash.pending_refills})}}</p>
    </section>
    <section v-else-if="showRequestPanels" class="panel span-7" aria-labelledby="ov-pend-h">
     <header class="panel-h"><h2 id="ov-pend-h">{{tx('На согласовании')}}</h2><button v-if="has('requests-view') && (!requestsOnly || canOpenRequests)" type="button" class="ghost tiny" @click="emit('go', 'requests', {status: 'pending'})">{{tx('Все заявки')}} <AppIcon name="arrow"/></button></header>
@@ -480,6 +481,7 @@ const signedLedger = t => (t.kind === 'out' ? -1 : t.kind === 'in' ? 1 : 0) * (t
     <div v-if="s.loading" class="panel-sk" aria-hidden="true"><span class="sk"></span></div>
     <p v-else-if="s.dash?.pending_count" class="ov-pend"><b>{{s.dash.pending_count}}</b> {{plural(s.dash.pending_count, tx('заявка на сумму'), tx('заявки на сумму'), tx('заявок на сумму'))}} <b :title="amountTitle(toCents(s.dash.pending_amount), currency)">{{formatAmount(toCents(s.dash.pending_amount), currency)}}</b> {{currency}}</p>
     <p v-else-if="!s.dash && s.errors.dash" class="panel-err">{{tx('Сводка не загрузилась: {error}', {error: tx(s.errors.dash)})}}</p>
+    <p v-if="s.dash?.pending_refills" class="ov-pend-total">{{tx('Пополнения кассы на согласовании в {currency}: {n}', {currency, n: s.dash.pending_refills})}}</p>
     <div v-if="s.requestsLoading && !s.loading" class="panel-sk" aria-hidden="true"><span class="sk"></span><span class="sk"></span></div>
     <p v-else-if="s.errors.pending" class="panel-err">{{tx('Заявки не загрузились: {error}', {error: tx(s.errors.pending)})}}</p>
     <ul v-else-if="pendingPreview.length" class="rows">

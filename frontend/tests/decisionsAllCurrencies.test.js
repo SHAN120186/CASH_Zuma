@@ -12,7 +12,7 @@ const request = (id, currency, extra = {}) => ({id, number: `SYN-${id}`, status:
   approval_stage: 'director', actions: ['approve', 'return', 'close'], ...extra});
 const director = {role: 'director', company_role: 'director', holding_role: null};
 
-function mountFor(rows, {currency = 'UZS', rights = ['view', 'approve', 'requests-view', 'export'], requestsOnly = false, go = [], gate = () => null, pendingCount = 0} = {}) {
+function mountFor(rows, {currency = 'UZS', rights = ['view', 'approve', 'requests-view', 'export'], requestsOnly = false, go = [], gate = () => null, pendingCount = 0, refills = 0} = {}) {
   const calls = [];
   const api = async url => {
     await gate();
@@ -26,7 +26,7 @@ function mountFor(rows, {currency = 'UZS', rights = ['view', 'approve', 'request
     if (parsed.pathname === '/api/accounts') return [];
     if (parsed.pathname === '/api/ledger') return {items: [], total: 0};
     if (parsed.pathname === '/api/budgets') return [];
-    if (parsed.pathname === '/api/dashboard') return {pending_count: pendingCount, pending_amount: '0.00', reserve: '0.00', forecast: []};
+    if (parsed.pathname === '/api/dashboard') return {pending_count: pendingCount, pending_amount: '0.00', pending_refills: refills, reserve: '0.00', forecast: []};
     return {};
   };
   const view = mount(overview, {api, companyId: 3, company: {id: 3, code: 'ZUMA', name: 'ZUMA'}, currency, today, refresh: 0,
@@ -106,6 +106,20 @@ test('an opened queue stays on screen while the same page is read again', async 
   release = []; view.app._instance.props.currency = 'EUR'; await settle();
   assert.equal(shown(), 0, 'another currency is another page: nothing old stays under its name');
   release.splice(0).forEach(done => done());
+});
+
+test('refills of the cash desk are named beside the total: their money is already in the requests of the group', async t => {
+  const rows = Array.from({length: 4}, (_, i) => request(1 + i, 'UZS'));
+  const {view} = mountFor(rows, {pendingCount: 1, refills: 3});
+  t.after(view.unmount); await settle(); await settle();
+  assert.equal(view.state.decisions.length, 4);
+  assert.match(text(block(view)), /Всего на согласовании в UZS:\s*1\s.*Пополнения кассы на согласовании в UZS: 3/s);
+  const reader = mountFor(rows, {rights: ['view', 'requests-view'], pendingCount: 0, refills: 4});
+  t.after(reader.view.unmount); await settle(); await settle();
+  assert.match(text(reader.view.container), /Пополнения кассы на согласовании в UZS: 4/);
+  const none = mountFor(rows, {pendingCount: 4});
+  t.after(none.view.unmount); await settle(); await settle();
+  assert.doesNotMatch(text(none.view.container), /Пополнения кассы/);
 });
 
 test('a request the server does not let this person decide is not counted as theirs', async t => {
