@@ -201,7 +201,10 @@ def release_version():return FileResponse(ROOT/'release.json',media_type='applic
 @app.get('/build.json')
 def build_info():
     """Опубликованная версия и коммит: Render передаёт SHA сборки в RENDER_GIT_COMMIT (публичный репозиторий, секретов нет)."""
-    return {'version':release_version_text(),'commit':os.getenv('RENDER_GIT_COMMIT','')}
+    info={'version':release_version_text(),'commit':os.getenv('RENDER_GIT_COMMIT','')}
+    # NEW_YEAR_THEME=off убирает новогоднее оформление у всех без новой публикации: страницы спрашивают этот адрес раз в минуту.
+    if os.getenv('NEW_YEAR_THEME','').strip().lower()=='off':info['new_year']=False
+    return info
 @lru_cache(maxsize=1)
 def release_version_text():
     # release.json does not change while the process runs; read it once instead of on every poll.

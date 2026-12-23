@@ -1,0 +1,21 @@
+// New Year look (23 December - 6 January): sign-in page, badge in the top bar, profile switch.
+export default {
+  'Новый год — по плану.': 'Yangi yil — reja boʻyicha.',
+  'Новый год — сегодня.': 'Yangi yil — bugun.',
+  'С Новым 2027 годом!': 'Yangi 2027-yil muborak!',
+  'С наступающим Новым годом!': 'Kirib kelayotgan Yangi yil bilan!',
+  'До Нового года {n} день': 'Yangi yilgacha {n} kun',
+  'До Нового года {n} дня': 'Yangi yilgacha {n} kun',
+  'До Нового года {n} дней': 'Yangi yilgacha {n} kun',
+  'До Нового года {n} день. Каждый день на графике загорается ещё одна лампочка.': 'Yangi yilgacha {n} kun qoldi. Har kuni grafikda yana bitta chiroqcha yonadi.',
+  'До Нового года {n} дня. Каждый день на графике загорается ещё одна лампочка.': 'Yangi yilgacha {n} kun qoldi. Har kuni grafikda yana bitta chiroqcha yonadi.',
+  'До Нового года {n} дней. Каждый день на графике загорается ещё одна лампочка.': 'Yangi yilgacha {n} kun qoldi. Har kuni grafikda yana bitta chiroqcha yonadi.',
+  'Спасибо за работу в 2026 году. Увидимся в новом!': '2026-yildagi mehnatingiz uchun rahmat. Yangi yilda koʻrishguncha!',
+  'Новый год — сегодня в полночь': 'Yangi yil — bugun yarim tunda',
+  'Пусть план сходится с фактом, а согласования проходят с первого раза.': 'Reja va fakt doim mos kelsin, arizalar esa birinchi urinishdayoq tasdiqlansin.',
+  '1 января': '1-yanvar',
+  'Отчёты, заявки и согласования работают как обычно. С 7 января сайт сам вернётся к обычному виду.': 'Hisobotlar, arizalar va kelishuvlar odatdagidek ishlaydi. 7-yanvardan sayt oʻzi odatdagi koʻrinishga qaytadi.',
+  'Убрать оформление у меня': 'Menga koʻrsatilmasin',
+  'Новогоднее оформление': 'Yangi yil bezagi',
+  'Показать снова': 'Yana koʻrsatish',
+};

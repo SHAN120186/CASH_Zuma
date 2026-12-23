@@ -1,6 +1,6 @@
 <script setup>
 import MonthlyReceipts from './overview/MonthlyReceipts.vue';
-import {ref,shallowRef,computed,onMounted,onUnmounted,nextTick,watch} from 'vue';
+import {ref,shallowRef,computed,onMounted,onUnmounted,nextTick,watch,defineAsyncComponent} from 'vue';
 import {lazyPage} from './lazyPage.js';
 const lazySection = loader => lazyPage(loader, {reload: refreshVersion});
 const CashFlowReport = lazySection(() => import('./CashFlowReport.vue'));
@@ -47,11 +47,15 @@ import {steps as requestSteps,stageLabel as requestStage,canDecide as canDecideR
 // Only the version and date are bundled; the release notes are read from
 // /version.json when the "Что нового" dialog opens.
 import {version as releaseVersion,date as releaseDate} from '../../release.json';
+import {season,festive,newYearHidden,seasonTexts,refreshSeason,hideNewYear,showNewYear} from './newyear/season.js';
+const NewYear=defineAsyncComponent(()=>import('./newyear/NewYear.vue')),newYearTexts=computed(()=>seasonTexts(season.value));
+watch(festive,on=>globalThis.document?.documentElement?.classList?.toggle('ny-season',on),{immediate:true});
 const availableRelease=ref(null),showRelease=ref(false),releaseNotes=ref(null),releaseNotesFailed=ref(false);
 let releaseTimer,releaseNotesLoading=false;
 async function checkRelease(){
  if(document.hidden)return;
- try{const response=await fetch('/build.json',{cache:'no-store'});if(!response.ok)return;const next=await response.json();if(typeof next.version==='string')availableRelease.value=next.version!==releaseVersion?next:null}catch{}
+ refreshSeason();
+ try{const response=await fetch('/build.json',{cache:'no-store'});if(!response.ok)return;const next=await response.json();refreshSeason(next);if(typeof next.version==='string')availableRelease.value=next.version!==releaseVersion?next:null}catch{}
 }
 async function loadReleaseNotes(){
  if(releaseNotes.value||releaseNotesLoading)return;
@@ -737,7 +741,7 @@ onMounted(async()=>{const epoch=companyEpoch;try{const r=await api('/api/me');if
 
  <!-- Вход -->
  <div v-if="!user" class="login-layout">
-  <section class="login-art"><div class="brand"><span class="mark">U</span><span class="bname">UZGERMED</span></div><div><h1>{{tx('Деньги под контролем.')}}<br><em>{{tx('Решения — вовремя.')}}</em></h1><p>{{tx('Счета, платежи и бюджеты.')}}<br>{{tx('Одно пространство для финансовой команды.')}}</p><div class="login-lines"><span>{{tx('БАНК')}}</span><span>{{tx('КАССА')}}</span><span>CASH FLOW</span><svg viewBox="0 0 500 130" aria-hidden="true"><polyline points="0,120 60,100 110,108 170,62 220,80 280,40 340,55 400,10 450,28 500,4" fill="none" stroke="var(--eml)" stroke-width="3"/></svg></div></div><small>{{tx('Закрытая корпоративная система')}}</small></section>
+  <section class="login-art" :class="{ny:festive}"><NewYear v-if="festive" part="login"/><div class="brand"><span class="mark">U</span><span class="bname">UZGERMED</span></div><div v-if="festive" class="ny-words"><h1>{{newYearTexts.title[0]}}<br><em>{{newYearTexts.title[1]}}</em></h1><p>{{newYearTexts.lead}}</p></div><div v-else><h1>{{tx('Деньги под контролем.')}}<br><em>{{tx('Решения — вовремя.')}}</em></h1><p>{{tx('Счета, платежи и бюджеты.')}}<br>{{tx('Одно пространство для финансовой команды.')}}</p><div class="login-lines"><span>{{tx('БАНК')}}</span><span>{{tx('КАССА')}}</span><span>CASH FLOW</span><svg viewBox="0 0 500 130" aria-hidden="true"><polyline points="0,120 60,100 110,108 170,62 220,80 280,40 340,55 400,10 450,28 500,4" fill="none" stroke="var(--eml)" stroke-width="3"/></svg></div></div><small>{{tx('Закрытая корпоративная система')}}</small></section>
   <form id="login-form" class="login-form" method="post" action="/api/login" autocomplete="on" @submit.prevent="signIn">
    <div class="login-lang"><LanguageSwitch compact/></div><p class="eyebrow">UZGERMED TREASURY</p><h2>{{tx('Добро пожаловать')}}</h2><p>{{tx('Войдите в финансовое пространство компании.')}}</p>
    <label for="username">{{tx('Логин')}}
@@ -771,6 +775,7 @@ onMounted(async()=>{const epoch=companyEpoch;try{const r=await api('/api/me');if
  <CompanyPaused v-else-if="pausedCompany" :company="pausedCompany" :checking="checkingPausedCompany" :feedback="pauseFeedback" :error="pauseError" @retry="retryPausedCompany" @logout="logout"/>
  <!-- Рабочее пространство -->
  <section v-else-if="!companyReady" class="company-choice">
+  <NewYear v-if="festive" part="choice"/>
   <header><div class="brand"><span class="mark" aria-hidden="true">CF</span><h1 class="bname">Cash Flow</h1></div><div class="head-actions"><LanguageSwitch compact/><button class="secondary" @click="logout">{{tx('Выйти')}}</button></div></header>
   <main :aria-label="tx('Выбор компании')">
    <p v-if="error" class="error" role="alert">{{tx(error)}}</p><p v-if="busy" role="status">{{tx('Открываем компанию…')}}</p>
@@ -817,7 +822,8 @@ onMounted(async()=>{const epoch=companyEpoch;try{const r=await api('/api/me');if
    <header class="topbar">
     <button class="icon-btn burger" :aria-label="tx('Открыть меню')" @click="menuOpen=true"><AppIcon name="menu"/></button>
     <nav class="crumb" :aria-label="tx('Путь')"><button class="co-switch" :disabled="busy||saving" :aria-label="tx('Компания {name}. Сменить компанию',{name:company?.name})" @click="chooseCompany"><span class="co-mark" aria-hidden="true">{{company?.code.charAt(0)}}</span><span class="co-name">{{company?.name}}</span><AppIcon name="chev"/></button><i aria-hidden="true">/</i><b>{{title}}</b><span v-if="user.holding_role==='founder'" class="pill plan ro-badge">{{tx('Только просмотр')}}</span></nav>
-    <div class="topbar-r"><LanguageSwitch compact/><button class="icon-btn" :aria-label="tx('Справка')" @click="helpOpen=true"><AppIcon name="help"/></button></div>
+    <div class="topbar-r"><NewYear v-if="festive" part="badge"/><LanguageSwitch compact/><button class="icon-btn" :aria-label="tx('Справка')" @click="helpOpen=true"><AppIcon name="help"/></button></div>
+    <NewYear v-if="festive" part="bar"/>
    </header>
    <main class="page" :key="page">
     <div class="pg-head">
@@ -997,7 +1003,7 @@ onMounted(async()=>{const epoch=companyEpoch;try{const r=await api('/api/me');if
 
     <!-- Профиль -->
     <div v-if="page==='profile'" class="prof">
-     <section class="card"><div class="card-b"><div class="who-l"><span class="ava">{{initials(user.name)}}</span><div><b style="font-size:17px">{{user.name}}</b><small>{{user.username}}</small></div></div><div class="kv"><div><small>{{tx('Имя')}}</small><b>{{user.name}}</b></div><div><small>{{tx('Логин')}}</small><b>{{user.username}}</b></div><div><small>{{tx('Роль')}}</small><b>{{tx(user.role_label)}}</b></div><div><small>{{tx('Сессия')}}</small><b>{{tx('60 минут')}}</b></div></div><div class="actions"><button class="secondary" @click="logout">{{tx('Выйти из системы')}}</button><button class="ghost" @click="showRelease=true">{{tx('Версия {version} · Что нового',{version:releaseVersion})}}</button></div></div></section>
+     <section class="card"><div class="card-b"><div class="who-l"><span class="ava">{{initials(user.name)}}</span><div><b style="font-size:17px">{{user.name}}</b><small>{{user.username}}</small></div></div><div class="kv"><div><small>{{tx('Имя')}}</small><b>{{user.name}}</b></div><div><small>{{tx('Логин')}}</small><b>{{user.username}}</b></div><div><small>{{tx('Роль')}}</small><b>{{tx(user.role_label)}}</b></div><div><small>{{tx('Сессия')}}</small><b>{{tx('60 минут')}}</b></div></div><div class="actions"><button class="secondary" @click="logout">{{tx('Выйти из системы')}}</button><button class="ghost" @click="showRelease=true">{{tx('Версия {version} · Что нового',{version:releaseVersion})}}</button></div><p v-if="festive||newYearHidden" class="sub">{{tx('Новогоднее оформление')}} <button class="ghost tiny" @click="festive?hideNewYear():showNewYear()">{{festive?tx('Убрать оформление у меня'):tx('Показать снова')}}</button></p></div></section>
      <section class="card"><div class="card-h"><h3>{{tx('Пароль')}}</h3></div><div class="card-b"><p class="sub" style="margin-bottom:14px">{{tx('Пароль не короче 12 символов. После смены пароля все сессии отзываются.')}}</p><button @click="changePassword"><AppIcon name="lock"/> {{tx('Изменить пароль')}}</button></div></section>
      <section class="card tg-card" aria-labelledby="tg-title"><div class="card-h"><h3 id="tg-title">Telegram</h3></div><div class="card-b">
       <p class="tg-state" role="status">{{tgState}}</p>
