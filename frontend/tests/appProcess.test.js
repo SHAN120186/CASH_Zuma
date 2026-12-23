@@ -58,6 +58,24 @@ test('a personal setting of another section never takes the decisions off the fi
  await settle();
 });
 
+test('an overview left open is read again when the person returns to the tab and the site answers',async t=>{
+ // 23.12.2026: a tab opened in the morning said «0 заявок ждут вашего решения» while the bot already counted new ones.
+ let now=1_000_000_000,online=true;t.mock.method(Date,'now',()=>now);
+ const {view,listeners}=await fixture(t,async url=>{
+  if(url==='/build.json'){if(!online)throw TypeError('Failed to fetch');return {ok:true,status:200,json:async()=>({version:'synthetic'})};}
+  return {ok:true,status:200,json:async()=>({items:[],total:0})};
+ });
+ view.state.page='home';await view.state.load();await settle();
+ const loaded=()=>view.state.homeRefresh,back=async()=>{globalThis.document.hidden=false;listeners.get('visibilitychange:false')();await settle();};
+ const opened=loaded();
+ now+=60_000;await back();assert.equal(loaded(),opened); // a minute away: the numbers are fresh
+ now+=30*60_000;globalThis.document.hidden=true;listeners.get('visibilitychange:false')();await settle();assert.equal(loaded(),opened);
+ online=false;await back();assert.equal(loaded(),opened);assert.equal(view.state.error,''); // no network yet: the old numbers stay
+ online=true;view.state.cardId=5;await view.state.checkRelease();await settle();assert.equal(loaded(),opened); // an open card is not disturbed
+ view.state.cardId=null;await view.state.checkRelease();await settle();assert.equal(loaded(),opened+1);
+ now+=30*60_000;await view.state.checkRelease();await settle();assert.equal(loaded(),opened+1); // not by the clock while it is being read
+});
+
 test('expired session clears company choices and private caches before another login',async t=>{
  const {view}=await fixture(t,async()=>({ok:false,status:401,json:async()=>({detail:'Synthetic session expired'})}),reportEntryApp);
  Object.assign(view.state,{boot:{...bootstrapBody(),accounts:[{id:7,name:'Expired private bank'}]},rows:[{id:3,note:'Expired private operation'}],showCompanyControls:true});await settle();

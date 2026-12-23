@@ -51,7 +51,8 @@ const availableRelease=ref(null),showRelease=ref(false),releaseNotes=ref(null),r
 let releaseTimer,releaseNotesLoading=false;
 async function checkRelease(){
  if(document.hidden)return;
- try{const response=await fetch('/build.json',{cache:'no-store'});if(!response.ok)return;const next=await response.json();if(typeof next.version==='string')availableRelease.value=next.version!==releaseVersion?next:null}catch{}
+ try{const response=await fetch('/build.json',{cache:'no-store'});if(!response.ok)return;const next=await response.json();if(typeof next.version==='string')availableRelease.value=next.version!==releaseVersion?next:null}catch{return}
+ refreshReturnedHome();
 }
 async function loadReleaseNotes(){
  if(releaseNotes.value||releaseNotesLoading)return;
@@ -74,6 +75,16 @@ onUnmounted(()=>clearInterval(releaseTimer));
 let requestArchiveTimer;
 onMounted(()=>{requestArchiveTimer=setInterval(()=>{if(page.value==='requests'&&listPage.value===1&&!moreRequestsBusy.value&&user.value&&!busy.value&&!document.hidden&&!modal.value&&!editor.value&&!cardId.value)load()},60000)});
 onUnmounted(()=>clearInterval(requestArchiveTimer));
+// «Обзор» left open in a tab shows the numbers of the time it was opened, without the requests that came later.
+// They are read again when the person is back in the tab and the site answers (a laptop may still be waking up).
+const homeFreshMs=5*60000;let homeLoadedAt=0,homeReturned=false;
+function refreshReturnedHome(){
+ if(!homeReturned||page.value!=='home'||!user.value||!companyReady.value||busy.value||saving.value||pendingCalls.size||modal.value||documents.value||editor.value||cardId.value)return;
+ homeReturned=false;if(Date.now()-homeLoadedAt>=homeFreshMs)load();
+}
+function tabShown(){if(document.hidden)return;homeReturned=true;checkRelease()}
+onMounted(()=>document.addEventListener('visibilitychange',tabShown));
+onUnmounted(()=>document.removeEventListener('visibilitychange',tabShown));
 const vModalFocus={mounted(el){el._previousFocus=document.activeElement;el._trap=e=>{if(e.key!=='Tab')return;const controls=[...el.querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href]')].filter(n=>n.getClientRects().length);const first=controls[0],last=controls.at(-1);if(e.shiftKey&&document.activeElement===first){e.preventDefault();last?.focus()}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus()}};el.addEventListener('keydown',el._trap);el.querySelector('input:not(:disabled),select:not(:disabled),button:not(:disabled)')?.focus()},unmounted(el){el.removeEventListener('keydown',el._trap);el._previousFocus?.focus()}};
 const user=ref(null),csrf=ref(''),login=ref({username:'',password:''}),recentLogins=ref(loadRecentLogins()),passwordInput=ref(null),error=ref(''),busy=ref(false),notice=ref(''),noticeParams=ref(null);
 const loginSuggestions=computed(()=>matchingLogins(recentLogins.value,login.value.username));
@@ -537,7 +548,7 @@ async function load(options={}){clearTimeout(searchTimer);searchTimer=null;if(!c
  const current=()=>id===loadRequestId&&epoch===companyEpoch&&page.value===requestedPage&&currency.value===requestedCurrency&&(requestedPage!=='requests'||key===requestsKey());
  try{
  if(!options.skipBootstrap&&bootstrapLocalDay.value&&bootstrapLocalDay.value!==localBusinessDay()){await bootstrap();if(!current()||!companyReady.value)return;}
- if(page.value==='home')homeRefresh.value++;
+ if(page.value==='home'){homeLoadedAt=Date.now();homeRefresh.value++;}
  if(requestedPage==='calendar'){const horizon=days.value, selected=calendarMonth.value;const data=await api(`/api/dashboard?currency=${requestedCurrency}&days=${horizon}${selected?'&month='+encodeURIComponent(selected):''}`);if(current()&&days.value===horizon&&calendarMonth.value===selected)dash.value=data;}
  if(requestedPage==='accounts'){const archived=showArchive.value,data=await api('/api/accounts?archived='+archived+'&include_statement_balance=true');if(current()&&showArchive.value===archived)rows.value=data;}
  if(['ledger','requests'].includes(requestedPage)){
