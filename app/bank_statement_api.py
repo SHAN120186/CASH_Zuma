@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from sqlalchemy import or_, select
 from starlette.concurrency import run_in_threadpool
 
+from . import bank_statement_features as feature_flags
 from .bank_statement_models import BankStatementBatch, BankStatementLine
 from .bank_statement_approved_debit import check_early_debit, debit_predates_approval, payee_candidate, treasury_account
 from .bank_payment_date import documented_payee, may_correct
@@ -369,6 +370,9 @@ def _classify(s, lines, account, previous, user):
             # the debit is posted «На разбор» and a person matches it with the evidence.
             if line.date < local_date(direct.approved_at or direct.created_at):
                 line.status = 'review'; line.reason = PREDATES_APPROVAL; continue
+            if feature_flags.early_link_enabled(line.company_id) and (
+                    direct.approved_at is None or line.date == local_date(direct.approved_at)):
+                line.status = 'review'; line.reason = 'Дата или порядок согласования требует проверки.'; continue
             if 'pay_bank' not in perms_of(user) or not can_edit_section(user, 'requests', 'ledger'):
                 line.status = 'review'; line.reason = 'Для оплаты нужен доступ к заявкам и операциям.'; continue
             line.status = 'auto_pay_candidate'; line.reason = ''; line.request_id = direct.id; continue
@@ -1654,6 +1658,9 @@ def match(id: int, data: MatchInput, request: Request, draft: bool = False):
         grouped_ledgers, grouped_requests = grouped_operations(s, line.account_id, 'out')
         if prior or req.id in grouped_requests:
             raise HTTPException(409, 'Заявка уже связана с другой строкой выписки.')
+        from . import bank_statement_features as feature_flags
+        if feature_flags.early_link_enabled(s.info.get('company_id')) and (not req.approved_at or line.date == local_date(req.approved_at)):
+            raise HTTPException(409, 'Неизвестен порядок списания и согласования. Проверьте документы.')
         early = debit_predates_approval(line, req)
         document_id = None
         if early:

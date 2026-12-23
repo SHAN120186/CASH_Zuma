@@ -3,6 +3,7 @@
 // server has validated the source and the operator confirms the account.
 import {ref, shallowRef, computed, watch, nextTick, onMounted, onUnmounted} from 'vue';
 import {tx, N_} from './i18n/index.js';
+import {statementSizeError} from './bankStatementFile.js';
 import {toCents, formatCents, formatShortDate} from './overview/format.js';
 import BankStatementHistory from './BankStatementHistory.vue';
 import BankStatementIncome from './BankStatementIncome.vue';
@@ -781,10 +782,20 @@ async function refreshUncertain() {
 // Only retain the intent while waiting for the user to resolve a bank account.
 // Concurrent file choices never upgrade a draft-only request to auto-posting.
 let pendingProcess = false;
+function rejectOversizedFile(file) {
+  const message = statementSizeError(file);
+  if (!message) return false;
+  ++resumeGeneration;
+  invalidate();
+  error.value = tx(message);
+  return true;
+}
 function stageDraft(event) {
   const file = event.target.files?.[0];
   event.target.value = '';
   if (!file || !props.canImport || uploadLocked.value) return;
+  if (rejectOversizedFile(file)) return;
+  error.value = '';
   pendingFile.value = null;
   stagedFile.value = file;
 }
@@ -808,6 +819,7 @@ async function upload(event, process = false) {
 }
 async function uploadFile(file, process) {
   if (!file || busy.value || reprocessBusy.value || stagedFile.value || uncertain.value) return;
+  if (rejectOversizedFile(file)) return;
   const selectedId = uploadAccounts.value.length === 1 ? String(uploadAccounts.value[0].id) : '';
   if (selectedId && accountId.value !== selectedId) {
     const company = props.companyId;

@@ -30,6 +30,7 @@ from .bot_api import drop_groups_of, drop_orphan_groups, drop_shadowed_groups, r
 from .workdays import enforce_lead_time, due_minimums
 from .requests_api import request_view, can_view_request, MAX_DOCUMENT
 from .bank_statement_guard import CREATED_BANK_STATUSES
+from .bank_statement_parser import MAX_BYTES as MAX_STATEMENT_BYTES
 from .cash_funding import CashFundingIn, expense_amount
 from .treasury import CardPlanIn
 
@@ -85,7 +86,10 @@ async def safety(request,call_next):
         limit=MAX_SIZE if request.url.path=='/api/model/upload' else 5*1024*1024 if request.url.path in ('/api/import/preview','/api/plan-import/preview') or request.url.path.endswith('/document') or '/documents' in request.url.path else 65536
         if request.url.path=='/api/cashflow-osv/preview':limit=24*1024*1024
         if request.url.path=='/api/budgets/import/preview':limit=15*1024*1024
-        if request.url.path in ('/api/bank-statements/preview','/api/bank-statements/compare-period') and request.method=='POST':limit=5*1024*1024
+        if request.url.path in ('/api/bank-statements/preview','/api/bank-statements/compare-period') and request.method=='POST':
+            limit=MAX_STATEMENT_BYTES
+            if length<0:return JSONResponse({'detail':'Не удалось определить размер файла выписки.'},status_code=413)
+            if length>limit:return JSONResponse({'detail':'Файл больше 5 МБ.'},status_code=413)
         if request.method=='PUT' and re.fullmatch(r'/api/bank-statements/[0-9]+/draft-selection', request.url.path):limit=256*1024
         if request.url.path=='/api/counterparties/replace' and request.method=='POST':limit=5*1024*1024
         if request.method == 'POST' and re.fullmatch(r'/api/(?:requests/[0-9]+/documents|ledger/[0-9]+/document)', request.url.path):
@@ -646,15 +650,36 @@ def save_reserve(data:ReserveIn,request:Request):
         if not row:row=Setting(key=key);s.add(row)
         row.value=str(n);log(s,u,'Изменён минимальный резерв','setting',key,money(n));return {'ok':True}
 
+def request_amount_filter(value: str) -> int | None:
+    """Parse the displayed amount exactly, including pasted groups of thousands."""
+    value=value.strip().replace('\u00a0',' ').replace('\u202f',' ')
+    if not value:
+        return None
+    message='Введите сумму от 0 до 100 трлн, не более двух знаков после запятой.'
+    if not re.fullmatch(r'(?:[0-9]+|[0-9]{1,3}(?: [0-9]{3})+)(?:[.,][0-9]{1,2})?',value):
+        raise HTTPException(422,message)
+    try:
+        return amount(value.replace(' ','').replace(',','.'),allow_zero=True)
+    except HTTPException as exc:
+        if exc.status_code!=422:
+            raise
+        raise HTTPException(422,message) from exc
+
+
 @app.get('/api/requests')
 @retry_requests_read
-def requests_list(request:Request,date_from:Optional[date]=None,date_to:Optional[date]=None,currency:Optional[Literal['UZS','USD','EUR']]=None,q:str='',state:str='',page:int=Query(1,ge=1),page_size:int=Query(10,ge=1,le=100),paginated:bool=False,archive:Literal['all','active','archived']='all'):
+def requests_list(request:Request,date_from:Optional[date]=None,date_to:Optional[date]=None,
+                  currency:Optional[Literal['UZS','USD','EUR']]=None,q:str='',state:str='',
+                  page:int=Query(1,ge=1),page_size:int=Query(10,ge=1,le=100),paginated:bool=False,
+                  archive:Literal['all','active','archived']='all',amount_filter:str=Query('',alias='amount'),
+                  amount_digits:str=''):
     with unit() as s:
         u,_=session_user(s,request)
         perms=perms_of(u);channels=payment_channels(perms);checker='request_check' in perms
         if not ({'request','view'} & perms or channels or checker):raise HTTPException(403,'Недостаточно прав для просмотра заявок.')
         if date_from and date_to and date_from>date_to:raise HTTPException(422,'Начало периода позже окончания.')
         from .request_payment_account import HIDDEN_CARD_KEY
+        from .treasury_models import PaymentSplit
         query=request_reference_query(department_key=setting_key(s,'departments'),hidden_card_key=setting_key(s,HIDDEN_CARD_KEY)).where(PaymentRequest.status!='deleted')
         if 'view' not in perms:
             # Граница та же, что у карточки заявки: свои заявки, заявки к оплате своего канала
@@ -670,7 +695,6 @@ def requests_list(request:Request,date_from:Optional[date]=None,date_to:Optional
         if archive!='all':
             # Show the business request once. Individual bank legs remain
             # accessible from the ledger and the original request history.
-            from .treasury_models import PaymentSplit
             query=query.where(or_(Account.currency!='UZS',
                                   PaymentRequest.id.not_in(select(PaymentSplit.child_request_id))))
             cutoff=now()-timedelta(days=1)
@@ -695,6 +719,35 @@ def requests_list(request:Request,date_from:Optional[date]=None,date_to:Optional
         if date_from:query=query.where(PaymentRequest.due_date>=date_from)
         if date_to:query=query.where(PaymentRequest.due_date<=date_to)
         if state:query=query.where(PaymentRequest.status==state)
+        target=request_amount_filter(amount_filter)
+        if amount_digits and (target is not None or not re.fullmatch(r'[0-9]{2,15}',amount_digits)):
+            raise HTTPException(422,'Для поиска по части суммы введите от 2 до 15 цифр без точной суммы.')
+        if target is not None or amount_digits:
+            shown=PaymentRequest.amount
+            if archive!='active' and state in ('','paid') and currency in (None,'UZS'):
+                # The list shows the remaining amount until final payment, then the
+                # original total. Match the same live UZS parts as part_view.
+                from .bank_statement_installments import paid_parts_query
+                parts=(paid_parts_query().with_only_columns(
+                           PaymentSplit.parent_request_id,func.sum(PaymentSplit.amount).label('paid'))
+                       .where(PaymentSplit.company_id==s.info['company_id'])
+                       .group_by(PaymentSplit.parent_request_id).subquery())
+                query=query.outerjoin(parts,and_(PaymentRequest.status=='paid',PaymentRequest.id==parts.c.parent_request_id))
+                shown=shown+func.coalesce(parts.c.paid,0)
+            if amount_digits:
+                # PostgreSQL SUM(bigint) is numeric. Divide integers without rounding
+                # on both databases and never join digits across the decimal point.
+                minor=cast(shown,BigInteger)
+                matches_amount=cast(minor//100,String).contains(amount_digits)
+                if len(amount_digits)==2:
+                    fraction=minor%100==int(amount_digits)
+                    # The list hides .00 for UZS, but displays it for USD and EUR.
+                    if amount_digits=='00':
+                        fraction=and_(Account.currency!='UZS',fraction)
+                    matches_amount=or_(matches_amount,fraction)
+                query=query.where(matches_amount)
+            else:
+                query=query.where(shown==target)
         q=q.strip()
         if q:
             matches=[PaymentRequest.counterparty.ilike('%'+q+'%'),PaymentRequest.purpose.ilike('%'+q+'%'),Account.name.ilike('%'+q+'%')]

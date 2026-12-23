@@ -17,7 +17,7 @@ from .bank_operating_day_parser import account_heading, parse_operating_days
 
 from .bank_statement_parser import (
     MAX_BYTES, MAX_CELL_CHARS, MAX_CELLS, MAX_DATABASE_AMOUNT, MAX_ROWS,
-    StatementParseError, _clean, parse_bank_statement, parse_statement_tables,
+    StatementParseError, _clean, _date_error, parse_bank_statement, parse_statement_tables,
 )
 
 NS = '{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
@@ -71,7 +71,35 @@ def _number_as_money(text):
     return format(cents, '.2f')
 
 
-def _cell_text(cell, column, strings, epoch, daily=False):
+# Excel can serialize integer days and identifiers as 45678.0 or 1.23456789E8.
+# Bound both the mantissa and exponent before converting untrusted cells.
+_EXCEL_NUMBER = re.compile(r'[0-9]+(?:\.[0-9]+)?(?:[Ee][+-]?[0-9]{1,2})?')
+
+
+def _excel_date(value, kind, epoch, line, column, booking_time):
+    try:
+        if len(value) > 48:
+            raise ValueError
+        if kind == 'd':
+            day = datetime.fromisoformat(value)
+            if not booking_time and day.time() != datetime.min.time():
+                raise ValueError
+        else:
+            if kind != 'n' or not _EXCEL_NUMBER.fullmatch(value):
+                raise ValueError
+            serial = Decimal(value)
+            # Only the booking timestamp in the daily layout can contain a time.
+            if serial >= 10_000_000 or (not booking_time and serial != serial.to_integral_value()):
+                raise ValueError
+            day = from_excel(int(serial), epoch)
+            if not isinstance(day, date):
+                raise ValueError
+        return day.strftime('%d.%m.%Y')
+    except (ValueError, OverflowError, InvalidOperation):
+        raise _date_error(line, column) from None
+
+
+def _cell_text(cell, column, strings, epoch, daily, line):
     if cell.find(f'{NS}f') is not None:
         raise StatementParseError('Для сверки нужен банковский XLSX с исходными значениями без формул.')
     kind = cell.get('t', 'n')
@@ -88,32 +116,24 @@ def _cell_text(cell, column, strings, epoch, daily=False):
         if len(value) > MAX_CELL_CHARS:
             raise StatementParseError('Слишком длинная ячейка банковской выписки.')
         return _clean(value)
-    date_column = column == 'A' or (daily and column == 'B')
-    booking_time = daily and column == 'A'
-    if kind == 'd' and date_column:
-        day = datetime.fromisoformat(value)
-        if not booking_time and day.time() != datetime.min.time():
-            raise StatementParseError('Неверная дата в банковской выписке.')
-        return day.strftime('%d.%m.%Y')
+    if column == 'A' or (daily and column == 'B'):
+        return _excel_date(value, kind, epoch, line, column, booking_time=daily and column == 'A')
     if kind != 'n' or len(value) > 48:
         raise StatementParseError('Недопустимый тип ячейки банковского XLSX.')
     if column in ({'E', 'F'} if daily else {'H', 'I'}):
         return _number_as_money(value)
-    if date_column:
-        if not re.fullmatch(r'[0-9]{1,7}(?:\.[0-9]+)?' if daily else r'[0-9]{1,7}', value):
-            raise StatementParseError('Неверная дата в банковской выписке.')
-        serial = Decimal(value)
-        if not booking_time and int(serial) != serial:
-            raise StatementParseError('Неверная дата операционного дня в банковской выписке.')
-        day = from_excel(int(serial), epoch)
-        if not isinstance(day, date):
-            raise StatementParseError('Неверная дата в банковской выписке.')
-        return day.strftime('%d.%m.%Y')
-    # Numbers longer than 15 significant digits cannot identify an account
-    # reliably in an Excel numeric cell. IABS exports those as exact strings.
-    if not re.fullmatch(r'[0-9]{1,15}', value):
-        raise StatementParseError('Реквизиты с длинными номерами должны храниться в XLSX как текст.')
-    return value
+    if re.fullmatch(r'[0-9]{1,15}', value):
+        return value
+    # Only document number and INN. Keep text (including leading zeros)
+    # verbatim and never round a fractional or over-precision identifier.
+    if column in ({'C'} if daily else {'B', 'F'}):
+        if re.fullmatch(r'[0-9]{1,15}\.0+', value):
+            return value.partition('.')[0]
+        if 'e' in value.lower() and _EXCEL_NUMBER.fullmatch(value):
+            number = Decimal(value)
+            if number < 10**15 and number == number.to_integral_value():
+                return str(int(number))
+    raise StatementParseError('Реквизиты с длинными номерами должны храниться в XLSX как текст.')
 
 
 def _xlsx_table(raw):
@@ -147,7 +167,7 @@ def _xlsx_table(raw):
                     if not re.fullmatch(('[A-F]' if daily else '[A-I]') + str(row_number), ref) or ref in seen:
                         raise StatementParseError('Неверные столбцы или повтор ячейки в банковской выписке.')
                     seen.add(ref)
-                    cells[ord(ref[0]) - ord('A')] = _cell_text(cell, ref[0], strings, epoch, daily)
+                    cells[ord(ref[0]) - ord('A')] = _cell_text(cell, ref[0], strings, epoch, daily, row_number)
                 if row_number == 2 and account_heading(cells[0]) and not any(cells[1:]):
                     daily = True
                 table.append(cells)

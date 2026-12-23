@@ -465,11 +465,26 @@ def account_statement_balances(s, user, accounts, as_of):
     return result
 
 
-def payment_document_rows(s, user, account, req, reference, fact_date):
-    """Show visible debits with the submitted order number and approved amount."""
-    if not reference.strip() or not _financial_reader(user) or 'hidden' in (
-            (getattr(user, '_sections', None) or {}).get(key) for key in ('requests', 'ledger')):
+def payment_document_rows(s, user, account, req, reference, fact_date, *, include_amount_mismatch=False, require_access=False):
+    """Show visible debits by order number; by default require the approved amount."""
+    accessible = _financial_reader(user) and 'hidden' not in (
+        (getattr(user, '_sections', None) or {}).get(key) for key in ('requests', 'ledger'))
+    if not accessible:
+        if require_access:
+            raise HTTPException(403, 'Проверка выписки недоступна. Обратитесь к бухгалтеру.')
         return []
+    # Fail closed on any private preview in the company, independent of the reference.
+    if require_access and user.role != 'admin':
+        b = BankStatementBatch
+        hidden_preview = s.scalar(select(b.id).where(
+            b.company_id == account.company_id, b.status == 'preview',
+            or_(b.created_by.is_(None), b.created_by != user.id)
+        ).limit(1))
+        if hidden_preview is not None:
+            raise HTTPException(403, 'Проверка выписки недоступна. Обратитесь к бухгалтеру.')
+    if not reference.strip():
+        return []
+
     b, line = BankStatementBatch, BankStatementLine
     rows = s.execute(select(b, line).join(line, line.batch_id == b.id).where(
         b.company_id == account.company_id, b.account_id == account.id, b.currency == account.currency,
@@ -478,7 +493,7 @@ def payment_document_rows(s, user, account, req, reference, fact_date):
         line.company_id == b.company_id, line.account_id == account.id, line.direction == 'out',
         line.date.between(b.period_from, b.period_to), line.date <= fact_date,
         line.date >= date.fromordinal(max(date.min.toordinal(), fact_date.toordinal()-31)),
-        line.document_number == reference.strip(), line.amount == req.amount
+        line.document_number == reference.strip(), or_(line.amount == req.amount, include_amount_mismatch)
     ).order_by((b.status == 'committed').desc(), b.period_to.desc(), b.id.desc(), line.line))
     items = {}
     for batch, row in rows:

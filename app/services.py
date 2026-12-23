@@ -852,7 +852,12 @@ def post_ledger(s,u,data,*,bank_statement_fact=False,bank_statement_import=False
             # Проверка идёт после прав плательщика: посторонний не узнаёт о журнале банка.
             from .payment_guards import refuse_posted_statement_debit
             refuse_posted_statement_debit(s,req)
-        # Manual payment is independent of statement review; approval, actual
+            from .bank_statement_features import early_link_enabled
+            if a.kind == 'bank' and early_link_enabled(a.company_id):
+                from .bank_period_comparison import payment_document_rows
+                if payment_document_rows(s, u, a, req, data.reference, data.date, include_amount_mismatch=True, require_access=True):
+                    raise HTTPException(409, 'Номер документа есть в выписке. Сверьте дату, сумму и получателя; совпадение не доказывает повтор.')
+        # Approval, actual
         # funds and duplicate-payment checks below remain authoritative.
     if data.date>today():raise HTTPException(422,'Будущий платёж — это заявка или ожидаемое поступление, а не факт.')
     if data.date<a.opening_date:raise HTTPException(422,'Операция раньше даты начального остатка счёта.')

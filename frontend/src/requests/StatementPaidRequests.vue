@@ -19,6 +19,7 @@ const emit = defineEmits(['changed', 'open-operations-move']);
 const preview = ref(null), links = ref([]), pays = ref([]), picks = ref({}), reason = ref(''), confirmed = ref(false);
 const busy = ref(false), uncertain = ref(false), error = ref(''), notice = ref(''), failed = ref([]);
 const matchPicks = ref({}), matchNotes = ref({});
+const documentChecks = ref({});
 const unlinkRow = ref(null), unlinkReason = ref(''), unlinkConfirmed = ref(false);
 let generation = 0;
 // The server takes at most this many rows in one confirmation; the rest closes on the next check.
@@ -31,6 +32,7 @@ const BASIS = {cf_number: N_('номер заявки в назначении'),
   amount_inn_date: N_('сумма, ИНН и плановая дата')};
 
 function resetPreview() {
+  documentChecks.value = {};
   preview.value = null; links.value = []; pays.value = []; picks.value = {}; reason.value = ''; confirmed.value = false;
   matchPicks.value = {}; matchNotes.value = {}; unlinkRow.value = null; unlinkReason.value = ''; unlinkConfirmed.value = false;
 }
@@ -43,16 +45,19 @@ onUnmounted(invalidate);
 const money = (value, currency) => `${formatCents(toCents(value), currency)} ${currency}`;
 const ready = computed(() => preview.value?.ready || []);
 const manualLinks = computed(() => (preview.value?.manual || []).filter(row => row.kind === 'link'));
+const needsDocuments = row => row.candidates.some(item => item.request_id === picks.value[row.line_id] && (item.paid_before_approval || item.order_unknown));
+const orderUnknown = row => row.candidates.some(item => item.request_id === picks.value[row.line_id] && item.order_unknown && !item.paid_before_approval);
 const manualMatches = computed(() => (preview.value?.manual || []).filter(row => row.kind === 'match'));
 const canLink = computed(() => preview.value?.can_link === true);
 const canUnlink = computed(() => preview.value?.can_unlink === true);
 const pairs = computed(() => Object.entries(picks.value).filter(([, request]) => Number.isInteger(request))
-  .map(([line, request]) => ({line_id: Number(line), request_id: request})));
+  .map(([line, request]) => ({line_id: Number(line), request_id: request, ...(documentChecks.value[line] === true ? {documents_checked: true} : {})})));
 const stuckMove = computed(() => (preview.value?.stuck || []).filter(item => item.action !== 'before_cutoff'));
 const stuckBeforeCutoff = computed(() => (preview.value?.stuck || []).filter(item => item.action === 'before_cutoff'));
 const oneClick = computed(() => links.value.length + pays.value.length);
 const canSubmit = computed(() => !busy.value && !uncertain.value && canLink.value && typeof preview.value?.token === 'string'
   && oneClick.value + pairs.value.length > 0 && reason.value.trim().length >= 10 && confirmed.value
+    && manualLinks.value.every(row => !needsDocuments(row) || documentChecks.value[row.line_id] === true)
   && links.value.length <= LIMITS.link && pays.value.length <= LIMITS.pay && pairs.value.length <= LIMITS.pairs
   && new Set(pairs.value.map(pair => pair.request_id)).size === pairs.value.length
   && links.value.every(id => ready.value.some(row => row.kind === 'link' && row.line_id === id))
@@ -61,6 +66,15 @@ const closeLabel = computed(() => pairs.value.length
   ? tx('Закрыть однозначные: {count}, выбранные вручную: {manual}', {count: oneClick.value, manual: pairs.value.length})
   : tx('Закрыть однозначные: {count}', {count: oneClick.value}));
 
+const bulkDocumentRows = computed(() => manualLinks.value.filter(row => needsDocuments(row)));
+const allDocumentsChecked = computed(() => bulkDocumentRows.value.length > 0 && bulkDocumentRows.value.every(row => documentChecks.value[row.line_id] === true));
+function setAllDocumentChecks(on) {
+  if (busy.value || uncertain.value || !canLink.value) return;
+  const next = {...documentChecks.value};
+  for (const row of bulkDocumentRows.value) next[row.line_id] = on === true;
+  documentChecks.value = next;
+  confirmed.value = false;
+}
 function chosen(row) {
   return (row.kind === 'pay' ? pays : links).value.includes(row.line_id);
 }
@@ -79,6 +93,7 @@ function pick(row, requestId) {
   const kept = Object.fromEntries(Object.entries(picks.value).filter(([line, request]) => requestId === null
     || request !== requestId || Number(line) === row.line_id));
   picks.value = {...kept, [row.line_id]: requestId};
+  documentChecks.value = {};
   confirmed.value = false;
 }
 function lost(e) {
@@ -214,6 +229,7 @@ function openMove(item) {
      : stuckBeforeCutoff.length ? tx('Закрыть сейчас нечего. Что сделать с заявками ниже, написано у каждой.')
      : tx('Оплаченных заявок для закрытия не найдено.')}}</p>
 
+    <p v-if="canLink && (ready.length || manualLinks.length)" class="sub">{{tx('Выбрано однозначных: {count}', {count: oneClick})}} · {{tx('Требуют выбора: {count}', {count: manualLinks.length - pairs.length})}}</p>
    <template v-if="ready.length && canLink">
     <h4>{{tx('Однозначные: {count}', {count: ready.length})}}</h4>
     <div class="table-scroll"><table><thead><tr><th></th><th>{{tx('Дата')}}</th><th>{{tx('Счёт')}}</th><th>{{tx('Контрагент / документ')}}</th><th>{{tx('Сумма')}}</th><th>{{tx('Заявка')}}</th><th>{{tx('Как закроется')}}</th></tr></thead><tbody>
@@ -235,10 +251,18 @@ function openMove(item) {
      <p><b>{{formatShortDate(row.date)}} · {{row.account_name}} · {{money(row.amount, row.currency)}}</b> — {{row.counterparty}} ({{row.counterparty_inn || '—'}}) · {{row.document_number}}<small>{{row.purpose}}</small></p>
      <p class="sub">{{row.reasons.map(text => tx(text)).join(' ')}}</p>
      <fieldset :disabled="busy || uncertain"><legend>{{tx('Какая заявка оплачена этим списанием')}}</legend>
-      <label v-for="item in row.candidates" :key="item.request_id" class="check"><input type="radio" :name="`pick-${row.line_id}`" :checked="picks[row.line_id] === item.request_id" @change="pick(row, item.request_id)"> {{item.number}} · {{item.counterparty}} · {{money(item.amount, row.currency)}} · {{tx('до {date}', {date: formatShortDate(item.due_date)})}}</label>
-      <label class="check"><input type="radio" :name="`pick-${row.line_id}`" :checked="!Number.isInteger(picks[row.line_id])" @change="pick(row, null)"> {{tx('Не выбирать сейчас')}}</label>
+      <select :aria-label="tx('Заявка для спорной строки')" :value="picks[row.line_id] ?? ''" @change="pick(row, $event.target.value === '' ? null : Number($event.target.value))">
+        <option value="">{{tx('Не выбирать сейчас')}}</option>
+        <option v-for="item in row.candidates" :key="item.request_id" :value="item.request_id">{{item.number}} · {{item.counterparty}} · {{money(item.amount, row.currency)}} · {{tx('до {date}', {date: formatShortDate(item.due_date)})}}</option>
+      </select>
+
      </fieldset>
+     <label v-if="needsDocuments(row)" class="check"><input v-model="documentChecks[row.line_id]" type="checkbox" :disabled="busy || uncertain">{{orderUnknown(row) ? tx('Порядок оплаты и утверждения неизвестен: даты совпадают. Я сверил номер, дату и назначение банковского документа с документами заявки; подтверждаю привязку без новой проводки') : tx('Оплата до утверждения заявки. Я сверил номер, дату и назначение банковского документа с документами заявки; подтверждаю привязку без новой проводки')}}</label>
     </div>
+    <label v-if="bulkDocumentRows.length" class="check">
+      <input type="checkbox" :checked="allDocumentsChecked" :disabled="busy || uncertain" @change="setAllDocumentChecks($event.target.checked)">
+      {{tx('Я сверил номер, дату и назначение банковских документов с документами всех выбранных заявок, требующих сверки; подтверждаю привязку без новой проводки')}}
+    </label>
    </template>
 
    <div v-if="canLink && (ready.length || manualLinks.length)" class="review-actions">

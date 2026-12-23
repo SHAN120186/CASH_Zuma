@@ -77,7 +77,8 @@ onUnmounted(()=>clearInterval(requestArchiveTimer));
 const vModalFocus={mounted(el){el._previousFocus=document.activeElement;el._trap=e=>{if(e.key!=='Tab')return;const controls=[...el.querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href]')].filter(n=>n.getClientRects().length);const first=controls[0],last=controls.at(-1);if(e.shiftKey&&document.activeElement===first){e.preventDefault();last?.focus()}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus()}};el.addEventListener('keydown',el._trap);el.querySelector('input:not(:disabled),select:not(:disabled),button:not(:disabled)')?.focus()},unmounted(el){el.removeEventListener('keydown',el._trap);el._previousFocus?.focus()}};
 const user=ref(null),csrf=ref(''),login=ref({username:'',password:''}),recentLogins=ref(loadRecentLogins()),passwordInput=ref(null),error=ref(''),busy=ref(false),notice=ref(''),noticeParams=ref(null);
 const loginSuggestions=computed(()=>matchingLogins(recentLogins.value,login.value.username));
-const page=ref(location.hash.slice(1)||'home'),currency=ref('UZS'),days=ref(30),year=ref(new Date().getFullYear()),month=ref(new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Tashkent'}).slice(0,7));
+const requestLinkPrefix='#requests?';
+const page=ref(location.hash.startsWith(requestLinkPrefix)?'requests':location.hash.slice(1)||'home'),currency=ref('UZS'),days=ref(30),year=ref(new Date().getFullYear()),month=ref(new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Tashkent'}).slice(0,7));
 const companyId=ref(null),companyReady=ref(false),reportEditing=ref(false),reportScenario=ref('A');
 const showCompanyControls=ref(false);
 const cashFlowBasis=ref('operations');
@@ -147,7 +148,7 @@ function clearWorkspace(){
  rows.value=[];dash.value=null;report.value=null;preview.value=null;modal.value=null;documents.value=null;form.value={};formError.value='';saving.value=false;
  editor.value=null;cardId.value=null;expandedRequest.value=null;planMappings.value={};planReason.value=defaultPlanReason();receiptPartyMatches.value=[];receiptPartyStatus.value='';clearTimeout(receiptPartyTimer);receiptPartyTimer=null;receiptPartySequence++;
  tg.value=null;tgCode.value=null;tgNote.value='';tgGroups.value=null;tempPassword.value={old_password:'',new_password:'',repeat:''};tempError.value='';
- notice.value='';noticeParams.value=null;menuOpen.value=false;helpOpen.value=false;search.value='';dateFrom.value='';dateTo.value='';moreRequestsError.value='';moreRequestsBusy.value=false;listTotal.value=0;requestListKey.value='';
+ notice.value='';noticeParams.value=null;menuOpen.value=false;helpOpen.value=false;search.value='';requestAmount.value='';dateFrom.value='';dateTo.value='';moreRequestsError.value='';moreRequestsBusy.value=false;listTotal.value=0;requestListKey.value='';
 }
 function endSession(){cancelPending();clearWorkspace();user.value=null;csrf.value='';busy.value=false;}
 const selectableCompanies=computed(()=>boot.value.companies.filter(c=>c.code!=='UNASSIGNED'));
@@ -241,12 +242,13 @@ const calTiles=computed(()=>{
 const budgetCounts=computed(()=>({'':rows.value.length,...Object.fromEntries(Object.keys(costGroups).map(k=>[k,rows.value.filter(r=>r.cost_group===k).length]))}));
 const usage=r=>r.limit==null||Number(r.limit)===0?0:(Number(r.spent)+Number(r.reserved))/Number(r.limit);
 const importStep=computed(()=>preview.value?2:1);
+const requestAmountTip=N_('Введите от двух цифр подряд в любой части суммы. Для точного поиска укажите дробную часть, например 25 000,00.');
 const helpSections=computed(()=>({
  home:[[tx('Факт и план'),tx('«Факт» — подтверждённые операции и остатки на счетах: доступный остаток, график за 30 дней, доходы и расходы месяца, блок «Где находятся деньги». «План» — утверждённые платежи и ожидаемые поступления: прогноз остатка, ближайшие выплаты, план на 7 дней. Периоды разные, поэтому факт и план не вычитаются друг из друга.')],[tx('Доступный остаток'),tx('Остаток на счетах минус утверждённые и ещё не оплаченные заявки со сроком по сегодня. Процент — изменение к тому же дню прошлого месяца. График показывает остаток на счетах на конец каждого из последних 30 дней: наведите курсор или выберите день стрелками, чтобы увидеть приход и расход.')],[tx('Прогноз и минимальный резерв'),tx('«Прогноз остатка» строится на 7, 30 или 90 дней; горизонт общий с разделом «Календарь». Красная пунктирная линия — минимальный резерв; он указан внизу блока «Риски», изменить его может роль с правом на бюджеты. Если прогнозный остаток опускается ниже резерва или счёт уходит в минус, в «Рисках» появляется предупреждение с датой.')],[tx('Как считается прогноз'),tx('Прогноз на конец дня: текущие остатки + ожидаемые поступления − утверждённые неоплаченные заявки. Проверяется также нехватка на каждом счёте; переводы между счетами автоматически не предполагаются. Отрицательный остаток требует проверки даже при разрешённом овердрафте: его лимит не задан. Просрочка отнесена на сегодня. Порядок платежей внутри дня не учитывается. Модель и бюджеты повторно не добавляются.')],[tx('Заявки на согласовании'),tx('Согласующий видит блок «Ждут вашего решения» — заявки выбранной валюты, которые можно решить сейчас, и общую сумму на согласовании. Остальные роли видят сводку и ближайшие заявки. У каждой заявки показаны этапы: заявитель → проверка бухгалтера → финансовый директор → директор по политике статьи.')]],
  report:[[tx('Форма отчёта'),tx('Управленческая форма по прямому методу и структуре IAS 7: остаток на начало, операционная, инвестиционная и финансовая деятельность, чистое изменение, остаток на конец. Это управленческий отчёт, а не заявление о полном соответствии МСФО.')],[tx('Режимы'),tx('«Факт» — только фактические операции. «План-факт» — для каждого месяца План, Факт и Отклонение. Отклонение = Факт − План: зелёное улучшает денежный поток, красное ухудшает.')],[tx('Остатки не суммируются'),tx('В колонке «За период» остаток на начало берётся на начало периода, остаток на конец — на его конец. Потоки суммируются.')],[tx('Единицы и выгрузка'),tx('Суммы можно показывать в миллионах, тысячах или точно. Excel и PDF формирует сервер по выбранным году, периоду и режиму.')],[tx('«Не задан»'),tx('План не введён. Пока не заполнены все статьи, итог плана не определён. Введите ноль для статей без планируемых движений.')],[tx('План платежей и бюджеты'),tx('План платежей задаётся отдельно от лимитов бюджета и не равен автоматически лимиту расходов. Виды деятельности Cash Flow не совпадают с группами затрат бюджета (постоянные, переменные, прочие).')],[tx('Что не входит'),tx('Счета учитываются в своей валюте, внутренние переводы исключены. Ввод начальных остатков после начала года показан отдельно от денежного потока.')]],
  accounts:[[tx('Начальный остаток'),tx('Остаток на начало дня. Исправления вносятся с указанием причины и попадают в журнал. Валюта счёта с историей защищена от изменения.')],[tx('Валюты'),tx('Каждый счёт ведётся в своей валюте. Суммы разных валют не складываются.')],[tx('Архив'),tx('В архив можно убрать счёт с нулевым остатком и без незавершённых заявок. История сохраняется, счёт можно восстановить.')]],
  ledger:[[tx('Что вносить'),tx('Записывайте только фактически совершённые операции. Для расхода без заявки основание — от 10 символов.')],[tx('Период'),tx('Выберите месяц или диапазон дат и нажмите «Применить». Панель раскрывается в потоке страницы и сдвигает таблицу, ничего не перекрывая. Esc закрывает панель.')],[tx('Сторно'),tx('Ошибка исправляется сторно: оно отменяет влияние операции, история остаётся в журнале.')],['CSV',tx('Выгрузка CSV содержит полный реестр во всех валютах.')]],
- requests:[[tx('Отображение'),tx('Если заявок до четырёх — карточки, с пятой — таблица со страницами.')],[tx('Основной список и архив'),tx('На согласовании, на доработке и утверждённые неоплаченные заявки остаются в основном списке. Оплаченные сразу переходят в архив.')],[tx('Этапы согласования'),tx('Заявитель → расчётный бухгалтер (реквизиты и комплектность) → финансовый директор (бюджет и дата) → директор по политике статьи → оплата. Политика фиксируется при отправке заявки.')],[tx('Форма заявки'),tx('Одно окно: компания, канал оплаты, валюта, счёт, статья, сумма, контрагент, назначение, приоритет и дата, ниже — три блока вложений. «Сохранить черновик» сохраняет заявку без отправки, «Отправить на согласование» сохраняет, загружает файлы и отправляет. Карточка «Бюджет статьи» показывает лимит, использовано, резерв, доступно и остаток после заявки по выбранной статье.')],[tx('Документы'),tx('Черновик сохраняется без файлов. Индент обязателен при отправке всегда; для банка нужен также договор или счёт, для кассы остальные документы — при наличии. PDF, PNG, JPEG, DOCX или XLSX до 10 МБ. Изменение документов после отправки с причиной начинает согласование заново; прежние версии остаются в истории.')],[tx('Если файл не загрузился'),tx('Черновик и уже загруженные файлы сохраняются. Исправьте форму и нажмите кнопку ещё раз: сохранятся текущие поля, загрузятся только недостающие файлы, вторая заявка не создаётся. Если заявка уже отправлена, дальнейшие изменения — в её карточке с указанием причины.')],[tx('Срок оплаты'),tx('Обычная заявка — через 7 рабочих дней, высокий приоритет — через 3 рабочих дня, срочная — сегодня, включая выходные. Для обычного и высокого приоритета праздники и выходные берутся из календаря холдинга.')],[tx('Возврат и закрытие'),tx('«Вернуть на доработку» — автор исправляет ту же заявку и отправляет снова. «Закрыть без оплаты» безвозвратно удаляет заявку, все её файлы и историю. Восстановление невозможно. Оба действия требуют комментария; удаление — дополнительного подтверждения. Автор, редактор и согласующие заявку не согласуют и не оплачивают.')]],
+ requests:[[tx('Фильтр по сумме'),tx(requestAmountTip)],[tx('Отображение'),tx('Если заявок до четырёх — карточки, с пятой — таблица со страницами.')],[tx('Основной список и архив'),tx('На согласовании, на доработке и утверждённые неоплаченные заявки остаются в основном списке. Оплаченные сразу переходят в архив.')],[tx('Этапы согласования'),tx('Заявитель → расчётный бухгалтер (реквизиты и комплектность) → финансовый директор (бюджет и дата) → директор по политике статьи → оплата. Политика фиксируется при отправке заявки.')],[tx('Форма заявки'),tx('Одно окно: компания, канал оплаты, валюта, счёт, статья, сумма, контрагент, назначение, приоритет и дата, ниже — три блока вложений. «Сохранить черновик» сохраняет заявку без отправки, «Отправить на согласование» сохраняет, загружает файлы и отправляет. Карточка «Бюджет статьи» показывает лимит, использовано, резерв, доступно и остаток после заявки по выбранной статье.')],[tx('Документы'),tx('Черновик сохраняется без файлов. Индент обязателен при отправке всегда; для банка нужен также договор или счёт, для кассы остальные документы — при наличии. PDF, PNG, JPEG, DOCX или XLSX до 10 МБ. Изменение документов после отправки с причиной начинает согласование заново; прежние версии остаются в истории.')],[tx('Если файл не загрузился'),tx('Черновик и уже загруженные файлы сохраняются. Исправьте форму и нажмите кнопку ещё раз: сохранятся текущие поля, загрузятся только недостающие файлы, вторая заявка не создаётся. Если заявка уже отправлена, дальнейшие изменения — в её карточке с указанием причины.')],[tx('Срок оплаты'),tx('Обычная заявка — через 7 рабочих дней, высокий приоритет — через 3 рабочих дня, срочная — сегодня, включая выходные. Для обычного и высокого приоритета праздники и выходные берутся из календаря холдинга.')],[tx('Возврат и закрытие'),tx('«Вернуть на доработку» — автор исправляет ту же заявку и отправляет снова. «Закрыть без оплаты» безвозвратно удаляет заявку, все её файлы и историю. Восстановление невозможно. Оба действия требуют комментария; удаление — дополнительного подтверждения. Автор, редактор и согласующие заявку не согласуют и не оплачивают.')]],
  calendar:[[tx('Сценарии'),tx(dash.value?.scenario_note||N_('Сценарий «Все заявки» добавляет к утверждённым оплатам заявки на согласовании.'))],[tx('Как считается прогноз'),tx(dash.value?.note||N_('Прогноз на конец дня: текущие остатки + ожидаемые поступления − утверждённые неоплаченные заявки.'))],[tx('Сортировка'),tx('Порядок по дате переключается кнопкой в заголовке столбца «Дата» или списком в панели.')]],
  budgets:[[tx('Лимит и резерв'),tx('«Оплачено» — фактические платежи месяца. «Резерв» — утверждённые, но ещё не оплаченные заявки. Остаток = лимит − оплачено − резерв.')],[tx('Контроль превышения'),tx('«Разрешать превышение с обоснованием» — заявку сверх лимита можно согласовать с обоснованием. «Запрещать превышение» — сервер блокирует заявку сверх лимита.')],[tx('Группы затрат'),tx('Группа (постоянные, переменные, прочие) относится к статье во всех месяцах и валютах. Она не связана с видами деятельности Cash Flow.')]],
  import:[[tx('Как заполнить файл'),tx('В шаблоне указывайте названия счетов и статей точно как в справочниках. Тип: Поступление, Выплата или Перевод. Дата: ГГГГ-ММ-ДД. Сумма: с точкой. Документ: уникальный номер на счёте. Для выплаты укажите основание в комментарии (от 10 символов). В Excel данные должны быть на первом листе.')],[tx('Проверка'),tx('Файл сначала проверяется. Если есть ошибки, операции не записываются, а строки с проблемами показываются. Импорт применяет те же проверки, что и ручной ввод.')]],
@@ -266,7 +268,7 @@ const historicalCalendar=computed(()=>Boolean(chosenCalendarMonth.value && chose
 const budgetRows=computed(()=>rows.value.filter(r=>!budgetGroup.value||r.cost_group===budgetGroup.value));
 const sortedForecast=computed(()=>calendarOrder.value==='desc'?[...forecastRows.value].reverse():forecastRows.value);
 const amountFields=['amount','opening','limit','spent','reserved','remaining','balance'];
-const dateFrom=ref(''),dateTo=ref(''),listPage=ref(1),listTotal=ref(0),requestStatus=ref(''),requestArchive=ref('active'),accountList=ref('active'),showDeletedOperations=ref(false),expandedRequest=ref(null);
+const dateFrom=ref(''),dateTo=ref(''),listPage=ref(1),listTotal=ref(0),requestStatus=ref(''),requestAmount=ref(''),requestArchive=ref('active'),accountList=ref('active'),showDeletedOperations=ref(false),expandedRequest=ref(null);
 const showArchive=computed(()=>accountList.value==='archive');
 const visibleRows=computed(()=>{
  if(['ledger','requests'].includes(page.value))return rows.value;
@@ -314,7 +316,13 @@ function archiveAccount(a){if(['transit','block'].includes(a.kind))return;open(a
 
 let listRequestId=0,reportRequestId=0,loadRequestId=0;
 const moreRequestsBusy=ref(false),moreRequestsError=ref(''),requestListKey=ref('');
-const requestsKey=()=>JSON.stringify([companyId.value,page.value,currency.value,search.value,dateFrom.value,dateTo.value,requestArchive.value,requestStatus.value]);
+// A single digit leaves the current list intact. A decimal separator selects exact amounts.
+const amountQuery=computed(()=>{
+ const value=requestAmount.value;
+ if(/^\d$/.test(value))return '';
+ return /^\d+\.$/.test(value)?value+'0':value;
+});
+const requestsKey=()=>JSON.stringify([companyId.value,page.value,currency.value,search.value,dateFrom.value,dateTo.value,requestArchive.value,requestStatus.value,amountQuery.value]);
 const moreRequestsAvailable=computed(()=>page.value==='requests'&&listPage.value<listPages.value);
 const requestScrollDisabled=computed(()=>busy.value||moreRequestsBusy.value||!!cardId.value||!!editor.value||!!modal.value||requestListKey.value!==requestsKey());
 function selectRequestArchive(tab){
@@ -328,9 +336,21 @@ function applyRequestStatus(){
  listPage.value=1;
  return load();
 }
-function requestListParams(number){
- const p=new URLSearchParams({paginated:'true',page:String(number),page_size:'15',currency:currency.value,q:search.value,archive:requestArchive.value});
- if(dateFrom.value)p.set('date_from',dateFrom.value);if(dateTo.value)p.set('date_to',dateTo.value);if(requestStatus.value)p.set('state',requestStatus.value);return p;
+function setRequestAmount(value){
+ const before=amountQuery.value;
+ requestAmount.value=value;
+ if(amountQuery.value!==before)queueSearch();
+}
+function listParams(number){
+ const p=new URLSearchParams({paginated:'true',page:String(number),page_size:String(listPageSize.value),currency:currency.value,q:search.value});
+ if(dateFrom.value)p.set('date_from',dateFrom.value);
+ if(dateTo.value)p.set('date_to',dateTo.value);
+ if(page.value==='requests'){
+  p.set('archive',requestArchive.value);
+  if(requestStatus.value)p.set('state',requestStatus.value);
+  if(amountQuery.value)p.set(/^\d+$/.test(amountQuery.value)?'amount_digits':'amount',amountQuery.value);
+ }else if(showDeletedOperations.value)p.set('include_deleted','true');
+ return p;
 }
 async function loadMoreRequests(){
  if(requestScrollDisabled.value||!moreRequestsAvailable.value)return;
@@ -338,7 +358,7 @@ async function loadMoreRequests(){
  const current=()=>id===listRequestId&&epoch===companyEpoch&&key===requestsKey()&&companyReady.value&&!!user.value;
  moreRequestsBusy.value=true;moreRequestsError.value='';
  try{
-  const data=await api(`/api/requests?${requestListParams(number)}`);
+  const data=await api(`/api/requests?${listParams(number)}`);
   if(!current())return;
   const known=new Set(rows.value.map(r=>r.id));
   rows.value=[...rows.value,...data.items.filter(r=>{if(known.has(r.id))return false;known.add(r.id);return true;})];
@@ -356,7 +376,7 @@ const unreconciledAccountCount=a=>Number(boot.value.accounts.find(item=>String(i
 const unreconciledWaitingCount=a=>Math.min(Math.max(unreconciledAccountCount(a)-1,0),Number(boot.value.accounts.find(item=>String(item.id)===String(a.id))?.unreconciled_earlier_only || 0));
 const modalFields=computed(()=>{const fields=modal.value?.fields||[];if(fields.some(f=>f.key==='action'))return fields.filter(f=>f.key!=='date'||form.value.action==='reschedule');if(!fields.some(f=>f.key==='to_account_id'))return fields;return fields.filter(f=>f.key==='to_account_id'?form.value.kind==='transfer':f.key==='category_id'?form.value.kind!=='transfer':true)});
 const categoryHint=computed(()=>{if(!modal.value?.fields.some(f=>f.key==='to_account_id')||form.value.kind==='transfer')return '';const c=boot.value.categories.find(c=>c.id===Number(form.value.category_id));return c&&c.type!==(form.value.kind==='in'?'income':'outcome')?tx('Проверьте статью: её тип не совпадает с направлением операции. Если это возврат, укажите пояснение в комментарии.'):''});
-async function switchCurrency(value){currency.value=value;search.value='';listPage.value=1;await load()}
+async function switchCurrency(value){currency.value=value;search.value='';requestAmount.value='';listPage.value=1;await load()}
 const subtitles={report:N_('Управленческая форма по прямому методу · структура IAS 7.'),calendar:N_('Поступления, выплаты и прогноз остатка по дням.'),import:N_('Загрузка операций из CSV или Excel.'),departments:N_('Создание и изменение отделов компании на русском и узбекском.'),categories:N_('Статьи движения денег и виды деятельности.'),approval:N_('Политика директора по статьям и календарь рабочих дней.'),users:N_('Учётные записи холдинга, назначения в компаниях, ВрИО, архив и журнал доступа.'),audit:N_('Кто, когда и что делал в системе.'),profile:N_('Ваши данные, пароль и Telegram.')};
 const pageSubtitle=computed(()=>page.value==='report'&&cashFlowBasis.value==='osv'?N_('Отчёт по банковской ОСВ 5110 и выбранному образцу.'):subtitles[page.value]);
 const priorities={normal:N_('Обычный'),high:N_('Высокий'),urgent:N_('Срочный')};
@@ -370,7 +390,8 @@ const editor=ref(null),cardId=ref(null);
 watch(()=>[page.value,modal.value,editor.value,documents.value,companyId.value,!!user.value],clearFieldFeedback);
 // Выход, истёкшая сессия или смена компании закрывают форму и карточку заявки.
 watch(()=>!!user.value&&companyReady.value,on=>{if(!on){editor.value=null;cardId.value=null}});
-function openRequest(r){if(canNavigate('requests')&&has('requests-view'))cardId.value=r.id}
+const canOpenRequest=()=>canNavigate('requests')&&has('requests-view');
+function openRequest(r){if(canOpenRequest())cardId.value=r.id}
 async function editorSaved(r){editor.value=null;cardId.value=null;flash(r.resent?N_('Изменения сохранены: заявка {number} снова на согласовании.'):r.submitted?N_('Заявка {number} отправлена на согласование.'):N_('Черновик {number} сохранён.'),{number:r.number});await load()}
 function editorClosed(){const back=editor.value?.request;editor.value=null;if(back)cardId.value=back.id;load()}
 function editorOpenCard(id){editor.value=null;cardId.value=id;load()}
@@ -395,7 +416,25 @@ function flash(text,params=null){notice.value=text;noticeParams.value=params;set
 async function bootstrap(){const epoch=companyEpoch,company=companyId.value,data=await api('/api/bootstrap');if(epoch!==companyEpoch||company!==companyId.value)throw new DOMException(N_('Компания изменена'),'AbortError');boot.value=data;bootstrapLocalDay.value=localBusinessDay();user.value=boot.value.user;csrf.value=boot.value.csrf;month.value=month.value.match(/^\d{4}-\d{2}$/)?month.value:boot.value.today.slice(0,7);if(!validReportDate(reportAsOf.value,year.value,boot.value.today)){const cutOff=reportDateForYear(year.value,boot.value.today);if(!cutOff)year.value=Number(boot.value.today.slice(0,4));reportAsOf.value=cutOff||boot.value.today}}
 async function changeReportYear(value){const cutOff=reportDateForYear(value,boot.value.today);if(!cutOff){flash(N_('Будущий год недоступен: дата факта не может быть позже сегодня.'));return}year.value=Number(value);reportAsOf.value=cutOff;reportSelection.value=normalizeReportSelection({...reportSelection.value,year:year.value});await load()}
 async function changeReportDate(value){if(!validReportDate(value,year.value,boot.value.today)){flash(N_('Дата отчёта должна быть в выбранном году и не позже сегодня.'));return}reportAsOf.value=value;await load()}
-async function enter(){companyId.value=null;companyReady.value=false;if(user.value?.must_change_password)return;const data=await api('/api/companies');boot.value={accounts:[],categories:[],...data};user.value=data.user;csrf.value=data.csrf;}
+async function enter(){
+ companyId.value=null;companyReady.value=false;if(user.value?.must_change_password)return;
+ const data=await api('/api/companies');boot.value={accounts:[],categories:[],...data};user.value=data.user;csrf.value=data.csrf;
+ // The hash survives the login form. Only the signed-in user's company list can resolve it.
+ if(location.hash.startsWith(requestLinkPrefix))await followRequestLink();
+}
+function followRequestLink(){
+ const hash=location.hash,params=new URLSearchParams(hash.slice(requestLinkPrefix.length));
+ const code=params.get('company'),rawId=params.get('request_id'),id=Number(rawId);
+ const target=selectableCompanies.value.find(c=>c.code===code&&c.active!==false);
+ const blocked=saving.value||modal.value||documents.value||editor.value||cardId.value||reportEditing.value||
+  showRelease.value||preview.value||(companyReady.value?(busy.value||pendingCalls.size):showCompanyControls.value);
+ if(blocked||!target||params.size!==2||!Number.isSafeInteger(id)||id<=0||String(id)!==rawId){
+  history.replaceState(history.state,'','#'+page.value);
+  error.value=blocked?N_('Завершите текущую работу и снова откройте ссылку на заявку.'):N_('Заявка по этой ссылке недоступна.');
+  return;
+ }
+ return selectCompany(target.id,{hash,code,id});
+}
 function leaveSuspendedCompany(id){
  const companies=boot.value.companies.map(c=>c.id===id?{...c,active:false}:c);
  cancelPending();clearWorkspace();busy.value=false;
@@ -424,20 +463,35 @@ function companyAvailabilityChanged(company){
  if(company.active===false&&companyId.value===company.id)leaveSuspendedCompany(company.id);
 }
 async function refreshCompanyChoices(){try{const data=await api('/api/companies');boot.value={...boot.value,companies:data.companies};}catch(e){error.value=e.message;}}
-async function selectCompany(id){
+async function selectCompany(id,link=null){
  if(selectableCompanies.value.find(c=>c.id===Number(id))?.active===false){error.value=N_('Компания отключена. Обратитесь к администратору.');return;}
  if(saving.value||modal.value||documents.value||editor.value||cardId.value){flash(N_('Закройте текущую форму перед сменой компании.'));return}
  cancelPending();clearTimeout(searchTimer);
  const selectionEpoch=companyEpoch;
  companyReady.value=false;companyId.value=Number(id);reportSelection.value=null;busy.value=true;error.value='';notice.value='';
  rows.value=[];dash.value=null;report.value=null;preview.value=null;expandedRequest.value=null;cashFlowBasis.value='operations';
- search.value='';dateFrom.value='';dateTo.value='';requestStatus.value='';requestArchive.value='active';listPage.value=1;listTotal.value=0;accountList.value='active';showDeletedOperations.value=false;planMappings.value={};helpOpen.value=false;menuOpen.value=false;
+ search.value='';requestAmount.value='';dateFrom.value='';dateTo.value='';requestStatus.value='';requestArchive.value='active';listPage.value=1;listTotal.value=0;accountList.value='active';showDeletedOperations.value=false;planMappings.value={};helpOpen.value=false;menuOpen.value=false;
  boot.value={...boot.value,accounts:[],categories:[],counterparties:[]};
  try{
   await bootstrap();if(selectionEpoch!==companyEpoch||companyId.value!==Number(id)||!user.value)return;
+  if(link){
+   if(location.hash!==link.hash){companyId.value=null;return;}
+   history.replaceState(history.state,'','#requests');
+   if(company.value?.code!==link.code||company.value.active===false||!canOpenRequest()){
+    companyId.value=null;error.value=N_('Заявка по этой ссылке недоступна.');return;
+   }
+   page.value='requests';
+  }
   if(!nav.value.some(n=>n[0]===page.value))page.value=nav.value[0][0];
-  companyReady.value=true;await load();
- }catch(e){if(selectionEpoch===companyEpoch&&e.name!=='AbortError')error.value=e.message}finally{if(selectionEpoch===companyEpoch)busy.value=false}
+  companyReady.value=true;
+  if(link)openRequest(link);
+  await load();
+ }catch(e){
+  if(selectionEpoch===companyEpoch&&e.name!=='AbortError'){
+   if(link&&location.hash===link.hash)history.replaceState(history.state,'','#requests');
+   error.value=e.message;
+  }
+ }finally{if(selectionEpoch===companyEpoch)busy.value=false}
 }
 function chooseCompany(){if(busy.value)return;if(modal.value||documents.value||editor.value||cardId.value||saving.value||reportEditing.value){flash(N_('Закройте текущую форму перед сменой компании.'));return}cancelPending();busy.value=true;companyReady.value=false;companyId.value=null;enter().catch(e=>{if(e.name!=='AbortError')error.value=e.message}).finally(()=>busy.value=false)}
 async function chooseRecentLogin(username){login.value.username=username;login.value.password='';error.value='';await nextTick();passwordInput.value?.focus()}
@@ -459,9 +513,9 @@ async function signIn(event){
  }catch(e){error.value=e.message}finally{busy.value=false}
 }
 async function logout(){cancelPending();clearWorkspace();user.value=null;busy.value=true;try{await post('/api/logout')}finally{endSession()}}
-async function goWith(name,opts={}){if(!canNavigate(name))return;menuOpen.value=false;helpOpen.value=false;reportEditing.value=false;page.value=name;location.hash=name;search.value='';dateFrom.value=opts.from||'';dateTo.value=opts.to||'';requestStatus.value=opts.status||'';requestArchive.value=opts.status==='paid'?'archived':'active';listPage.value=1;expandedRequest.value=null;rows.value=[];await load()}
+async function goWith(name,opts={}){if(!canNavigate(name))return;menuOpen.value=false;helpOpen.value=false;reportEditing.value=false;page.value=name;location.hash=name;search.value='';requestAmount.value='';dateFrom.value=opts.from||'';dateTo.value=opts.to||'';requestStatus.value=opts.status||'';requestArchive.value=opts.status==='paid'?'archived':'active';listPage.value=1;expandedRequest.value=null;rows.value=[];await load()}
 const canDecide=r=>canDecideRequest(r);
-async function go(name){if(!canNavigate(name))return;menuOpen.value=false;helpOpen.value=false;reportEditing.value=false;page.value=name;location.hash=name;search.value='';dateFrom.value='';dateTo.value='';requestStatus.value='';requestArchive.value='active';listPage.value=1;expandedRequest.value=null;rows.value=[];await load()}
+async function go(name){if(!canNavigate(name))return;menuOpen.value=false;helpOpen.value=false;reportEditing.value=false;page.value=name;location.hash=name;search.value='';requestAmount.value='';dateFrom.value='';dateTo.value='';requestStatus.value='';requestArchive.value='active';listPage.value=1;expandedRequest.value=null;rows.value=[];await load()}
 async function openStatementCashFlow(data){
  if(!canNavigate('report'))return;
  const context=statementCashFlowContext(data,boot.value.today);
@@ -480,7 +534,14 @@ async function load(options={}){clearTimeout(searchTimer);searchTimer=null;if(!c
  if(page.value==='home')homeRefresh.value++;
  if(requestedPage==='calendar'){const horizon=days.value, selected=calendarMonth.value;const data=await api(`/api/dashboard?currency=${requestedCurrency}&days=${horizon}${selected?'&month='+encodeURIComponent(selected):''}`);if(current()&&days.value===horizon&&calendarMonth.value===selected)dash.value=data;}
  if(requestedPage==='accounts'){const archived=showArchive.value,data=await api('/api/accounts?archived='+archived+'&include_statement_balance=true');if(current()&&showArchive.value===archived)rows.value=data;}
- if(['ledger','requests'].includes(requestedPage)){const requestId=++listRequestId;const params=new URLSearchParams({paginated:'true',page:String(listPage.value),page_size:String(listPageSize.value),currency:requestedCurrency,q:search.value});if(dateFrom.value)params.set('date_from',dateFrom.value);if(dateTo.value)params.set('date_to',dateTo.value);if(requestedPage==='ledger'&&showDeletedOperations.value)params.set('include_deleted','true');if(requestedPage==='requests')params.set('archive',requestArchive.value);if(requestedPage==='requests'&&requestStatus.value)params.set('state',requestStatus.value);const data=await api(`/api/${requestedPage}?${params}`);if(current()&&requestId===listRequestId){rows.value=data.items;listTotal.value=data.total;if(requestedPage==='requests')requestListKey.value=key;}}
+ if(['ledger','requests'].includes(requestedPage)){
+  const requestId=++listRequestId;
+  const data=await api(`/api/${requestedPage}?${listParams(listPage.value)}`);
+  if(current()&&requestId===listRequestId){
+   rows.value=data.items;listTotal.value=data.total;
+   if(requestedPage==='requests')requestListKey.value=key;
+  }
+ }
  if(!current())return;
  if(requestedPage==='budgets'){const selectedMonth=month.value,data=await api(`/api/budgets?currency=${requestedCurrency}&month=${selectedMonth}`);if(current()&&month.value===selectedMonth)rows.value=data;}
  if(!current())return;
@@ -493,7 +554,13 @@ async function load(options={}){clearTimeout(searchTimer);searchTimer=null;if(!c
  if(page.value==='profile')await loadTelegram();
 
 
- }catch(e){if(current()&&e.name!=='AbortError')error.value=e.message}finally{if(current())busy.value=false}}
+ }catch(e){
+  if(current()&&e.name!=='AbortError'){
+   error.value=e.message;
+   if(requestedPage==='requests'&&key!==requestListKey.value){rows.value=[];listTotal.value=0;requestListKey.value='';}
+  }
+ }finally{if(current())busy.value=false}
+}
 async function bankStatementsChanged(change){
  const epoch=companyEpoch,company=companyId.value;
  const current=()=>epoch===companyEpoch&&companyId.value===company&&companyReady.value&&!!user.value;
@@ -649,7 +716,17 @@ async function commitPlan(){busy.value=true;error.value='';try{const r=await pos
 async function docs(r){try{documents.value={ledger:r,rows:await api(`/api/documents?ledger_id=${r.id}`)}}catch(e){error.value=e.message}}
 async function attach(event){const file=event.target.files[0];if(!file)return;saving.value=true;try{await api(`/api/ledger/${documents.value.ledger.id}/document`,{method:'POST',headers:{'Content-Type':'application/octet-stream','X-Filename':encodeURIComponent(file.name)},body:file});documents.value=null;flash(N_('Документ приложен.'))}catch(e){error.value=e.message}finally{saving.value=false;event.target.value=''}}
 async function reserve(amount){open(N_('Минимальный резерв'),[field('amount',N_('Сумма резерва'),'number',{min:0})],{amount:typeof amount==='string'?amount:dash.value?.reserve||'0'},d=>post('/api/reserve',{amount:String(d.amount),currency:currency.value}))}
-window.addEventListener('hashchange',()=>{const target=location.hash.slice(1);if(user.value&&companyReady.value&&target!==page.value&&nav.value.some(n=>n[0]===target)){page.value=target;load()}});
+function onHashChange(){
+ if(!user.value||user.value.must_change_password)return;
+ if(location.hash.startsWith(requestLinkPrefix)){
+  if(boot.value.companies.length)followRequestLink();
+  return;
+ }
+ const target=location.hash.slice(1);
+ if(companyReady.value&&target!==page.value&&canNavigate(target)){page.value=target;load()}
+}
+window.addEventListener('hashchange',onHashChange);
+onUnmounted(()=>window.removeEventListener?.('hashchange',onHashChange));
 onMounted(async()=>{const epoch=companyEpoch;try{const r=await api('/api/me');if(epoch!==companyEpoch)return;clearWorkspace();user.value=r.user;csrf.value=r.csrf;await enter()}catch{if(epoch===companyEpoch)endSession()}});
 </script>
 
@@ -807,7 +884,15 @@ onMounted(async()=>{const epoch=companyEpoch;try{const r=await api('/api/me');if
      <div class="seg" role="group" :aria-label="tx('Список заявок')"><button :class="{on:requestArchive==='active'}" @click="selectRequestArchive('active')">{{tx('Основной список')}}</button><button :class="{on:requestArchive==='archived'}" @click="selectRequestArchive('archived')">{{tx('Архив заявок')}}</button></div>
      <p class="sub">{{tx('На согласовании, на доработке и утверждённые неоплаченные заявки остаются в основном списке. Оплаченные сразу переходят в архив.')}}</p>
      <p class="sub">{{tx('Сначала ранние сроки оплаты: просроченные, затем сегодняшние и ближайшие.')}}</p>
-     <PeriodFilter :key="page" :date-from="dateFrom" :date-to="dateTo" @apply="applyPeriod"><select :aria-label="tx('Статус заявки')" v-model="requestStatus" @change="applyRequestStatus"><option value="">{{tx('Статус: все')}}</option><option v-for="(label,key) in requestStatuses" :key="key" :value="key">{{tx(label)}}</option></select><label class="search"><AppIcon name="search"/><input v-model="search" @input="queueSearch" :placeholder="tx('Номер заявки, контрагент или назначение')" :aria-label="tx('Поиск заявки')"></label><div class="grow actions"><button v-if="has('request')" @click="requestForm()"><AppIcon name="plus"/> {{tx('Создать заявку')}}</button></div></PeriodFilter>
+     <PeriodFilter :key="page" :date-from="dateFrom" :date-to="dateTo" @apply="applyPeriod">
+      <select :aria-label="tx('Статус заявки')" v-model="requestStatus" @change="applyRequestStatus"><option value="">{{tx('Статус: все')}}</option><option v-for="(label,key) in requestStatuses" :key="key" :value="key">{{tx(label)}}</option></select>
+      <label class="search"><AppIcon name="search"/><input v-model="search" @input="queueSearch" :placeholder="tx('Номер, контрагент или назначение')" :aria-label="tx('Поиск заявки')"></label>
+      <div class="request-amount">
+       <MoneyInput :model-value="requestAmount" @update:model-value="setRequestAmount" :placeholder="tx('Сумма, {currency}',{currency})" :aria-label="tx('Сумма заявки, {currency}',{currency})" :title="tx(requestAmountTip)" />
+       <button v-if="requestAmount" type="button" class="ghost icon-btn" :aria-label="tx('Очистить сумму')" @click="setRequestAmount('')"><AppIcon name="x"/></button>
+      </div>
+      <div class="grow actions"><button v-if="has('request')" @click="requestForm()"><AppIcon name="plus"/> {{tx('Создать заявку')}}</button></div>
+     </PeriodFilter>
      <PaymentAccountMove :api="api" :accounts="boot.accounts" :rows="rows" :money="money" @changed="load"/>
      <StatementPaidRequests v-if="companyId" :key="`statement-paid-${companyId}`" :api="api" :company-id="companyId" :can-view="canNavigate('ledger')&&(has('pay_bank')||has('write'))" :can-move="canMoveOperations" @changed="bankStatementsChanged" @open-operations-move="openStuckMove"/>
      <p class="sumline"><span>{{tx('Найдено')}} <b>{{listTotal}}</b></span><span>{{listTotal<=4?tx('До 4 заявок — карточки'):tx('Следующие заявки загружаются при прокрутке')}}</span></p>
@@ -824,7 +909,7 @@ onMounted(async()=>{const epoch=companyEpoch;try{const r=await api('/api/me');if
      <div v-if="listTotal>4" class="table-card rsp-wrap"><table class="rsp"><thead><tr><th>{{tx('Заявка')}}</th><th class="num">{{tx('Сумма')}}</th><th>{{tx('Оплатить до')}}</th><th>{{tx('Этапы')}}</th><th>{{tx('Статус')}}</th><th></th></tr></thead><tbody><template v-for="r in visibleRows" :key="r.id">
       <tr :class="{backdated: isBackdated(r)}" :title="isBackdated(r)?tx(BACKDATED_HINT):null"><td :data-l="tx('Заявка')"><b class="nowrap">{{r.number}}</b>&nbsp;· {{r.counterparty}}<small>{{r.account}}</small><small v-if="r.cash_funding?.mode==='batch'">{{tx('Пополнение кассы для группы заявок')}}</small></td><td class="num" :data-l="tx('Сумма')"><b>{{money(r.status==='paid' && r.installment?.original || r.amount)}}</b> {{r.currency}}<small v-if="r.installment?.original">{{tx('Оплачено {paid} из {total}',{paid:money(r.installment.paid),total:money(r.installment.original)})}}</small></td><td :data-l="tx('Оплатить до')">{{r.date}}</td><td :data-l="tx('Этапы')"><span class="mini"><template v-for="(s,i) in trkSteps(r)" :key="i"><i v-if="i"></i><u :class="s.c" :title="s.l">{{[tx('З'),tx('П'),tx('Ф'),tx('Д'),tx('О')][i]}}</u></template></span></td><td :data-l="tx('Статус')"><span class="pill" :class="statusClass(r)">{{stageLabel(r)}}</span></td><td data-l=""><div class="actions"><button class="secondary tiny" @click="openRequest(r)">{{tx('Открыть')}}</button><button v-if="canPayRequest(r)" class="tiny" @click="transaction(r)">{{tx('Факт оплаты')}}</button><button v-else-if="r.pay_wait&&(r.actions||[]).includes('pay_wait')" class="tiny" disabled :title="tx('Дату оплаты назначил согласующий. Перенести её может финансовый директор или директор.')">{{tx('Можно оплатить с {date}',{date:r.pay_wait.split('-').reverse().join('.')})}}</button></div></td></tr>
      </template></tbody></table></div>
-     <section v-if="!visibleRows.length&&!busy" class="empty card"><b>{{tx('Заявок не найдено')}}</b><br>{{tx('Измените период, статус или поисковый запрос.')}}</section>
+     <section v-if="!visibleRows.length&&!busy&&!error" class="empty card"><b>{{tx('Заявок не найдено')}}</b><br>{{tx('Измените период, статус, поисковый запрос или сумму.')}}</section>
     </template>
     <RequestLoadMore v-if="page==='requests'&&listTotal>0" :loaded="rows.length" :total="listTotal" :has-more="moreRequestsAvailable" :disabled="requestScrollDisabled" :error="moreRequestsError" @more="loadMoreRequests" />
     <div v-if="page==='ledger'&&listPages>1" class="pagination"><span>{{tx('Найдено: {total} · Страница {page} из {pages}',{total:listTotal,page:listPage,pages:listPages})}}</span><div class="actions"><button class="secondary tiny" :disabled="listPage<=1||busy" @click="changeListPage(listPage-1)">← {{tx('Назад')}}</button><button class="secondary tiny" :disabled="listPage>=listPages||busy" @click="changeListPage(listPage+1)">{{tx('Далее')}} →</button></div></div>

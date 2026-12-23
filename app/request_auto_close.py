@@ -109,6 +109,11 @@ def _pair(s, req, account):
     if len(found) != 1:
         return None
     line, batch = found[0]
+    from .bank_statement_features import early_link_enabled
+    # Earlier facts need document review; a same-day order is unknown.
+    if early_link_enabled(account.company_id) and line.date <= local_date(req.approved_at):
+        return None
+
     if line.uncertain or line.occurrence != 1 or line.date < local_date(req.created_at):
         return None
     if not (batch.source_ready and batch.balance_matches and batch.declared_totals_match is True

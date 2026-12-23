@@ -1,11 +1,12 @@
 import io
+import re
 import unittest
 import zipfile
 from datetime import date, datetime
 from unittest.mock import patch
 
 from openpyxl import Workbook
-from openpyxl.utils.datetime import CALENDAR_MAC_1904
+from openpyxl.utils.datetime import CALENDAR_MAC_1904, to_excel
 
 from app.bank_period_parser import parse_period_statement
 from app.bank_statement_parser import StatementParseError, parse_bank_statement
@@ -34,6 +35,21 @@ def raw(book):
     return content.getvalue()
 
 
+def numeric_export(book, **numbers):
+    """Write literal Excel numeric payloads that openpyxl would canonicalize on save."""
+    content = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(raw(book))) as source, zipfile.ZipFile(content, 'w') as target:
+        for name in source.namelist():
+            data = source.read(name)
+            if name == 'xl/worksheets/sheet1.xml':
+                for address, literal in numbers.items():
+                    pattern = rb'(<c r="' + address.encode() + rb'"[^>]* t="n"><v>)[^<]+'
+                    data, count = re.subn(pattern, lambda m: m[1] + literal.encode(), data)
+                    assert count == 1, address
+            target.writestr(name, data)
+    return content.getvalue()
+
+
 def daily_workbook():
     book = Workbook()
     sheet = book.active
@@ -57,6 +73,41 @@ def daily_workbook():
 
 
 class PeriodParserTests(unittest.TestCase):
+    def test_excel_decimal_and_exponent_notation_preserve_the_statement_exactly(self):
+        for epoch in (None, CALENDAR_MAC_1904):
+            book = workbook()
+            if epoch:
+                book.epoch = epoch
+            book.active['F7'] = 123456789
+            day = int(to_excel(book.active['A6'].value, book.epoch))
+            source = numeric_export(book, A6=f'{day}.0', A7=f'{day+1}.000', B7='77.0', F7='1.23456789E8')
+            expected = parse_period_statement(raw(book))
+            self.assertEqual(parse_period_statement(source), expected)
+            source = numeric_export(book, A6=f'{day}0E-1', B7='7.7E+1', F7='123456789.0')
+            self.assertEqual(parse_period_statement(source), expected)
+
+    def test_no_rounding_dates_or_identifiers_and_no_cell_content_in_errors(self):
+        for value in ('46000.25', '9999999.0', '0.0', '45600.00000000000001', '1E999', 'NaN'):
+            with self.subTest(value=value), self.assertRaisesRegex(StatementParseError, r'Строка 6 .*A6.*ДД.ММ.ГГГГ'):
+                parse_period_statement(numeric_export(workbook(), A6=value))
+        for value in ('31.04.2025', 'private-field', None):
+            book = workbook()
+            book.active['A7'] = value
+            with self.assertRaisesRegex(StatementParseError, r'Строка 7 .*A7.*ДД.ММ.ГГГГ') as exc:
+                parse_period_statement(raw(book))
+            self.assertNotIn(str(value), str(exc.exception))
+        for value in ('33.01', '3.3301e1', '1.0e15', '1234567890123456.0', '1e-99', '1e999', 'NaN'):
+            with self.subTest(value=value), self.assertRaises(StatementParseError):
+                parse_period_statement(numeric_export(workbook(), B7=value))
+
+    def test_daily_booking_time_is_allowed_only_in_the_booking_column(self):
+        book = daily_workbook()
+        day = int(to_excel(book.active['B9'].value))
+        result = parse_period_statement(numeric_export(book, A9=f'{day}.5', B9=f'{day}.0'))
+        self.assertEqual(result['rows'][0]['date'], '2025-04-02')
+        with self.assertRaisesRegex(StatementParseError, r'Строка 9 .*B9.*ДД.ММ.ГГГГ'):
+            parse_period_statement(numeric_export(book, B9=f'{day}.5'))
+
     def test_operational_date_and_multiline_payment(self):
         for epoch in (None, CALENDAR_MAC_1904):
             book = daily_workbook()

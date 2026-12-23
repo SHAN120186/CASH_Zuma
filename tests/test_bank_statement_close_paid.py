@@ -1,4 +1,4 @@
-"""2.41.0 «Закрыть оплаченные по выпискам»: every confirmed statement of the company at once.
+﻿"""2.41.0 «Закрыть оплаченные по выпискам»: every confirmed statement of the company at once.
 
 All data are synthetic. Links keep the ledger unchanged; a payment by a statement
 line is the first and only expense of the request; ambiguity is counted across
@@ -15,6 +15,7 @@ from sqlalchemy import event, func, select
 
 from tests.test_bank_statement_request_links import REASON, RequestLinkTests
 from app import bank_statement_close_paid as close_paid
+from app import bank_statement_features as feature_flags
 from app.bank_statement_identity import move_key
 from app.bank_statement_models import BankStatementBatch, BankStatementLine
 from app.bank_statement_request_links import LINK_ACTION, MANY_REQUESTS
@@ -27,6 +28,42 @@ COMMIT = '/api/bank-statements/request-links/company/commit'
 
 
 class ClosePaidTests(RequestLinkTests):
+    def setUp(self):
+        super().setUp()
+        self.assertEqual(feature_flags.EARLY_LINK_COMPANY_IDS, frozenset())
+        feature_tests = {
+            'test_same_day_unposted_debit_is_not_offered',
+            'test_same_day_direct_match_is_blocked',
+            'test_import_before_request_links_without_second_fact',
+            'test_early_feature_is_company_scoped_and_rechecked',
+            'test_same_day_order_is_not_automatic',
+            'test_early_posted_debit_needs_document_review',
+            'test_early_ambiguous_pair_needs_documents',
+            'test_missing_approval_timestamp_not_manual',
+            'test_early_flag_change_invalidates_manual_preview',
+            'test_order_unknown_is_signed',
+            'test_same_day_ambiguous_pair_requires_documents',
+            'test_early_ambiguous_participant_cannot_be_manual',
+            'test_early_other_bank_alternative_is_signed_and_journaled',
+            'test_early_allocation_is_signed_and_journaled',
+        }
+        own_feature_test = (
+            getattr(type(self), 'feature_own_tests', False)
+            and self._testMethodName in type(self).__dict__
+        )
+        if self._testMethodName in feature_tests or own_feature_test:
+            feature = patch.object(
+                feature_flags, 'EARLY_LINK_COMPANY_IDS', frozenset({self.company})
+            )
+            feature.start()
+            self.addCleanup(feature.stop)
+        self.assertTrue(feature_tests.issubset(ClosePaidTests.__dict__))
+        self.assertEqual(
+            self.company in feature_flags.EARLY_LINK_COMPANY_IDS,
+            self._testMethodName in feature_tests or own_feature_test,
+        )
+
+
     # ---------------------------------------------------------------- helpers
     def whole(self, client=None, status=200):
         client = client or self.accountant
@@ -327,6 +364,42 @@ class ClosePaidTests(RequestLinkTests):
         self.assertEqual(self.ledger_snapshot(), before)
         self.assertEqual(self.whole()['ready'], [])
 
+    def test_same_day_unposted_debit_is_not_offered(self):
+        from app.bank_statement_request_links import local_date
+        stamp = now()
+        self.date = local_date(stamp).isoformat()
+        batch, line_id, rid = self.review_line_with_number()
+        with unit(True) as s:
+            s.get(PaymentRequest, rid).approved_at = stamp
+        before = self.ledger_snapshot()
+        preview = self.whole()
+        self.assertFalse(any(row['line_id'] == line_id for row in preview['ready']))
+        self.assertFalse(any(row['line_id'] == line_id for row in preview['manual']))
+        self.assertTrue(any(row['line_id'] == line_id for row in preview['blocked']))
+        result = self.close(preview, line_ids=[], pay_line_ids=[line_id], pairs=[])
+        self.assertEqual(result.status_code, 409, result.text)
+        self.assertEqual(self.ledger_snapshot(), before)
+
+    def test_same_day_direct_match_is_blocked(self):
+        from app.bank_statement_request_links import local_date
+        stamp = now()
+        self.date = local_date(stamp).isoformat()
+        batch, line_id, rid = self.review_line_with_number()
+        with unit(True) as s:
+            req = s.get(PaymentRequest, rid)
+            req.approved_at = stamp
+            s.flush()
+            version = req.version
+        before = self.ledger_snapshot()
+        cl, h = self.accountant
+        result = cl.post(f'/api/bank-statements/lines/{line_id}/match', headers=h, json={
+            'request_id': rid, 'request_version': version, 'confirm': True, 'note': 'Synthetic review'})
+        self.assertEqual(result.status_code, 409, result.text)
+        self.assertIn('Неизвестен порядок', result.json()['detail'])
+        self.assertEqual(self.ledger_snapshot(), before)
+        with unit() as s:
+            self.assertEqual(s.get(PaymentRequest, rid).status, 'approved')
+
     def test_debit_named_before_approval_stays_blocked(self):
         batch, line_id, rid = self.review_line_with_number()
         with unit(True) as s:
@@ -360,6 +433,251 @@ class ClosePaidTests(RequestLinkTests):
         self.assertEqual(self.ledger_snapshot(), before)
 
     # ---------------------------------------------------------------- manual choice
+    def test_import_before_request_links_without_second_fact(self):
+
+        batch = self.posted()
+        line_id, _ = self.line(batch)
+        before = self.ledger_snapshot()
+        balance = self.balance()
+        params = {'year': int(self.date[:4]), 'currency': 'UZS', 'company_id': self.company}
+        month = int(self.date[5:7]) - 1
+        report = self.client.get('/api/report', headers=self.h, params=params)
+        self.assertEqual(report.status_code, 200, report.text)
+        total = report.json()['totals'][month]
+        self.assertEqual(total, '105.00')
+        rid = self.approved_request()
+        with unit(True) as s:
+            s.get(PaymentRequest, rid).approved_at = now() + timedelta(days=1)
+        preview = self.whole()
+        self.assertEqual(preview['ready'], [])
+        manual = next(row for row in preview['manual'] if row['line_id'] == line_id)
+        candidate = next(item for item in manual['candidates'] if item['request_id'] == rid)
+        self.assertTrue(candidate['paid_before_approval'])
+        pair = {'line_id': line_id, 'request_id': rid}
+        self.assertEqual(self.close(preview, line_ids=[], pay_line_ids=[], pairs=[pair]).status_code, 422)
+        self.assertEqual(self.ledger_snapshot(), before)
+        pair['documents_checked'] = True
+        result = self.close(preview, line_ids=[], pay_line_ids=[], pairs=[pair])
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.json()['manual_linked'], 1)
+        self.assertEqual(self.ledger_snapshot(), before)
+        self.assertEqual(self.balance(), balance)
+        report_after = self.client.get('/api/report', headers=self.h, params=params)
+        self.assertEqual(report_after.status_code, 200, report_after.text)
+        self.assertEqual(report_after.json()['totals'][month], total)
+        with unit() as s:
+            self.assertEqual(s.get(PaymentRequest, rid).status, 'paid')
+
+    def test_early_feature_is_company_scoped_and_rechecked(self):
+        _, line_id, entry_id = self.statement_row()
+        rid = self.approved_request()
+        with unit(True) as s:
+            s.get(PaymentRequest, rid).approved_at = now() + timedelta(days=1)
+        before = self.ledger_snapshot()
+        with patch.object(feature_flags, 'EARLY_LINK_COMPANY_IDS', frozenset()):
+            disabled = self.whole()
+            self.assertFalse(any(row['line_id'] == line_id for row in disabled['manual']))
+        with patch.object(feature_flags, 'EARLY_LINK_COMPANY_IDS', frozenset({-1})):
+            excluded = self.whole()
+            self.assertFalse(any(row['line_id'] == line_id for row in excluded['manual']))
+            self.assertFalse(any(row['line_id'] == line_id for row in excluded['ready']))
+        preview = self.whole()
+        self.assertTrue(any(row['line_id'] == line_id for row in preview['manual']))
+        pair = {'line_id': line_id, 'request_id': rid, 'documents_checked': True}
+        with patch.object(feature_flags, 'EARLY_LINK_COMPANY_IDS', frozenset()):
+            result = self.close(preview, line_ids=[], pay_line_ids=[], pairs=[pair])
+            self.assertEqual(result.status_code, 409, result.text)
+        self.assertEqual(self.ledger_snapshot(), before)
+        with unit() as s:
+            self.assertIsNone(s.get(Ledger, entry_id).request_id)
+            self.assertNotEqual(s.get(PaymentRequest, rid).status, 'paid')
+
+    def test_same_day_order_is_not_automatic(self):
+        from app.bank_statement_request_links import local_date
+        stamp = now()
+        self.date = local_date(stamp).isoformat()
+        _, line_id, entry_id = self.statement_row()
+        rid = self.approved_request()
+        with unit(True) as s:
+            s.get(PaymentRequest, rid).approved_at = stamp
+            self.assertEqual(s.get(BankStatementLine, line_id).date, local_date(stamp))
+        before = self.ledger_snapshot()
+        preview = self.whole()
+        self.assertFalse(any(row['line_id'] == line_id for row in preview['ready']))
+        self.assertEqual(self.ledger_snapshot(), before)
+
+    def test_early_posted_debit_needs_document_review(self):
+        _, line_id, entry_id = self.statement_row()
+        rid = self.approved_request()
+        with unit(True) as s:
+            s.get(PaymentRequest, rid).approved_at = now() + timedelta(days=1)
+        before = self.ledger_snapshot()
+        preview = self.whole()
+        self.assertEqual(preview['ready'], [])
+        manual = next(row for row in preview['manual'] if row['line_id'] == line_id)
+        candidate = next(item for item in manual['candidates'] if item['request_id'] == rid)
+        self.assertTrue(candidate['paid_before_approval'])
+        pair = {'line_id': line_id, 'request_id': rid}
+        self.assertEqual(self.close(preview, line_ids=[], pay_line_ids=[], pairs=[pair]).status_code, 422)
+        self.assertEqual(self.ledger_snapshot(), before)
+        pair['documents_checked'] = True
+        result = self.close(preview, line_ids=[], pay_line_ids=[], pairs=[pair])
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.json()['manual_linked'], 1)
+        self.assertEqual(self.ledger_snapshot(), before)
+        with unit() as s:
+            self.assertEqual(s.get(Ledger, entry_id).request_id, rid)
+            self.assertEqual(s.get(PaymentRequest, rid).status, 'paid')
+        detail = next(d for d in self.statement_audits(LINK_ACTION) if d['request_id'] == rid)
+        self.assertTrue(detail['documents_checked'])
+        self.assertTrue(detail['paid_before_approval'])
+
+    def test_early_ambiguous_pair_needs_documents(self):
+        _, line_id, entry_id = self.statement_row()
+        early, other = self.approved_request(), self.approved_request()
+        with unit(True) as s:
+            s.get(PaymentRequest, early).approved_at = now() + timedelta(days=1)
+        before = self.ledger_snapshot()
+        preview = self.whole()
+        manual = next(row for row in preview['manual'] if row['line_id'] == line_id)
+        candidate = next(item for item in manual['candidates'] if item['request_id'] == early)
+        self.assertTrue(candidate['paid_before_approval'])
+        self.assertTrue(any(item['request_id'] == other for item in manual['candidates']))
+        pair = {'line_id': line_id, 'request_id': early}
+        self.assertEqual(self.close(preview, line_ids=[], pay_line_ids=[], pairs=[pair]).status_code, 422)
+        self.assertEqual(self.ledger_snapshot(), before)
+        pair['documents_checked'] = True
+        result = self.close(preview, line_ids=[], pay_line_ids=[], pairs=[pair])
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(self.ledger_snapshot(), before)
+    def test_missing_approval_timestamp_not_manual(self):
+        _, line_id, entry_id = self.statement_row()
+        rid = self.approved_request()
+        with unit(True) as s:
+            s.get(PaymentRequest, rid).approved_at = None
+        before = self.ledger_snapshot()
+        preview = self.whole()
+        self.assertFalse(any(row['line_id'] == line_id for row in preview['ready'] + preview['manual']))
+        pair = {'line_id': line_id, 'request_id': rid, 'documents_checked': True}
+        self.assertEqual(self.close(preview, line_ids=[], pay_line_ids=[], pairs=[pair]).status_code, 409)
+        self.assertEqual(self.ledger_snapshot(), before)
+    def test_early_flag_change_invalidates_manual_preview(self):
+        _, line_id, _ = self.statement_row()
+        early, other = self.approved_request(), self.approved_request()
+        with unit(True) as s:
+            original = s.get(PaymentRequest, early).approved_at
+            s.get(PaymentRequest, early).approved_at = now() + timedelta(days=1)
+        preview = self.whole()
+        manual = next(row for row in preview['manual'] if row['line_id'] == line_id)
+        candidate = next(item for item in manual['candidates'] if item['request_id'] == early)
+        self.assertTrue(candidate['paid_before_approval'])
+        before = self.ledger_snapshot()
+        with unit(True) as s:
+            s.get(PaymentRequest, early).approved_at = original
+        updated = self.whole()
+        changed = next(row for row in updated['manual'] if row['line_id'] == line_id)
+        revised = next(item for item in changed['candidates'] if item['request_id'] == early)
+        self.assertFalse(revised['paid_before_approval'])
+        self.assertEqual(revised['reason'], candidate['reason'])
+        pair = {'line_id': line_id, 'request_id': early, 'documents_checked': True}
+        result = self.close(preview, line_ids=[], pay_line_ids=[], pairs=[pair])
+        self.assertEqual(result.status_code, 409, result.text)
+        self.assertEqual(self.ledger_snapshot(), before)
+    def test_order_unknown_is_signed(self):
+        _, line_id, _ = self.statement_row()
+        request_id = self.approved_request()
+        real_rows = close_paid._rows
+        def toggled(*args, **kwargs):
+            rows = real_rows(*args, **kwargs)
+            row = next(r for r in rows['signed'] if r['line_id'] == line_id and r.get('request_id') == request_id)
+            self.assertIn('_order_unknown', row)
+            row['_order_unknown'] = not row['_order_unknown']
+            return rows
+        preview = self.whole()
+        before = self.ledger_snapshot()
+        with patch.object(close_paid, '_rows', side_effect=toggled):
+            updated = self.whole()
+            self.assertNotEqual(preview['token'], updated['token'])
+            result = self.close(preview, line_ids=[line_id], pay_line_ids=[], pairs=[])
+            self.assertEqual(result.status_code, 409, result.text)
+        self.assertEqual(self.ledger_snapshot(), before)
+
+    def test_same_day_ambiguous_pair_requires_documents(self):
+        from app.bank_statement_request_links import local_date
+        stamp = now()
+        self.date = local_date(stamp).isoformat()
+        _, line_id, entry_id = self.statement_row()
+        same, early = self.approved_request(), self.approved_request()
+        with unit(True) as s:
+            s.get(PaymentRequest, same).approved_at = stamp
+            s.get(PaymentRequest, early).approved_at = stamp + timedelta(days=1)
+        before = self.ledger_snapshot()
+        preview = self.whole()
+        self.assertFalse(any(row['line_id'] == line_id for row in preview['ready']))
+        manual = next(row for row in preview['manual'] if row['line_id'] == line_id)
+        self.assertEqual({c['request_id'] for c in manual['candidates']}, {same, early})
+        self.assertTrue(next(c for c in manual['candidates'] if c['request_id'] == same)['order_unknown'])
+        self.assertTrue(next(c for c in manual['candidates'] if c['request_id'] == early)['paid_before_approval'])
+        pair = {'line_id': line_id, 'request_id': same, 'documents_checked': False}
+        result = self.close(preview, line_ids=[], pay_line_ids=[], pairs=[pair])
+        self.assertEqual(result.status_code, 422, result.text)
+
+        self.assertEqual(self.ledger_snapshot(), before)
+
+    def test_early_ambiguous_participant_cannot_be_manual(self):
+        _, line_id, _ = self.statement_row()
+        own = self.approved_request(client=self.accountant)
+        self.approved_request()
+        with unit(True) as s:
+            s.get(PaymentRequest, own).approved_at = now() + timedelta(days=1)
+        before = self.ledger_snapshot()
+        preview = self.whole()
+        self.assertFalse(any(c['request_id'] == own for row in preview['manual'] for c in row['candidates']))
+        blocked = next(row for row in preview['blocked'] if row['request_id'] == own)
+        self.assertEqual(blocked['reason'], close_paid.PAYER_PARTICIPANT)
+        pair = {'line_id': line_id, 'request_id': own, 'documents_checked': True}
+        self.assertEqual(self.close(preview, line_ids=[], pay_line_ids=[], pairs=[pair]).status_code, 409)
+        self.assertEqual(self.ledger_snapshot(), before)
+    def test_early_other_bank_alternative_is_signed_and_journaled(self):
+        _, line_id, _ = self.statement_row(amount=3500, inn='300000006')
+        rid = self.approved_request('35', inn='300000006')
+        with unit(True) as s:
+            s.get(PaymentRequest, rid).approved_at = now() + timedelta(days=1)
+        old = self.whole()
+        twin = self.approved_request('35', inn='300000006', account=self.bank())
+        preview = self.whole()
+        manual = next(row for row in preview['manual'] if row['line_id'] == line_id)
+        self.assertIn(close_paid.OTHER_BANK, manual['reasons'])
+        pair = {'line_id': line_id, 'request_id': rid, 'documents_checked': True}
+        self.assertEqual(self.close(old, line_ids=[], pay_line_ids=[], pairs=[pair]).status_code, 409)
+        before = self.ledger_snapshot()
+        result = self.close(preview, line_ids=[], pay_line_ids=[], pairs=[pair])
+        self.assertEqual(result.status_code, 200, result.text)
+        detail = next(d for d in self.statement_audits(LINK_ACTION) if d['request_id'] == rid)
+        self.assertEqual(self.ledger_snapshot(), before)
+        self.assertIn(twin, detail['alternatives'])
+    def test_early_allocation_is_signed_and_journaled(self):
+        _, line_id, entry_id = self.statement_row(amount=3600, inn='300000007')
+        rid = self.approved_request('36', inn='300000007')
+        with unit(True) as s:
+            s.get(PaymentRequest, rid).approved_at = now() + timedelta(days=1)
+            s.get(Ledger, entry_id).category_id = self.cat
+        old = self.whole()
+        with unit(True) as s:
+            s.add(Audit(company_id=self.company, action=close_paid.ALLOCATION_ACTION,
+                entity='ledger', entity_id=str(entry_id), detail='Synthetic manual allocation'))
+        preview = self.whole()
+        manual = next(row for row in preview['manual'] if row['line_id'] == line_id)
+        self.assertIn(close_paid.ALLOCATED, manual['reasons'])
+        pair = {'line_id': line_id, 'request_id': rid, 'documents_checked': True}
+        self.assertEqual(self.close(old, line_ids=[], pay_line_ids=[], pairs=[pair]).status_code, 409)
+        before = self.ledger_snapshot()
+        result = self.close(preview, line_ids=[], pay_line_ids=[], pairs=[pair])
+        self.assertEqual(result.status_code, 200, result.text)
+        detail = next(d for d in self.statement_audits(LINK_ACTION) if d['request_id'] == rid)
+        self.assertIn(close_paid.ALLOCATED, detail['ambiguity'])
+        self.assertEqual(self.ledger_snapshot(), before)
+
     def test_manual_pair_only_for_an_ambiguous_row_and_one_to_one(self):
         _, line_id, entry_id = self.statement_row()
         first, second = self.approved_request(), self.approved_request()
