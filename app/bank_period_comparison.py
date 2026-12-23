@@ -8,6 +8,7 @@ from urllib.parse import unquote
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from sqlalchemy import case, func, or_, select
+from starlette.concurrency import run_in_threadpool
 
 from .bank_period_parser import parse_period_statement
 from .bank_statement_api import _fingerprint, _line_data, _minor, _statement
@@ -32,6 +33,14 @@ CONTRACT_REFERENCE = re.compile(
     r'\s*(?:№|#|no?\.|no?(?=[\s\d]))\s*(\w+(?:[-/.]\w+)*)', re.I)
 CONTRACT_DASHES = str.maketrans('‐‑‒–—−', '------')
 CONTRACT_LOOKALIKES = str.maketrans('АВЕКМНОРСТХ', 'ABEKMHOPCTX')
+COMPARE_ATTEMPTS = 3
+
+
+class DataChanged(HTTPException):
+    """The company's data moved while a report was being read."""
+
+    def __init__(self):
+        super().__init__(409, 'Данные изменились во время сверки. Откройте выписку повторно.')
 
 
 def _contract_number(purpose):
@@ -400,7 +409,7 @@ def _report(s, user, account, source, binding, draft_id=None):
         last = balances(s, [account], end)[account.id] if end >= account.opening_date else None
     days = _operating_days(s, account, source, start, end, first)
     if revision(s) != stamp:
-        raise HTTPException(409, 'Данные изменились во время сверки. Откройте выписку повторно.')
+        raise DataChanged()
     return {'account': {'id': account.id, 'name': account.name, 'currency': account.currency},
             'statement': {k: v for k, v in source.items() if k != 'rows'}, 'binding': binding,
             'site': {'opening_balance': money(first['opening']) if first else None,
@@ -576,16 +585,36 @@ def compare_saved(id: int, request: Request, account_id: int, currency: str = cu
 
 @router.post('/compare-period')
 async def compare_file(request: Request, account_id: int, currency: str = currency_param, confirm_account: bool = False):
-    with unit() as s:
-        _context(s, request, account_id, currency)
+    # Only the body is read on the event loop; session checks, parsing and the report run in the threadpool.
+    await run_in_threadpool(_compare_file_access, request, account_id, currency)
     filename = unquote(request.headers.get('X-Filename', ''))
     if len(filename) > 220 or not filename.lower().endswith(('.xlsx', '.xls', '.html', '.htm')):
         raise HTTPException(422, 'Выберите банковскую выписку IABS в формате XLSX, XLS или HTML.')
     raw = await read_upload(request, limit=MAX_BYTES, too_large='Файл больше 5 МБ.')
+    return await run_in_threadpool(_compare_file_report, request, raw, account_id, currency, confirm_account)
+
+
+def _compare_file_access(request, account_id, currency):
+    with unit() as s:
+        _context(s, request, account_id, currency)
+
+
+def _compare_file_report(request, raw, account_id, currency, confirm_account):
     try:
         source = parse_period_statement(raw)
     except StatementParseError as exc:
         raise HTTPException(422, str(exc)) from exc
+    # A colleague may save something while this thread reads. Nothing is written
+    # here, so read again instead of asking the user to send the file once more.
+    for attempt in range(1, COMPARE_ATTEMPTS + 1):
+        try:
+            return _compare_file_read(request, source, account_id, currency, confirm_account)
+        except DataChanged:
+            if attempt == COMPARE_ATTEMPTS:
+                raise
+
+
+def _compare_file_read(request, source, account_id, currency, confirm_account):
     with unit() as s:
         user, account = _context(s, request, account_id, currency)
         check_statement_currency(account, source)

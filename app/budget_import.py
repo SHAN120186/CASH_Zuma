@@ -93,14 +93,21 @@ def snapshot(s,month,currency):
 
 @router.post('/api/budgets/import/preview')
 async def preview(request:Request,month:str=Query(pattern=r'^20\d{2}-(0[1-9]|1[0-2])$'),currency:Literal['UZS','USD','EUR']='UZS',scale:Literal['1','1000','1000000']='1'):
-    with unit() as s:session_user(s,request,'budget')
+    # Только чтение тела выполняется в цикле событий; проверка сеанса, разбор Excel и запись под блокировкой — в пуле потоков.
+    await run_in_threadpool(preview_access,request)
     name=Path(unquote(request.headers.get('X-Filename','budget.xlsx'))).name
     if not name.lower().endswith('.xlsx'):raise HTTPException(422,'Для бюджета нужен файл XLSX.')
     raw=bytearray()
     async for chunk in request.stream():
         raw.extend(chunk)
         if len(raw)>15*1024*1024:raise HTTPException(413,'Excel бюджета больше 15 МБ.')
-    rows,issues=await run_in_threadpool(parse_budget,raw)
+    return await run_in_threadpool(preview_save,request,raw,name,month,currency,scale)
+
+def preview_access(request):
+    with unit() as s:session_user(s,request,'budget')
+
+def preview_save(request,raw,name,month,currency,scale):
+    rows,issues=parse_budget(raw)
     with unit(True) as s:
         u,_=session_user(s,request,'budget');version,cats,budgets=snapshot(s,month,currency)
         old={b.category_id:money(b.amount) for b in budgets}

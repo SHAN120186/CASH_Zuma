@@ -5,8 +5,9 @@ from datetime import date, timedelta
 import datetime as dt
 from typing import Literal, Optional
 from contextlib import asynccontextmanager
-from functools import wraps
-from time import sleep
+from contextvars import ContextVar
+from functools import lru_cache, wraps
+from time import perf_counter, sleep
 from fastapi import FastAPI, Request, Response, HTTPException, Query
 from fastapi.exceptions import RequestValidationError
 from fastapi.encoders import jsonable_encoder
@@ -15,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, ConfigDict
-from sqlalchemy import select, delete, func, or_, and_, cast, String, case
+from sqlalchemy import select, delete, func, or_, and_, cast, String, case, event
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm.exc import StaleDataError
 from .db import *
@@ -44,6 +45,9 @@ async def lifespan(app):
         # A stored Telegram group under a chat id fixed in BOT_REPORT_GROUPS must not outlive the entry.
         drop_shadowed_groups()
         drop_orphan_groups()
+    else:
+        # The existing database skips initialize(); new indexes are still added, never blocking start-up.
+        ensure_performance_indexes(engine)
     from .bot_archive_storage import ensure_archive_storage
     try:
         ensure_archive_storage(app)
@@ -54,6 +58,25 @@ async def lifespan(app):
 app=FastAPI(title='UZGERMED Treasury',version='2.31.0',docs_url=None,redoc_url=None,openapi_url=None,lifespan=lifespan)
 app.add_middleware(TrustedHostMiddleware,allowed_hosts=ALLOWED)
 app.mount('/static',StaticFiles(directory=ROOT/'app'/'static'),name='static')
+
+SLOW_LOG=logging.getLogger('cash_zuma.slow')
+class SqlCount:
+    __slots__=('n',)
+    def __init__(self):self.n=0
+# One counter per request; worker threads receive a copy of the context, so they increment the same object.
+SQL_COUNT:ContextVar[Optional[SqlCount]]=ContextVar('sql_count',default=None)
+@event.listens_for(engine,'before_cursor_execute')
+def count_sql(conn,cursor,statement,parameters,context,executemany):
+    counter=SQL_COUNT.get()
+    if counter is not None:counter.n+=1
+def slow_request_ms():
+    """SLOW_REQUEST_MS: порог журнала медленных запросов, по умолчанию 1000 мс; 'off' или отрицательное значение отключают."""
+    raw=os.getenv('SLOW_REQUEST_MS','').strip().lower()
+    if raw=='off':return None
+    try:value=float(raw)
+    except ValueError:return 1000.0
+    if value<0:return None
+    return value if value>0 else 1000.0
 
 @app.middleware('http')
 async def safety(request,call_next):
@@ -75,13 +98,28 @@ async def safety(request,call_next):
         origin=request.headers.get('origin')
         expected=PUBLIC_ORIGIN or str(request.base_url).rstrip('/')
         if origin and origin!=expected:return JSONResponse({'detail':'Запрос с другого сайта запрещён.'},status_code=403)
-    response=await call_next(request)
+    path=request.url.path
+    timed=path!='/health' and not path.startswith('/static/')
+    if timed:
+        counter=SqlCount();token=SQL_COUNT.set(counter);started=perf_counter()
+        try:response=await call_next(request)
+        finally:SQL_COUNT.reset(token)
+        elapsed=(perf_counter()-started)*1000
+        threshold=slow_request_ms()
+        if threshold is not None and elapsed>=threshold:
+            # Only the route template: no query string, body, user or headers in the log.
+            route=getattr(request.scope.get('route'),'path',None) or 'unmatched'
+            SLOW_LOG.warning('slow request %s %s %s %d ms sql=%d',request.method,route,response.status_code,int(elapsed),counter.n)
+    else:response=await call_next(request)
     response.headers['X-Content-Type-Options']='nosniff'
     response.headers['X-Frame-Options']='DENY'
     response.headers['Referrer-Policy']='same-origin'
     response.headers['Content-Security-Policy']="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
     if SECURE:response.headers['Strict-Transport-Security']='max-age=31536000'
     if request.url.path.startswith('/api') or request.url.path in ('/','/version.json','/build.json'):response.headers['Cache-Control']='no-store'
+    elif request.method in ('GET','HEAD') and response.status_code==200 and request.url.path.startswith('/static/erp/assets/'):
+        # Vite names these files by content hash: a new build gets new names, so the old ones never change.
+        response.headers['Cache-Control']='public, max-age=31536000, immutable'
     return response
 
 @app.exception_handler(RequestValidationError)
@@ -163,8 +201,11 @@ def release_version():return FileResponse(ROOT/'release.json',media_type='applic
 @app.get('/build.json')
 def build_info():
     """Опубликованная версия и коммит: Render передаёт SHA сборки в RENDER_GIT_COMMIT (публичный репозиторий, секретов нет)."""
-    version=json.loads((ROOT/'release.json').read_text(encoding='utf-8')).get('version','')
-    return {'version':version,'commit':os.getenv('RENDER_GIT_COMMIT','')}
+    return {'version':release_version_text(),'commit':os.getenv('RENDER_GIT_COMMIT','')}
+@lru_cache(maxsize=1)
+def release_version_text():
+    # release.json does not change while the process runs; read it once instead of on every poll.
+    return json.loads((ROOT/'release.json').read_text(encoding='utf-8')).get('version','')
 
 class Input(BaseModel):model_config=ConfigDict(extra='forbid',str_strip_whitespace=True)
 class LoginIn(Input):

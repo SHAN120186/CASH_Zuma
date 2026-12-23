@@ -44,13 +44,26 @@ import {manualAccounts, accountKindLabel, hasCashFundingFee} from './requests/ca
 import PolicyPage from './requests/PolicyPage.vue';
 import Delegations from './requests/Delegations.vue';
 import {steps as requestSteps,stageLabel as requestStage,canDecide as canDecideRequest,isBackdated,BACKDATED_HINT} from './requests/workflow.js';
-import release from '../../release.json';
-const availableRelease=ref(null),showRelease=ref(false);
-let releaseTimer;
+// Only the version and date are bundled; the release notes are read from
+// /version.json when the "Что нового" dialog opens.
+import {version as releaseVersion,date as releaseDate} from '../../release.json';
+const availableRelease=ref(null),showRelease=ref(false),releaseNotes=ref(null),releaseNotesFailed=ref(false);
+let releaseTimer,releaseNotesLoading=false;
 async function checkRelease(){
  if(document.hidden)return;
- try{const response=await fetch('/version.json',{cache:'no-store'});if(!response.ok)return;const next=await response.json();if(typeof next.version==='string')availableRelease.value=next.version!==release.version?next:null}catch{}
+ try{const response=await fetch('/build.json',{cache:'no-store'});if(!response.ok)return;const next=await response.json();if(typeof next.version==='string')availableRelease.value=next.version!==releaseVersion?next:null}catch{}
 }
+async function loadReleaseNotes(){
+ if(releaseNotes.value||releaseNotesLoading)return;
+ releaseNotesLoading=true;releaseNotesFailed.value=false;
+ try{
+  const response=await fetch('/version.json',{cache:'no-store'});if(!response.ok)throw Error(`HTTP ${response.status}`);
+  const data=await response.json();if(!data||!Array.isArray(data.changes))throw Error('Unexpected release notes');
+  releaseNotes.value={version:typeof data.version==='string'?data.version:releaseVersion,date:typeof data.date==='string'?data.date:releaseDate,changes:data.changes,changes_uz:Array.isArray(data.changes_uz)?data.changes_uz:[]};
+ }catch{releaseNotesFailed.value=true}
+ finally{releaseNotesLoading=false}
+}
+watch(showRelease,open=>{if(open)loadReleaseNotes()});
 function refreshVersion(){
  if(busy.value||saving.value||pendingCalls.size){flash(N_('Дождитесь завершения текущей операции перед обновлением.'));return}
  if(modal.value||documents.value||editor.value||cardId.value||reportEditing.value){flash(N_('Сохраните или закройте текущую форму перед обновлением.'));return}
@@ -720,7 +733,7 @@ onMounted(async()=>{const epoch=companyEpoch;try{const r=await api('/api/me');if
 <template>
  <aside v-if="validationFields.length" id="form-validation-feedback" class="global-form-feedback" role="alert" aria-labelledby="form-validation-title"><strong id="form-validation-title">{{tx('Заполните или исправьте поля')}}</strong><p>{{tx('Нажмите название, чтобы перейти к полю.')}}</p><ul><li v-for="(field,index) in validationFields" :key="index"><button type="button" class="ghost" @click="focusInvalidField(field.control)">{{field.label}}</button><small>{{field.message}}</small></li></ul><button type="button" class="secondary tiny" @click="clearFieldFeedback">{{tx('Закрыть подсказку')}}</button></aside>
  <div v-if="availableRelease" class="release-notice" role="status"><span>{{tx('Доступна версия {version}. Сохраните текущие изменения перед обновлением.',{version:availableRelease.version})}}</span><button class="secondary tiny" @click="refreshVersion">{{tx('Обновить страницу')}}</button></div>
- <div v-if="showRelease" class="modal-backdrop" @click.self="showRelease=false" @keydown.esc="showRelease=false"><section class="modal release-dialog" role="dialog" aria-modal="true" aria-labelledby="release-title" v-modal-focus><div class="section-head"><h2 id="release-title">{{tx('Что нового · {version}',{version:release.version})}}</h2><button class="ghost icon-btn" :aria-label="tx('Закрыть список изменений')" @click="showRelease=false"><AppIcon name="x"/></button></div><p class="sub">{{release.date}}</p><ul><li v-for="change in (lang==='uz'&&release.changes_uz?.length?release.changes_uz:release.changes)" :key="change">{{change}}</li></ul></section></div>
+ <div v-if="showRelease" class="modal-backdrop" @click.self="showRelease=false" @keydown.esc="showRelease=false"><section class="modal release-dialog" role="dialog" aria-modal="true" aria-labelledby="release-title" v-modal-focus><div class="section-head"><h2 id="release-title">{{tx('Что нового · {version}',{version:releaseNotes?.version||releaseVersion})}}</h2><button class="ghost icon-btn" :aria-label="tx('Закрыть список изменений')" @click="showRelease=false"><AppIcon name="x"/></button></div><p class="sub">{{releaseNotes?.date||releaseDate}}</p><ul v-if="releaseNotes"><li v-for="change in (lang==='uz'&&releaseNotes.changes_uz.length?releaseNotes.changes_uz:releaseNotes.changes)" :key="change">{{change}}</li></ul><p v-else-if="releaseNotesFailed" class="error" role="alert">{{tx('Не удалось загрузить список изменений. Закройте окно и откройте его снова.')}}</p><p v-else class="sub" role="status">{{tx('Загружаем список изменений…')}}</p></section></div>
 
  <!-- Вход -->
  <div v-if="!user" class="login-layout">
@@ -984,7 +997,7 @@ onMounted(async()=>{const epoch=companyEpoch;try{const r=await api('/api/me');if
 
     <!-- Профиль -->
     <div v-if="page==='profile'" class="prof">
-     <section class="card"><div class="card-b"><div class="who-l"><span class="ava">{{initials(user.name)}}</span><div><b style="font-size:17px">{{user.name}}</b><small>{{user.username}}</small></div></div><div class="kv"><div><small>{{tx('Имя')}}</small><b>{{user.name}}</b></div><div><small>{{tx('Логин')}}</small><b>{{user.username}}</b></div><div><small>{{tx('Роль')}}</small><b>{{tx(user.role_label)}}</b></div><div><small>{{tx('Сессия')}}</small><b>{{tx('60 минут')}}</b></div></div><div class="actions"><button class="secondary" @click="logout">{{tx('Выйти из системы')}}</button><button class="ghost" @click="showRelease=true">{{tx('Версия {version} · Что нового',{version:release.version})}}</button></div></div></section>
+     <section class="card"><div class="card-b"><div class="who-l"><span class="ava">{{initials(user.name)}}</span><div><b style="font-size:17px">{{user.name}}</b><small>{{user.username}}</small></div></div><div class="kv"><div><small>{{tx('Имя')}}</small><b>{{user.name}}</b></div><div><small>{{tx('Логин')}}</small><b>{{user.username}}</b></div><div><small>{{tx('Роль')}}</small><b>{{tx(user.role_label)}}</b></div><div><small>{{tx('Сессия')}}</small><b>{{tx('60 минут')}}</b></div></div><div class="actions"><button class="secondary" @click="logout">{{tx('Выйти из системы')}}</button><button class="ghost" @click="showRelease=true">{{tx('Версия {version} · Что нового',{version:releaseVersion})}}</button></div></div></section>
      <section class="card"><div class="card-h"><h3>{{tx('Пароль')}}</h3></div><div class="card-b"><p class="sub" style="margin-bottom:14px">{{tx('Пароль не короче 12 символов. После смены пароля все сессии отзываются.')}}</p><button @click="changePassword"><AppIcon name="lock"/> {{tx('Изменить пароль')}}</button></div></section>
      <section class="card tg-card" aria-labelledby="tg-title"><div class="card-h"><h3 id="tg-title">Telegram</h3></div><div class="card-b">
       <p class="tg-state" role="status">{{tgState}}</p>
@@ -1007,7 +1020,7 @@ onMounted(async()=>{const epoch=companyEpoch;try{const r=await api('/api/me');if
  <!-- Справка -->
  <template v-if="user&&helpOpen">
   <div class="scrim" @click="helpOpen=false"></div>
-  <section class="drawer" role="dialog" aria-modal="true" aria-labelledby="help-title" v-modal-focus @keydown.esc="helpOpen=false"><header><h2 id="help-title">{{tx('Справка · {title}',{title})}}</h2><button class="icon-btn" :aria-label="tx('Закрыть справку')" @click="helpOpen=false"><AppIcon name="x"/></button></header><div class="bd"><button v-if="page==='ledger' && bankStatementsPanel" type="button" class="secondary" @click="showStatementTools">{{tx('История и сверка выписок')}}</button><template v-for="s in helpSections" :key="s[0]"><h4>{{s[0]}}</h4><p>{{s[1]}}</p></template></div><div class="ft"><button class="ghost tiny" @click="helpOpen=false;showRelease=true">{{tx('Версия {version} · Что нового',{version:release.version})}}</button></div></section>
+  <section class="drawer" role="dialog" aria-modal="true" aria-labelledby="help-title" v-modal-focus @keydown.esc="helpOpen=false"><header><h2 id="help-title">{{tx('Справка · {title}',{title})}}</h2><button class="icon-btn" :aria-label="tx('Закрыть справку')" @click="helpOpen=false"><AppIcon name="x"/></button></header><div class="bd"><button v-if="page==='ledger' && bankStatementsPanel" type="button" class="secondary" @click="showStatementTools">{{tx('История и сверка выписок')}}</button><template v-for="s in helpSections" :key="s[0]"><h4>{{s[0]}}</h4><p>{{s[1]}}</p></template></div><div class="ft"><button class="ghost tiny" @click="helpOpen=false;showRelease=true">{{tx('Версия {version} · Что нового',{version:releaseVersion})}}</button></div></section>
  </template>
 
  <!-- Заявка: форма и карточка -->

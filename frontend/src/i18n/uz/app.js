@@ -34,6 +34,9 @@ export default {
   'Что нового · {version}': 'Yangiliklar · {version}',
   'Закрыть список изменений': 'Oʻzgarishlar roʻyxatini yopish',
   'Версия {version} · Что нового': '{version} versiyasi · Yangiliklar',
+  'Загружаем список изменений…': 'Oʻzgarishlar roʻyxati yuklanmoqda…',
+  'Не удалось загрузить список изменений. Закройте окно и откройте его снова.': 'Oʻzgarishlar roʻyxatini yuklab boʻlmadi. Oynani yoping va qayta oching.',
+  'Узбекский язык не загрузился. Повторите или обновите страницу.': 'Oʻzbek tili yuklanmadi. Qayta urinib koʻring yoki sahifani yangilang.',
 
   // Progress of requests and downloads
   'Ход выполнения действия': 'Amal bajarilishi jarayoni',
