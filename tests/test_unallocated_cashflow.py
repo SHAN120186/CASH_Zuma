@@ -1,7 +1,7 @@
 """Synthetic checks for the fact-only unallocated bank-income category."""
 import json
 import unittest
-from datetime import date
+from datetime import date, timedelta
 
 from sqlalchemy import select
 
@@ -9,6 +9,7 @@ from tests.test_site import SiteTests
 from app.bank_statement_models import BankStatementBatch, BankStatementLine
 from app.bank_statement_unallocated import ensure_category
 from app.cash_report import export_rows, report
+from app.daily_reconciliation import build
 from app.db import Account, CashPlan, Category, Ledger, Setting, User, engine, unit
 from app.services import account_balance
 
@@ -120,6 +121,53 @@ class UnallocatedCashFlowTests(SiteTests):
             self.assertEqual(groups['unclassified'],'0.00')
             self.assertEqual(groups['operating'],'123.45')
             self.assertEqual(next(r for r in after['rows'] if r['category_id']==article_id)['values'][8],'123.45')
+
+    def test_statement_lists_keep_their_order_whatever_index_the_database_uses(self):
+        """2.52.11 added statement indexes: without ORDER BY the rows would follow the chosen index."""
+        today=date.fromisoformat(self.date)
+        with unit(True) as s:
+            first=self.scoped(s)
+            user=s.scalar(select(User).where(User.username=='admin').execution_options(company_unscoped=True))
+            second=Account(company_id=self.company,name='Synthetic second bank',kind='bank',currency='UZS',
+                           opening=0,opening_date=date(2026,1,1),created_by=user.id)
+            s.add(second);s.flush()
+            category_id=ensure_category(s)
+            batches=[]
+            for number,account in enumerate((first,second,second)):
+                batch=BankStatementBatch(company_id=self.company,account_id=account.id,created_by=user.id,
+                    filename=f'order-{number}.xls',sha256=str(number)*64,account_number=f'2020000000000000000{number}',
+                    owner_name='Synthetic company',owner_inn='300000001',currency='UZS',
+                    period_from=today-timedelta(days=1),period_to=today,opening=0,closing=0,debit_total=0,
+                    credit_total=0,balance_matches=True,declared_totals_match=True,source_ready=True,status='committed')
+                s.add(batch);s.flush();batches.append(batch)
+            # Saved out of statement order, so an index scan by batch or date gives another sequence.
+            lines=[]
+            for number,(batch,account,day) in enumerate(((2,second,today-timedelta(days=1)),(2,second,today),
+                                                         (0,first,today),(1,second,today)),start=1):
+                mark=f'{number:064d}'
+                entry=Ledger(account_id=account.id,category_id=category_id,kind='in',amount=100*number,date=day,
+                    counterparty='Synthetic buyer',reference='BANK-'+mark,note='Synthetic order',creator_id=user.id)
+                s.add(entry);s.flush()
+                line=BankStatementLine(company_id=self.company,batch_id=batches[batch].id,account_id=account.id,
+                    line=number,date=day,direction='in',amount=entry.amount,document_number=f'ORDER-{number}',
+                    correspondent_mfo='00014',correspondent_account='20200000000000000002',
+                    correspondent_name='Synthetic buyer',correspondent_inn='300000002',purpose='Test',
+                    fingerprint=mark,occurrence=1,status='auto_income_posted',include_in_daily=True,
+                    ledger_id=entry.id,classification='receipt')
+                s.add(line);s.flush();lines.append(line.id)
+            accounts=[second.id,first.id]
+        old,early,other,late=lines
+        headers={**self.h,'X-Company-ID':str(self.company)}
+        listing=self.client.get('/api/bank-statements/income-unallocated',headers=headers)
+        self.assertEqual(listing.status_code,200,listing.text)
+        self.assertEqual([item['id'] for item in listing.json()['items']],[early,other,late,old])
+        day=self.client.get('/api/bank-statements/daily',headers=headers,params={'date':self.date,'currency':'UZS'})
+        self.assertEqual(day.status_code,200,day.text)
+        self.assertEqual([item['account_id'] for item in day.json()['accounts']],accounts)
+        with unit() as s:
+            s.info['company_id']=self.company
+            rows=build(s,today,'UZS')['statement_rows']
+        self.assertEqual([row['id'] for row in rows if row['id']!=other],[early,late])
 
 
 def load_tests(loader, tests, pattern):

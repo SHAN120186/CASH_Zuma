@@ -62,8 +62,13 @@ function ensureDictionary() {
 function apply(code) {
   if (code === lang.value) return;
   lang.value = code;
-  try {storage()?.setItem?.(STORAGE_KEY, code);} catch { /* private mode: the choice lasts for this page */ }
   applyDocument();
+}
+// Only a person's click is saved, also when that language is already shown:
+// after a failed Uzbek start the page is Russian, and "RU" must be kept.
+function choose(code) {
+  try {storage()?.setItem?.(STORAGE_KEY, code);} catch { /* private mode: the choice lasts for this page */ }
+  apply(code);
 }
 
 // Switches the interface language and resolves with the language in effect.
@@ -74,19 +79,25 @@ export function setLang(code) {
   if (!LANGUAGES.some(item => item.code === code)) return Promise.resolve(lang.value);
   requested = code;
   if (code !== 'uz' || dictionary) {
-    apply(code);
+    choose(code);
     return Promise.resolve(lang.value);
   }
   return ensureDictionary().then(loaded => {
-    if (loaded && requested === code) apply(code);
+    if (loaded && requested === code) choose(code);
     return lang.value;
   });
 }
 
-// Applies a saved language; resolves with the language in effect, 'ru' when the
-// Uzbek dictionary cannot be loaded. Never rejects, so the page always mounts.
+// Applies a saved language without saving it again (another tab may have changed
+// it meanwhile); resolves with the language in effect, 'ru' when the Uzbek
+// dictionary cannot be loaded. Never rejects, so the page always mounts.
 export function startLanguage(preferred = stored()) {
-  return preferred === 'uz' ? setLang('uz') : Promise.resolve(lang.value);
+  if (preferred !== 'uz') return Promise.resolve(lang.value);
+  requested = 'uz';
+  return ensureDictionary().then(loaded => {
+    if (loaded && requested === 'uz') apply('uz');
+    return lang.value;
+  });
 }
 export const languageReady = startLanguage();
 

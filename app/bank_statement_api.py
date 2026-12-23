@@ -1418,7 +1418,8 @@ def _list_unallocated(s, kind):
         Ledger.id == BankStatementLine.ledger_id).join(Account, Account.id == BankStatementLine.account_id).where(
         BankStatementBatch.status == 'committed', BankStatementLine.direction == kind,
         Ledger.category_id == unallocated_id, Ledger.kind == kind, Ledger.reversal_of.is_(None),
-        Ledger.id.not_in(reversed_ids), Ledger.id.not_in(deleted_ledger_ids(s)))).all()
+        Ledger.id.not_in(reversed_ids), Ledger.id.not_in(deleted_ledger_ids(s)))
+        .order_by(BankStatementLine.date.desc(), BankStatementLine.id)).all()
     # 2.44.0: «Вернуть на проверку» is offered exactly where the server accepts it.
     from .bank_statement_suspense import SUSPENSE_STATUSES, release_blocks
     blocked = release_blocks(s, [(line, entry) for line, entry, _ in rows])
@@ -1726,7 +1727,7 @@ def daily(request: Request, date: date, currency: str = Query(pattern=r'^(UZS|US
             return {'date': str(date), 'currency': currency, 'credit_total': '0.00', 'debit_total': '0.00',
                     'accounts': [], 'source': 'bank_statements', 'available': False, 'uncertain': False}
         all_lines = list(s.scalars(select(BankStatementLine).where(BankStatementLine.batch_id.in_(list(batches)),
-                    BankStatementLine.date == date)))
+                    BankStatementLine.date == date).order_by(BankStatementLine.id)))
         lines = [line for line in all_lines if line.include_in_daily]
         uncertain = any(line.uncertain for line in all_lines)
         totals = {}
