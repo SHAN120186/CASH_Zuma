@@ -546,6 +546,68 @@ class WhoCanDecideTests(unittest.TestCase):
         self.sections(staff['accountant'], ledger='default', budgets='hidden')
         self.assertEqual(payers(), [(rid, 'bank_payment')])
 
+    def ready_to_pay(self, staff, author, checker, account=None):
+        rid = self.new_request(author, account=account)
+        self.decide(checker, rid, 'check')
+        self.decide(staff['finance'], rid)
+        self.decide(staff['director'], rid)
+        return rid
+
+    def payable(self):
+        """(what the bot shows as waiting for payment, what nobody can pay), by request number."""
+        rows = [r for r in self.data()['open_requests'] if r['status'] == 'approved']
+        return ({int(r['number'][3:]) for r in rows if r.get('can_decide', True)},
+                {int(r['number'][3:]) for r in rows if not r.get('can_decide', True)})
+
+    def pays_on_site(self, user):
+        r = user['client'].get('/api/requests', params={'state': 'approved', 'paginated': 'true', 'page_size': 100}, headers=user['h'])
+        self.assertEqual(r.status_code, 200, r.text)
+        return {row['id'] for row in r.json()['items'] if {'pay', 'cash_withdraw', 'cash_receive'} & set(row['actions'])}
+
+    def test_approved_requests_nobody_can_pay_are_named_too(self):
+        # «Ожидают оплаты — 4» while the only accountant wrote all four: the site offers the payment to nobody.
+        staff, second = self.staff(), self.make_user('accountant', 'second_accountant')
+        desk = self.account('Касса', 'cash', 'UZS', '5000')
+        own = self.ready_to_pay(staff, staff['accountant'], second)
+        ordinary = self.ready_to_pay(staff, staff['employee'], staff['accountant'])
+        # Checking a request does not bar the accountant from paying it, from the bank or from the desk.
+        cash = self.ready_to_pay(staff, staff['employee'], staff['accountant'], account=desk)
+        everything = {own, ordinary, cash}
+        self.assertEqual((self.payable(), self.pays_on_site(second)), ((everything, set()), everything))
+        before = self.data()['revision']
+        with unit(True) as s:
+            s.get(User, second['id']).active = False
+        self.assertEqual((self.payable(), self.pays_on_site(staff['accountant'])), (({ordinary, cash}, {own}), {ordinary, cash}))
+        self.assertEqual(self.data()['revision'], before)
+        # A payment is posted to «Операции»: without that section the site refuses it.
+        self.sections(staff['accountant'], ledger='view')
+        self.assertEqual(self.payable(), (set(), everything))
+        self.sections(staff['accountant'], ledger='default')
+        deputy = self.make_user('operator', 'pay_deputy')
+        d = self.post('/api/delegations', {'user_id': deputy['id'], 'replaced_user_id': staff['accountant']['id'], 'role': 'accountant',
+                                           'starts_on': str(self.today), 'ends_on': str(self.today + timedelta(days=3)), 'reason': 'Бухгалтер сам создал заявку'})
+        self.assertEqual(d.status_code, 200, d.text)
+        deputy['client'].post('/api/login', json={'username': 'pay_deputy', 'password': base.PASSWORD})
+        self.assertEqual((self.payable(), self.pays_on_site(deputy)), ((everything, set()), everything))
+
+    def test_cash_nobody_can_withdraw_is_named_and_received_by_anyone_at_the_desk(self):
+        staff, second = self.staff(), self.make_user('accountant', 'second_accountant')
+        desk = self.account('Касса', 'cash', 'UZS', '0')
+        rid = self.ready_to_pay(staff, staff['accountant'], second, account=desk)
+        with unit(True) as s:
+            s.get(User, second['id']).active = False
+            s.add(CashFunding(company_id=self.companies['UZGERMED'], request_id=rid, mode='single', bank_account_id=self.acc,
+                              cash_account_id=desk, created_by=staff['accountant']['id'], gross_amount=60000, net_amount=60000, fee_amount=0, fee_percent='0', fee_category_id=self.cat,
+                              state='unfunded', version=1))
+        # The author does not confirm the withdrawal of their own request; receiving the cash is no decision about it.
+        for state, marked in (('unfunded', True), ('in_transit', False), ('received', True), ('cancelled', False)):
+            with unit(True) as s:
+                s.scalar(select(CashFunding).where(CashFunding.request_id == rid)).state = state
+            mine, nobody = self.payable()
+            self.assertEqual(nobody, {rid} if marked else set(), state)
+            if state != 'cancelled':  # that one can only be deleted, and its label says so
+                self.assertEqual(self.pays_on_site(staff['accountant']), mine, state)
+
     def test_moving_the_payment_date_is_not_a_new_request_for_the_director(self):
         staff = self.staff()
         self.link(staff['director'], 1002)

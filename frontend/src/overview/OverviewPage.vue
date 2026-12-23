@@ -295,6 +295,10 @@ const pendingPreview = computed(() => props.showRequestPanels ? [...(s.value.pen
 
 const byDue = (a, b) => a.date.localeCompare(b.date) || a.id - b.id;
 const payments = computed(() => props.showRequestPanels ? (s.value.approved || []).filter(r => r.cash_funding?.mode !== 'batch' && r.date <= props.today).sort(byDue) : []);
+// A refill of the cash desk is no payment of its own: its money is already in the requests of its group. But somebody
+// must still withdraw it or receive it, and the bot counts it, so it is named under the payments.
+const refills = computed(() => props.showRequestPanels ? (s.value.approved || []).filter(r => r.cash_funding?.mode === 'batch'
+  && ['unfunded', 'in_transit'].includes(r.cash_funding.state) && r.date <= props.today).sort(byDue) : []);
 const decisions = computed(() => props.showRequestPanels ? [...(s.value.pending || [])].sort(byDue) : []);
 // How many of them are in each currency: the list in «Заявки» is filtered by one. Its button opens the selected
 // currency, or the one where the requests are if the selected one has none.
@@ -572,6 +576,8 @@ const signedLedger = t => (t.kind === 'out' ? -1 : t.kind === 'in' ? 1 : 0) * (t
     <p v-if="payments.length > SHOWN_ROWS" class="panel-note">{{tx('Ещё {n} — в разделе «Заявки».', {n: payments.length - SHOWN_ROWS})}}</p>
     <p v-if="elsewhere(paymentCurrencies)" class="panel-note ov-by-currency"><span>{{tx('По валютам:')}}</span>
      <button v-for="x in paymentCurrencies" :key="x.currency" type="button" class="linkish" :disabled="!canOpenRequests" @click="emit('go', 'requests', {status: 'approved', currency: x.currency, to: today})">{{x.currency}} — {{x.count}}</button></p>
+    <p v-if="refills.length" class="panel-note ov-by-currency"><span>{{tx('Пополнения кассы ждут снятия или получения наличных: {n}', {n: refills.length})}}</span>
+     <button v-for="r in refills.slice(0, SHOWN_ROWS)" :key="r.id" type="button" class="linkish" :disabled="!canOpenRequests" @click="showRequest(r)">{{r.number}}</button></p>
     <p v-if="s.approvedLoaded < s.approvedTotal" class="panel-note">{{tx('Прочитаны {loaded} из {total} утверждённых заявок; остальные — в разделе «Заявки».', {loaded: s.approvedLoaded, total: s.approvedTotal})}}</p>
     <h3 class="ov-sub">{{tx('Ближайшие выплаты · план')}}</h3>
     <div v-if="s.loading || s.dashLoading || requestsOnly && s.requestsLoading" class="panel-sk" aria-hidden="true"><span class="sk"></span></div>

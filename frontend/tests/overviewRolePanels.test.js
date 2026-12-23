@@ -83,7 +83,19 @@ test('compact payment and upcoming lists exclude funding-only parent totals',asy
  const view=mount(overview,propsFor(companies[0],apiFixture([]),ownRole('cashier')));t.after(view.unmount);await settle();
  view.state.s.approved=[overdue,future,{...overdue,id:900,cash_funding:{mode:'batch'},amount:'990000.00'},{...future,id:901,cash_funding:{mode:'batch'},amount:'990000.00'}];await settle();
  assert.deepEqual(view.state.payments.map(row=>row.id),[overdue.id]);
+ assert.doesNotMatch(text(view.container),/Пополнения кассы/);
  assert.deepEqual(view.state.upcoming.map(row=>row.id),[future.id]);
+});
+
+test('a refill that waits for cash is named under the payments and opens its card, without joining their totals',async t=>{
+ const opened=[],view=mount(overview,{...propsFor(companies[0],apiFixture([]),ownRole('cashier')),onOpenRequest:row=>opened.push(row.id)});t.after(view.unmount);await settle();
+ const refill=(id,state,row=overdue)=>({...row,id,number:`SYN-${id}`,cash_funding:{mode:'batch',state}});
+ view.state.s.approved=[overdue,refill(900,'in_transit'),refill(901,'unfunded'),refill(902,'cancelled'),refill(903,'received'),refill(904,'unfunded',future)];await settle();
+ assert.deepEqual(view.state.payments.map(row=>row.id),[overdue.id]);
+ assert.match(text(view.container),/Пополнения кассы ждут снятия или получения наличных: 2\s*SYN-900\s*SYN-901/);
+ assert.doesNotMatch(text(view.container),/SYN-90[234]/);
+ await find(view.container,x=>x.tag==='button'&&text(x)==='SYN-901').props.onClick();
+ assert.deepEqual(opened,[901]);
 });
 
 function assertCompact(view) {

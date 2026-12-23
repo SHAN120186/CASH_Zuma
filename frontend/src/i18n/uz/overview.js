@@ -85,6 +85,7 @@ export default {
   'Прочитаны {loaded} из {total} утверждённых заявок; остальные — в разделе «Заявки».':
     '{total} ta tasdiqlangan arizadan {loaded} tasi oʻqildi; qolganlari — «Arizalar» boʻlimida.',
   'Всего на согласовании в {currency}:': 'Kelishishda jami, {currency}:',
+  'Пополнения кассы ждут снятия или получения наличных: {n}': 'Naqd pul yechish yoki qabul qilishni kutayotgan kassani toʻldirish arizalari: {n}',
   'Пополнения кассы на согласовании в {currency}: {n}': 'Kelishishdagi kassani toʻldirish arizalari, {currency}: {n}',
   'заявка на сумму': 'ariza, summasi',
   'заявки на сумму': 'ariza, summasi',

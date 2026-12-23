@@ -305,7 +305,7 @@ def morning_summary(request: Request, chat_id: int, report_date: date, today: da
 
         payments = [request_line(r, f'Просрочено с {r.due_date:%d.%m.%Y}' if r.due_date < today else '')
                     for r in requests if r.status == 'approved' and r.due_date <= today]
-        marks = decision_marks(s, companies, all_accounts, requests)
+        marks = decision_marks(s, companies, all_accounts, [r for r in requests if r.status == 'pending'])
         who = {None: '', 'can_decide': ' — сейчас некому решить', 'decided_by': ' — решает ВрИО'}
         pending = [request_line(r, STAGE_LABELS[approval_stage(r)] + who[next(iter(marks.get(r.id, ())), None)])
                    for r in requests if r.status == 'pending']
@@ -474,7 +474,7 @@ def daily_summary_payload(s, chat_id, report_date, companies, codes, scope_id, c
         PaymentRequest.account_id.in_(list(accounts)), PaymentRequest.status.in_(['pending', 'approved']),
         PaymentRequest.id.not_in(select(CashFunding.request_id).where(CashFunding.mode=='batch', CashFunding.state=='received')))
                        .order_by(PaymentRequest.due_date, PaymentRequest.id)))
-    marks = decision_marks(s, companies, accounts, open_rows)
+    marks = decision_marks(s, companies, accounts, open_rows, fundings)
     for r in open_rows:
         a = accounts[r.account_id]
         label = STAGE_LABELS[approval_stage(r)] if r.status == 'pending' else (
@@ -860,28 +860,31 @@ def company_members(s):
     return members
 
 
-def decision_marks(s, companies, accounts, requests):
-    """Pending requests that the employee of their stage cannot decide, by the rule the site applies to its own button:
+def decision_marks(s, companies, accounts, requests, fundings=None):
+    """Open requests that the employee of their stage cannot move on, by the rule the site applies to its own button:
     the only director wrote or edited the request, already approved it as acting finance director, lost access to
     «Заявки», or there is no such employee. {id: {'can_decide': False}} when nobody can decide it now,
     {id: {'decided_by': 'acting'}} when only a temporary deputy (ВрИО) can. «Директор — 38» in the group is wrong
     for both: the director has nothing to press. Whoever must change a temporary password still counts: they do it
-    themselves at the next sign-in."""
+    themselves at the next sign-in.
+    An approved request is marked {'can_decide': False} when nobody can pay it, withdraw or receive its cash: the only
+    accountant wrote it, for example (services.check_payer, cash_funding._authorized)."""
     from .services import request_participant_history
     pending = [r for r in requests if r.status == 'pending']
-    if not pending:
+    approved = [r for r in requests if r.status == 'approved']
+    if not pending and not approved:
         return {}
     users = list(s.scalars(select(User).where(User.active.is_(True)).order_by(User.id)))
     members, acting = company_members(s), acting_roles(s)
     history = {}
-    for start in range(0, len(pending), 200):
-        history.update(request_participant_history(s, [r.id for r in pending[start:start + 200]])[0])
+    for start in range(0, len(pending) + len(approved), 200):
+        history.update(request_participant_history(s, [r.id for r in (pending + approved)[start:start + 200]])[0])
     able, result = {}, {}
 
-    def works(u, company):
-        key = (u.id, company.id)
+    def works(u, company, *sections):
+        key = (u.id, company.id, sections)
         if key not in able:
-            able[key] = can_work_in(s, u, company, members, acting, 'requests')
+            able[key] = can_work_in(s, u, company, members, acting, 'requests', *sections)
         return able[key]
 
     for r in pending:
@@ -896,6 +899,23 @@ def decision_marks(s, companies, accounts, requests):
             result[r.id] = {'can_decide': False}
         elif not any(STAGE_ROLE[stage] in roles_in(u, company, members, {}) for u in people):
             result[r.id] = {'decided_by': 'acting'}
+    for r in approved:
+        funding = (fundings or {}).get(r.id)
+        if funding and funding.state not in ('unfunded', 'in_transit', 'received'):
+            continue  # a cancelled withdrawal is only deleted: its own label says so
+        account = accounts[r.account_id]
+        company = companies[account.company_id]
+        from_desk = account.kind == 'cash' and (funding is None or funding.state == 'received')
+        past = history[r.id]
+        stage, people = responsible(r, account, company, users, members, acting, past['all' if from_desk else 'without_check'], funding)
+        if stage and from_desk:
+            # The accountant who only checked the request may also pay it from the desk; reminders go to another person.
+            took_part = participants(r, include_check=False) | past['without_check']
+            people += [u for u in users if u.id not in took_part and 'accountant' in roles_in(u, company, members, acting)]
+        # A payment is posted to «Операции»; a corporate card is paid in the request card itself.
+        sections = ('ledger',) if funding or account.kind != 'card' else ()
+        if not any(works(u, company, *sections) for u in people):
+            result[r.id] = {'can_decide': False}
     return result
 
 
