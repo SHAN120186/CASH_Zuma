@@ -207,7 +207,13 @@ def bot_account_kind(kind):
 def funding_stage_label(funding,fallback):
     if funding and funding.state=='unfunded':return 'Снятие наличных из банка'
     if funding and funding.state=='in_transit':return 'Получение наличных в кассу'
+    # Nobody can pay, withdraw or close it any more: the card on the site offers only to delete it.
+    if funding and funding.state=='cancelled':return 'Снятие наличных отменено, удалите заявку на сайте'
     return fallback
+
+
+def request_purpose(r, funding, categories):
+    return 'Пополнение кассы для группы заявок' if funding and funding.mode=='batch' else categories.get(r.category_id, '')
 
 
 def transit_report_warnings(s,companies,accounts,as_of):
@@ -283,21 +289,28 @@ def morning_summary(request: Request, chat_id: int, report_date: date, today: da
                           key=lambda item: (item[0][0], item[0][1], currency_key(item[0][2])))
             return [{'company': c, **bot_account_kind(k), 'currency': cur, 'amount': money(v)} for (c, k, cur), v in rows] or None
 
+        # A refill of the cash desk is no payment of its own, but its approval waits for a person like any other.
         requests = list(s.scalars(select(PaymentRequest).where(
             PaymentRequest.account_id.in_(list(all_accounts)),
-            PaymentRequest.id.not_in(select(CashFunding.request_id).where(CashFunding.mode=='batch')),
+            or_(PaymentRequest.status == 'pending',
+                PaymentRequest.id.not_in(select(CashFunding.request_id).where(CashFunding.mode=='batch'))),
             PaymentRequest.status.in_(['approved', 'pending'])).order_by(PaymentRequest.due_date, PaymentRequest.id)))
         fundings={f.request_id:f for f in s.scalars(select(CashFunding).where(CashFunding.company_id.in_(list(companies))))}
 
         def request_line(r, label):
             a = all_accounts[r.account_id]
             return {'number': request_number(r), 'company': name[a.company_id], 'currency': a.currency,
-                    'amount': money(r.amount), 'purpose': categories.get(r.category_id, ''),
+                    'amount': money(r.amount), 'purpose': request_purpose(r, fundings.get(r.id), categories),
                     'stage_label':funding_stage_label(fundings.get(r.id),label) if r.status=='approved' else label}
 
-        payments = [request_line(r, f'Просрочено с {r.due_date:%d.%m.%Y}' if r.due_date < today else '')
-                    for r in requests if r.status == 'approved' and r.due_date <= today]
-        pending = [request_line(r, STAGE_LABELS[approval_stage(r)])
+        due = [r for r in requests if r.status == 'approved' and r.due_date <= today]
+        marks = decision_marks(s, companies, all_accounts, [r for r in requests if r.status == 'pending'] + due, fundings)
+        payments = [request_line(r, f'Просрочено с {r.due_date:%d.%m.%Y}' if r.due_date < today else '') for r in due]
+        for r, line in zip(due, payments):
+            if r.id in marks:
+                line['stage_label'] = ' — '.join(filter(None, (line['stage_label'], 'сейчас некому провести оплату')))
+        who = {None: '', 'can_decide': ' — сейчас некому решить', 'decided_by': ' — решает ВрИО'}
+        pending = [request_line(r, STAGE_LABELS[approval_stage(r)] + who[next(iter(marks.get(r.id, ())), None)])
                    for r in requests if r.status == 'pending']
 
         warnings = transit_report_warnings(s,companies,all_accounts,today)
@@ -444,7 +457,11 @@ def daily_summary_payload(s, chat_id, report_date, companies, codes, scope_id, c
                            'account_name': mask_digits(a.name, 80),
                            'to_account_name': mask_digits(target.name, 80) if target else '',
                            'purpose': mask_digits(' · '.join(x for x in (categories.get(t.category_id, ''), t.note) if x), 200),
-                           'date': str(t.date)})
+                           'date': str(t.date),
+                           # 2.52.1: a conversion leg says so itself, so the bot never guesses by its name.
+                           # Only on those legs: other operations, and the revision of days without
+                           # a conversion, stay exactly as before.
+                           **({'conversion': True} if t.kind in totals and t.category_id in conversion_ids else {})})
 
     def movements(kind):
         rows = sorted((totals[kind] if kind in totals else conversion).items(),
@@ -454,18 +471,25 @@ def daily_summary_payload(s, chat_id, report_date, companies, codes, scope_id, c
 
     open_requests = []
     fundings={f.request_id:f for f in s.scalars(select(CashFunding).where(CashFunding.company_id.in_(list(companies))))}
-    for r in s.scalars(select(PaymentRequest).where(
+    # A request that refills the cash desk for a group of requests is not an expense of its own, but people still
+    # decide, withdraw and receive it on the site: it leaves this list when the cash is in the desk, as there.
+    open_rows = list(s.scalars(select(PaymentRequest).where(
         PaymentRequest.account_id.in_(list(accounts)), PaymentRequest.status.in_(['pending', 'approved']),
-        PaymentRequest.id.not_in(select(CashFunding.request_id).where(CashFunding.mode=='batch')))
-                       .order_by(PaymentRequest.due_date, PaymentRequest.id)):
+        PaymentRequest.id.not_in(select(CashFunding.request_id).where(CashFunding.mode=='batch', CashFunding.state=='received')))
+                       .order_by(PaymentRequest.due_date, PaymentRequest.id)))
+    marks = decision_marks(s, companies, accounts, open_rows, fundings)
+    for r in open_rows:
         a = accounts[r.account_id]
         label = STAGE_LABELS[approval_stage(r)] if r.status == 'pending' else (
             f'Просрочено с {r.due_date:%d.%m.%Y}' if r.due_date < current_day else 'Ожидает оплаты')
-        if r.status=='approved':label=funding_stage_label(fundings.get(r.id),label)
+        funding=fundings.get(r.id)
+        if r.status=='approved':label=funding_stage_label(funding,label)
         open_requests.append({'number': request_number(r), 'company': names[a.company_id],
                               'company_code': companies[a.company_id].code, 'currency': a.currency,
-                              'amount': money(r.amount), 'purpose': mask_digits(categories.get(r.category_id, ''), 200),
-                              'stage_label': label, 'status': r.status, 'due_date': str(r.due_date)})
+                              'amount': money(r.amount), 'purpose': mask_digits(request_purpose(r, funding, categories), 200),
+                              'stage_label': label, 'status': r.status, 'due_date': str(r.due_date),
+                              # Only such requests carry a mark, and the revision below does not see it.
+                              **marks.get(r.id, {})})
 
     result = {'chat_id': chat_id, 'report_date': str(report_date), 'generated_at': utc_iso(now()),
               'companies': codes, 'scope_id': scope_id, 'balances': balances, 'opening_balances': opening_balances,
@@ -483,6 +507,9 @@ def daily_summary_payload(s, chat_id, report_date, companies, codes, scope_id, c
     financial_fields = ('report_date', 'companies', 'balances', 'opening_balances', 'income', 'expense',
                         'operations', 'open_requests', 'open_requests_as_of', 'warnings') + (('conversion',) if conversion else ())
     revision_payload = {key: result[key] for key in financial_fields}
+    # Who may decide is no change of money or of a request: appointing a deputy after 20:00 must not send the
+    # whole evening report again. The bot adds the marks to the token of its own pages.
+    revision_payload['open_requests'] = [{k: v for k, v in row.items() if k not in ('can_decide', 'decided_by')} for row in open_requests]
     result['revision'] = hashlib.sha256(json.dumps(revision_payload, ensure_ascii=False, sort_keys=True,
                                                   separators=(',', ':')).encode('utf-8')).hexdigest()
     return result
@@ -812,8 +839,8 @@ def responsible(r, account, company, users, members, acting=None, past=None, fun
     return stage, [u for u in users if u.id not in excluded and fits(roles_in(u, company, members, acting))]
 
 
-def funding_reminder_sections(s,user,company,members,acting):
-    """Match the cash-funding HTTP guard without mutating a shared bot user."""
+def can_work_in(s,user,company,members,acting,*sections):
+    """Match the HTTP guard of the personal section settings without mutating a shared bot user."""
     if user.role=='admin':return False
     if user.role=='founder':return False
     from .section_access import defaults,stored
@@ -821,7 +848,80 @@ def funding_reminder_sections(s,user,company,members,acting):
     modes=defaults(permissions)
     for section,mode in stored(s,company.id,user.id).get('sections',{}).items():
         if mode!='default':modes[section]=mode
-    return all(modes.get(section)=='edit' for section in ('requests','ledger'))
+    return all(modes.get(section)=='edit' for section in sections)
+
+
+def company_members(s):
+    """Assignments of every company: {company: {user: role}}; ``_valid`` keeps the real business ones,
+    because a person assigned to several companies works in none (can_open)."""
+    business=set(s.scalars(select(Company.id).where(Company.code != SERVICE_CODE)))
+    members = {}
+    for m in s.scalars(select(CompanyUser)):
+        members.setdefault(m.company_id, {})[m.user_id] = m.role
+        if m.role in COMPANY_ROLES and m.company_id in business:
+            members.setdefault('_valid', {}).setdefault(m.company_id, set()).add(m.user_id)
+    return members
+
+
+def decision_marks(s, companies, accounts, requests, fundings=None):
+    """Open requests that the employee of their stage cannot move on, by the rule the site applies to its own button:
+    the only director wrote or edited the request, already approved it as acting finance director, lost access to
+    «Заявки», or there is no such employee. {id: {'can_decide': False}} when nobody can decide it now,
+    {id: {'decided_by': 'acting'}} when only a temporary deputy (ВрИО) can. «Директор — 38» in the group is wrong
+    for both: the director has nothing to press. Whoever must change a temporary password still counts: they do it
+    themselves at the next sign-in.
+    An approved request is marked {'can_decide': False} when nobody can pay it, withdraw or receive its cash: the only
+    accountant wrote it, for example (services.check_payer, cash_funding._authorized)."""
+    from .services import request_participant_history
+    pending = [r for r in requests if r.status == 'pending']
+    approved = [r for r in requests if r.status == 'approved']
+    if not pending and not approved:
+        return {}
+    users = list(s.scalars(select(User).where(User.active.is_(True)).order_by(User.id)))
+    members, acting = company_members(s), acting_roles(s)
+    # Only people who can move a request on in some role, once per company: hundreds of requests are checked against them.
+    rights = {'request_check', 'approve', 'pay_bank', 'pay_cash'}
+    staff = {company.id: [u for u in users if any(rights & PERMS.get(role, set()) for role in roles_in(u, company, members, acting))]
+             for company in companies.values()}
+    history = {}
+    for start in range(0, len(pending) + len(approved), 200):
+        history.update(request_participant_history(s, [r.id for r in (pending + approved)[start:start + 200]])[0])
+    able, result = {}, {}
+
+    def works(u, company, *sections):
+        key = (u.id, company.id, sections)
+        if key not in able:
+            able[key] = can_work_in(s, u, company, members, acting, 'requests', *sections)
+        return able[key]
+
+    for r in pending:
+        account = accounts[r.account_id]
+        company = companies[account.company_id]
+        past = round_participants(s, r, batch={'participant_history': history})
+        if approval_stage(r) != 'check':
+            past = set(past) | history[r.id]['converters']
+        stage, people = responsible(r, account, company, staff[company.id], members, acting, past)
+        people = [u for u in people if works(u, company)]
+        if not people:
+            result[r.id] = {'can_decide': False}
+        elif not any(STAGE_ROLE[stage] in roles_in(u, company, members, {}) for u in people):
+            result[r.id] = {'decided_by': 'acting'}
+    for r in approved:
+        funding = (fundings or {}).get(r.id)
+        if funding and funding.state not in ('unfunded', 'in_transit', 'received'):
+            continue  # a cancelled withdrawal is only deleted: its own label says so
+        account = accounts[r.account_id]
+        company = companies[account.company_id]
+        from_desk = account.kind == 'cash' and (funding is None or funding.state == 'received')
+        past = history[r.id]
+        stage, people = responsible(r, account, company, staff[company.id], members, acting, past['all' if from_desk else 'without_check'], funding)
+        if stage and from_desk:
+            # The accountant who only checked the request may also pay it from the desk; reminders go to another person.
+            took_part = participants(r, include_check=False) | past['without_check']
+            people += [u for u in staff[company.id] if u.id not in took_part and 'accountant' in roles_in(u, company, members, acting)]
+        if not any(works(u, company, 'ledger') for u in people):  # every payment is posted to «Операции»
+            result[r.id] = {'can_decide': False}
+    return result
 
 
 def acting_roles(s):
@@ -854,25 +954,22 @@ def pending_items(s, user_id=None, company_id=None):
     if company_id is not None:
         company_query = company_query.where(Company.id == company_id)
     companies = {c.id: c for c in s.scalars(company_query)}
-    all_business_ids = set(s.scalars(select(Company.id).where(Company.code != SERVICE_CODE)))
     accounts = {a.id: a for a in s.scalars(select(Account).where(Account.company_id.in_(list(companies))))}
     categories = {c.id: c.name for c in s.scalars(select(Category))}
     fundings={f.request_id:f for f in s.scalars(select(CashFunding).where(CashFunding.company_id.in_(list(companies))))}
     links = {link.user_id: link.telegram_user_id for link in s.scalars(select(TelegramLink))}
-    members = {}
-    for m in s.scalars(select(CompanyUser)):
-        members.setdefault(m.company_id, {})[m.user_id] = m.role
-        if m.role in COMPANY_ROLES and m.company_id in all_business_ids:
-            members.setdefault('_valid', {}).setdefault(m.company_id, set()).add(m.user_id)
-    acting = acting_roles(s)
+    members, acting = company_members(s), acting_roles(s)
+    able = {}  # one read of the section settings per person and company, not per request
     # Every change of a request (creation, edit, decision, payment reversal) is audited
     # with entity='request'; the latest one is when it entered its current stage.
     entered = {}
     # 2.40.0 и 2.48.0: смена банка оплаты или банка получения наличных не меняет этап заявки и не сбрасывает срок ожидания.
+    # Перенос даты согласующим (2.43.0) тоже: после него директору приходило «🆕 Заявка ждёт вашего действия» о его же переносе.
     from .services import CASH_BANK_ACTION, PAYMENT_ACCOUNT_ACTION
     for entity_id, stamp in s.execute(select(Audit.entity_id, func.max(Audit.created_at))
                                       .where(Audit.entity == 'request',
-                                             Audit.action.not_in((PAYMENT_ACCOUNT_ACTION, CASH_BANK_ACTION)))
+                                             Audit.action.not_in((PAYMENT_ACCOUNT_ACTION, CASH_BANK_ACTION,
+                                                                  'Действие по заявке: pay_date')))
                                       .group_by(Audit.entity_id)):
         if str(entity_id).isdigit():
             entered[int(entity_id)] = stamp
@@ -897,8 +994,12 @@ def pending_items(s, user_id=None, company_id=None):
         if r.id in converters:
             past = set(past) | converters[r.id]
         stage, people = responsible(r, account, company, users, members, acting, past,funding)
-        if funding and r.status=='approved':
-            people=[u for u in people if funding_reminder_sections(s,u,company,members,acting)]
+        # The site refuses an action in a section that is hidden or only for looking: no reminder about it either.
+        # Every payment is posted to «Операции», a corporate card too.
+        sections=('requests','ledger') if r.status=='approved' else ('requests',)
+        for u in people:
+            if (u.id,company.id,sections) not in able:able[(u.id,company.id,sections)]=can_work_in(s,u,company,members,acting,*sections)
+        people=[u for u in people if able[(u.id,company.id,sections)]]
         since = entered.get(r.id, r.created_at)
         if r.status == 'approved':
             # Payment waits from the start of the working day it is due, not from the approval.

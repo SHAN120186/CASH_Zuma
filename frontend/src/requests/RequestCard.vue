@@ -22,7 +22,7 @@ const props = defineProps({
   accounts: {type: Array, default: () => []},
   categories: {type: Array, default: () => []},
 });
-const emit = defineEmits(['close', 'changed', 'edit', 'record-payment', 'payments-recorded', 'open-request']);
+const emit = defineEmits(['close', 'changed', 'edit', 'record-payment', 'payments-recorded', 'open-request', 'loaded']);
 
 const r = ref(null), error = ref(''), busy = ref(false), notice = ref(''), dialog = ref(null), rules = ref(props.dues);
 const decision = ref({action: '', note: '', date: ''}), showHistory = ref({}), removing = ref(null), removeReason = ref('');
@@ -56,6 +56,7 @@ async function load(afterAction = false) {
   try {
     const shownDate = r.value?.date;
     r.value = await props.api(`/api/requests/${props.id}`);
+    emit('loaded', r.value);
     if (!options.value.some(o => o[0] === decision.value.action)) decision.value = {action: options.value[0]?.[0] || '', note: '', date: r.value.date};
     // 2.43.0: дата, которую сотрудник не менял, следует за заявкой (иначе повтор после обновления вернул бы прежнюю дату).
     else if (decision.value.date === shownDate || !decision.value.date) decision.value.date = r.value.date;
@@ -306,6 +307,10 @@ onUnmounted(() => document.removeEventListener('keydown', onKey));
           @busy="busy = $event" @done="bankChanged" @cancel="changingBank = false" @stale="bankStale" />
         <RequestBankMatches v-if="(can('pay') || can('pay_wait')) && r.channel === 'bank'" :api="api" :request="r" :money="money" @busy="busy = $event" @changed="treasuryChanged" />
 
+        <p v-if="r.payment_excluded" class="warning" style="margin-top:14px">{{ r.payment_excluded === 'section'
+          ? tx('Раздел «Заявки» или «Операции» закрыт для вас либо открыт только для просмотра, поэтому сайт не примет от вас оплату. Доступ меняет администратор.')
+          : tx('Оплату этой заявки проводит другой сотрудник: вы создали, изменили или согласовали её. Если банк уже списал деньги, второй раз не платите: верните заявку финансовому директору, после нового согласования она закроется по выписке. Если ещё не списал, администратор назначает второго бухгалтера или ВрИО.') }}</p>
+        <p v-if="r.decision_excluded" class="warning" style="margin-top:14px">{{ tx('Вы уже участвовали в этой заявке: создали или изменили её либо согласовали на другом этапе. Решение принимает другой сотрудник. Если его нет, администратор назначает ВрИО из тех, кто в заявке не участвовал.') }}</p>
         <form v-if="options.length" class="rq-decision card" @submit.prevent="decide">
           <h3>{{ tx('Решение') }}</h3>
           <div class="form-grid">

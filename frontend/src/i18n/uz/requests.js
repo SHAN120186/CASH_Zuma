@@ -110,6 +110,12 @@ export default {
   'Проверено: реквизиты и комплектность': 'Tekshirildi: rekvizitlar va hujjatlar toʻliqligi',
   'Согласовать': 'Kelishish',
   'Вернуть на доработку': 'Qayta ishlashga qaytarish',
+  'Раздел «Заявки» или «Операции» закрыт для вас либо открыт только для просмотра, поэтому сайт не примет от вас оплату. Доступ меняет администратор.':
+    '«Arizalar» yoki «Operatsiyalar» boʻlimi siz uchun yopiq yoki faqat koʻrish uchun ochiq, shuning uchun sayt sizdan toʻlovni qabul qilmaydi. Kirish huquqini administrator oʻzgartiradi.',
+  'Оплату этой заявки проводит другой сотрудник: вы создали, изменили или согласовали её. Если банк уже списал деньги, второй раз не платите: верните заявку финансовому директору, после нового согласования она закроется по выписке. Если ещё не списал, администратор назначает второго бухгалтера или ВрИО.':
+    'Bu arizaning toʻlovini boshqa xodim amalga oshiradi: siz uni yaratgansiz, oʻzgartirgansiz yoki tasdiqlagansiz. Bank pulni yechib olgan boʻlsa, ikkinchi marta toʻlamang: arizani moliya direktoriga qaytaring, qayta kelishuvdan soʻng u koʻchirma boʻyicha yopiladi. Hali yechmagan boʻlsa, administrator ikkinchi buxgalterni yoki v.b.ni tayinlaydi.',
+  'Вы уже участвовали в этой заявке: создали или изменили её либо согласовали на другом этапе. Решение принимает другой сотрудник. Если его нет, администратор назначает ВрИО из тех, кто в заявке не участвовал.':
+    'Siz bu arizada allaqachon qatnashgansiz: uni yaratgansiz yoki oʻzgartirgansiz yoxud boshqa bosqichda tasdiqlagansiz. Qarorni boshqa xodim qabul qiladi. Bunday xodim boʻlmasa, administrator arizada qatnashmaganlardan birini v.b. etib tayinlaydi.',
   'Вернуть финансовому директору': 'Moliya direktoriga qaytarish',
   'Закрыть без оплаты': 'Toʻlovsiz yopish',
   'Перенести дату': 'Sanani koʻchirish',

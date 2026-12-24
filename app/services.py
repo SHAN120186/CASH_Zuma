@@ -1063,11 +1063,20 @@ def dashboard(s,currency,horizon=30):
     conversion_ids=set(s.scalars(select(Category.id).where(Category.activity=='conversion')))
     period=[t for t in s.scalars(effective_cashflows(s)) if t.account_id in ids and t.date.year==start.year and t.date.month==start.month
             and t.date<=start and t.category_id not in conversion_ids]
+    # A refill of the cash desk repeats the money of its group of requests: it is counted beside them, never summed.
+    refills=sum(r.status=='pending' and r.id in batch_ids for r in req)
+    # Approved requests whose cash waits for somebody apart from the payments, whatever their date, as the bot counts them:
+    # refills to withdraw or to receive, and requests whose withdrawal was cancelled (they can only be deleted).
+    cash_ids={a.id for a in accounts if a.kind=='cash'}
+    states={f.request_id:(f.mode,f.state) for f in s.scalars(select(CashFunding).where(
+        CashFunding.cash_account_id.in_(cash_ids),CashFunding.state.in_(('unfunded','in_transit','cancelled'))))} if cash_ids else {}
+    cash_tasks=[{'id':r.id,'number':f'CF-{r.id:05d}','state':states[r.id][1]} for r in sorted(req,key=lambda r:(r.due_date,r.id))
+                if r.status=='approved' and r.id in states and (states[r.id][0]=='batch' or states[r.id][1]=='cancelled')]
     pending=[r for r in req if r.status=='pending' and r.id not in batch_ids]
     return {'currency':currency,'as_of':str(start),'account_count':len(accounts),'balance':money(current) if accounts else None,
             'bank_pending_debits':money(bank_hold),'in_transit_balance':money(in_transit),
             'spendable_balance':money(current-bank_hold-in_transit) if accounts else None,
-            'reserve':money(reserve),'pending_count':len(pending),'pending_amount':money(sum(r.amount for r in pending)),
+            'reserve':money(reserve),'pending_count':len(pending),'pending_amount':money(sum(r.amount for r in pending)),'pending_refills':refills,'cash_tasks':cash_tasks,
             'incoming7':money(sum(r.amount for r in receipt if max(start,r.due_date)<start+timedelta(days=7))),
             'outgoing7':money(sum(external_amount(r)+planned_fee(r) for r in approved if max(start,r.due_date)<start+timedelta(days=7))),
             'fact_in':money(sum(t.amount for t in period if t.kind=='in')),'fact_out':money(sum(t.amount for t in period if t.kind=='out')),

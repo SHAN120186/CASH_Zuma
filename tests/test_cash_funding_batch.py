@@ -191,6 +191,15 @@ class CashFundingBatchTests(CashFundingTests):
         self.assertEqual(dash['fact_out'],'920000.00');self.assertEqual(dash['outgoing7'],'0.00')
         self.assertEqual(self.state()['groups'][0]['request_ids'],self.children)
 
+    def test_a_second_group_issues_the_rest_of_one_withdrawal(self):
+        # PostgreSQL returns the sum of the groups already issued as NUMERIC: signing the second one ended with 500.
+        self.fixture();first,second=self.children
+        self.pay(self.body([first]))
+        result,_,preview=self.pay(self.body([second],key='synthetic-cash-batch-key-0002'))
+        self.assertEqual((preview['remaining_amount'],result['remaining_amount']),('80000.00','80000.00'))
+        self.assertEqual(sorted(group['request_ids'] for group in self.state()['groups']),sorted([[first],[second]]))
+        self.assertTrue(all(self.row(id)['status']=='paid' for id in self.children))
+
     def test_preview_has_no_writes_and_rollback_is_atomic(self):
         self.fixture();body=self.body();before=self.state()
         preview=self.preview(body);self.assertEqual(preview.status_code,200,preview.text)

@@ -1,5 +1,5 @@
 <script setup>
-import {computed, onBeforeUnmount, ref, watch} from 'vue';
+import {computed, nextTick, onBeforeUnmount, ref, watch} from 'vue';
 import BalanceCard from './BalanceCard.vue';
 import ForecastCard from './ForecastCard.vue';
 import AppIcon from '../AppIcon.vue';
@@ -76,9 +76,11 @@ async function allPages(path, params, maxPages, gen) {
   return {items, total: Number.isFinite(total) ? total : items.length};
 }
 
-async function load() {
+// `quiet`: the same overview read again (after a decision, by the refresh button, on a return to the tab). What is
+// on screen stays until the new answer: an opened queue must not vanish under the person who works through it.
+async function load(quiet = false) {
   const gen = ++generation, dashStart = dashGeneration;
-  s.value = fresh();
+  s.value = quiet ? {...s.value, errors: {}} : fresh();
   const c = props.currency, cid = props.companyId, today = props.today, days = horizon.value;
   const month = today.slice(0, 7), prevDay = sameDayPreviousMonth(today);
   const report = day => props.api(`/api/group-report?${q({company_id: cid, currency: c, scenario: 'A', month: day.slice(0, 7), day})}`);
@@ -86,9 +88,12 @@ async function load() {
   // Request lists may take several pages; they fill in after the balance and
   // KPIs are already on screen. The API returns the earliest due dates first;
   // read the allowed page window to retain honest totals and stable previews.
+  // Whoever decides or pays gets the whole queue: the currency switch selects balances, and dollar requests
+  // must not look like «nothing to do» on a page that opens in UZS. The bot counts them the same way.
+  const decides = props.has('approve') || props.has('request_check'), pays = props.requestsOnly && canPayAny(props.has);
   const requests = props.showRequestPanels && (!props.requestsOnly || props.canOpenRequests) ? Promise.all([
-    settle(allPages('/api/requests', {state: 'pending', currency: c}, MAX_REQUEST_PAGES, gen)),
-    settle(allPages('/api/requests', {state: 'approved', currency: c, ...(!props.requestsOnly ? {date_to: today} : {})}, MAX_REQUEST_PAGES, gen)),
+    settle(allPages('/api/requests', {state: 'pending', ...(decides ? {} : {currency: c})}, MAX_REQUEST_PAGES, gen)),
+    settle(allPages('/api/requests', {state: 'approved', ...(pays ? {} : {currency: c}), ...(!props.requestsOnly ? {date_to: today} : {})}, MAX_REQUEST_PAGES, gen)),
   ]) : Promise.resolve(null);
   const receiveRequests = results => {
     if (gen !== generation || !results) return;
@@ -194,7 +199,9 @@ async function reloadForecast() {
   }
 }
 
-watch(() => [props.refresh, props.currency, props.companyId, props.showRequestPanels, props.requestsOnly, props.canOpenRequests], load, {immediate: true});
+const settled = () => !s.value.loading && !s.value.requestsLoading && !s.value.budgetsLoading && !Object.values(s.value.errors).some(Boolean);
+watch(() => [props.refresh, props.currency, props.companyId, props.showRequestPanels, props.requestsOnly, props.canOpenRequests],
+  (now, old) => load(!!old && now.slice(1).every((value, i) => value === old[i + 1]) && settled()), {immediate: true});
 watch(horizon, (h, old) => { if (h !== old) reloadForecast(); });
 watch(scenario, () => { s.value = {...s.value, report: null, errors: {...s.value.errors, report: ''}}; loadReport(); });
 onBeforeUnmount(() => { generation++; dashGeneration++; });
@@ -270,8 +277,8 @@ const upcoming = computed(() => {
   if (props.requestsOnly) {
     if (!props.canOpenRequests) return [];
     const until = addDays(props.today, horizon.value - 1);
-    return [...(s.value.approved || [])].filter(r => r.cash_funding?.mode !== 'batch' && r.date > props.today && r.date <= until).sort(byDue).slice(0, 5)
-      .map(r => ({id: r.id, date: r.date, name: r.counterparty, amount: r.amount}));
+    return [...(s.value.approved || [])].filter(r => isPayment(r) && r.date > props.today && r.date <= until).sort(byDue).slice(0, 5)
+      .map(r => ({id: r.id, date: r.date, name: r.counterparty, amount: r.amount, currency: r.currency}));
   }
   const out = [];
   for (const d of s.value.dash?.forecast || []) {
@@ -287,8 +294,46 @@ const hasUnreconciledBalance = computed(() => accountList.value.some(a => a.curr
 const pendingPreview = computed(() => props.showRequestPanels ? [...(s.value.pendingAll || [])].sort(byDue).slice(0, PENDING_PREVIEW) : []);
 
 const byDue = (a, b) => a.date.localeCompare(b.date) || a.id - b.id;
-const payments = computed(() => props.showRequestPanels ? (s.value.approved || []).filter(r => r.cash_funding?.mode !== 'batch' && r.date <= props.today).sort(byDue) : []);
+// A refill of the cash desk is no payment of its own: its money is already in the requests of its group. A request whose
+// withdrawal was cancelled cannot be paid any more, only deleted.
+const isPayment = r => r.cash_funding?.mode !== 'batch' && r.cash_funding?.state !== 'cancelled';
+const payments = computed(() => props.showRequestPanels ? (s.value.approved || []).filter(r => isPayment(r) && r.date <= props.today).sort(byDue) : []);
+// Both still wait for somebody and the bot counts them whatever their date, so they are named under the payments. The
+// short overview reads every approved request; the full one gets them with the totals of the selected currency.
+const cashTasks = computed(() => !props.showRequestPanels ? [] : !props.requestsOnly ? s.value.dash?.cash_tasks || []
+  : (s.value.approved || []).filter(r => !isPayment(r) && ['unfunded', 'in_transit', 'cancelled'].includes(r.cash_funding.state)).sort(byDue)
+    .map(r => ({id: r.id, number: r.number, state: r.cash_funding.state})));
+const cashNotes = computed(() => {
+  const waiting = cashTasks.value.filter(r => r.state !== 'cancelled'), dead = cashTasks.value.filter(r => r.state === 'cancelled');
+  const words = {n: waiting.length, currency: props.currency};
+  return [{rows: waiting, text: props.requestsOnly && canPay.value ? tx('Пополнения кассы ждут снятия или получения наличных: {n}', words)
+    : tx('Пополнения кассы в {currency} ждут снятия или получения наличных: {n}', words)},
+    {rows: dead, text: tx('Снятие наличных отменено, удалите заявку:')}].filter(x => x.rows.length);
+});
 const decisions = computed(() => props.showRequestPanels ? [...(s.value.pending || [])].sort(byDue) : []);
+// How many of them are in each currency: the list in «Заявки» is filtered by one. Its button opens the selected
+// currency, or the one where the requests are if the selected one has none.
+const byCurrency = rows => ['UZS', 'USD', 'EUR'].map(currency => ({currency, count: rows.filter(r => r.currency === currency).length})).filter(x => x.count);
+// `spare`: what the opened list will show when nothing is due or waits for this person now.
+function target(counts, spare) {
+  const found = counts.length ? counts : byCurrency(spare || []);
+  return !found.length || found.some(x => x.currency === props.currency) ? props.currency : [...found].sort((a, b) => b.count - a.count)[0].currency;
+}
+const elsewhere = counts => counts.some(x => x.currency !== props.currency);
+const decisionCurrencies = computed(() => byCurrency(decisions.value));
+const paymentCurrencies = computed(() => byCurrency(payments.value));
+// «Заявки» mixes the stages, so this block is the only list of one's own decisions: it opens to the end, and
+// the numbers by currency narrow it in place (the same number in «Заявки» would include other stages).
+const allDecisions = ref(false), decisionCurrency = ref('');
+const listedDecisions = computed(() => {
+  const rows = decisions.value.filter(r => r.currency === decisionCurrency.value);
+  return rows.length ? rows : decisions.value;
+});
+async function toggleDecisions() {
+  allDecisions.value = !allDecisions.value;
+  // A long list folds above the button that was pressed: bring the person back to it.
+  if (!allDecisions.value) { await nextTick(); scrollTo('ov-decisions'); }
+}
 // Решения по заявкам принимают согласующие и расчётный бухгалтер (проверка реквизитов).
 const approver = computed(() => props.showRequestPanels && (!props.requestsOnly || props.canOpenRequests) && (props.has('approve') || props.has('request_check')));
 // Paying a request needs a payment right; the general right to write never pays.
@@ -356,7 +401,8 @@ const chips = computed(() => {
   if (props.showRequestPanels) {
     const pay = e.approved ? null : payments.value.length;
     out.push({target: 'ov-payments', text: count(pay, s.value.approvedLoaded < s.value.approvedTotal),
-      words: plural(pay ?? 0, tx('платёж к оплате'), tx('платежа к оплате'), tx('платежей к оплате')), tone: pay ? 'hot' : ''});
+      // The decisions beside it cover every currency, these payments only the selected one.
+      words: tx('{words} в {currency}', {words: plural(pay ?? 0, tx('платёж к оплате'), tx('платежа к оплате'), tx('платежей к оплате')), currency: props.currency}), tone: pay ? 'hot' : ''});
   }
   const gaps = riskGaps.value.length, n = risks.value.length;
   out.push({target: 'ov-risks', text: s.value.budgetsLoading ? '…' : gaps && !n && !s.value.requestsLoading ? '—' : count(n, gaps > 0),
@@ -405,7 +451,7 @@ const signedLedger = t => (t.kind === 'out' ? -1 : t.kind === 'in' ? 1 : 0) * (t
     :history="s.history" :history-deferred="!detailsRequested" :history-note="s.errors.history ? tx('График не загрузился: {error}', {error: tx(s.errors.history)}) : s.errors.accounts ? tx('Счета не загрузились: {error}', {error: tx(s.errors.accounts)})
      : s.errors.archived ? tx('Архивные счета не загрузились, история остатка недоступна: {error}', {error: tx(s.errors.archived)}) : tx(s.historyNote)"
     :can-open-report="has('export')" :can-add-account="has('write')" :can-open-day="has('ledger')"
-    @retry="load" @open-report="emit('go', 'report')" @add-account="emit('go', 'accounts')" @open-day="d => emit('go', 'ledger', {from: d, to: d})"/>
+    @retry="load()" @open-report="emit('go', 'report')" @add-account="emit('go', 'accounts')" @open-day="d => emit('go', 'ledger', {from: d, to: d})"/>
 
    <div class="ov-kpis" role="group" :aria-label="tx('Показатели месяца')">
     <template v-if="kpi && balanceState !== 'empty'">
@@ -417,17 +463,17 @@ const signedLedger = t => (t.kind === 'out' ? -1 : t.kind === 'in' ? 1 : 0) * (t
     </template>
     <template v-else-if="s.loading"><div v-for="n in 4" :key="n" class="ov-kpi" aria-hidden="true"><span class="sk sk-l"></span><span class="sk sk-v"></span><span class="sk sk-l"></span></div></template>
     <div v-else-if="balanceState === 'empty'" class="ov-kpi kpi-err"><span class="kpi-l">{{tx('Показатели месяца')}}</span><span class="kpi-s">{{tx('Появятся вместе со счётом в {currency}.', {currency})}}</span></div>
-    <div v-else class="ov-kpi kpi-err"><span class="kpi-l">{{tx('Показатели месяца не загрузились')}}</span><span class="kpi-s">{{s.errors.dash ? tx(s.errors.dash) : tx('Нет данных')}}</span><button type="button" class="secondary tiny" @click="load">{{tx('Повторить')}}</button></div>
+    <div v-else class="ov-kpi kpi-err"><span class="kpi-l">{{tx('Показатели месяца не загрузились')}}</span><span class="kpi-s">{{s.errors.dash ? tx(s.errors.dash) : tx('Нет данных')}}</span><button type="button" class="secondary tiny" @click="load()">{{tx('Повторить')}}</button></div>
    </div>
   </div>
 
   <div class="ov-grid">
    <section v-if="approver" id="ov-decisions" class="panel span-7" tabindex="-1" aria-labelledby="ov-dec-h">
-    <header class="panel-h"><h2 id="ov-dec-h">{{requestsOnly ? tx('На согласовании') : tx('Ждут вашего решения')}}</h2><button type="button" class="ghost tiny" @click="emit('go', 'requests', {status: 'pending'})">{{tx('Все заявки')}} <AppIcon name="arrow"/></button></header>
+    <header class="panel-h"><h2 id="ov-dec-h">{{requestsOnly ? tx('На согласовании') : tx('Ждут вашего решения')}}</h2><button type="button" class="ghost tiny" @click="emit('go', 'requests', {status: 'pending', currency: listedDecisions.length < decisions.length ? decisionCurrency : target(decisionCurrencies, s.pendingAll)})">{{tx('Все заявки')}} <AppIcon name="arrow"/></button></header>
     <div v-if="s.loading || s.requestsLoading" class="panel-sk" aria-hidden="true"><span class="sk"></span><span class="sk"></span></div>
     <p v-else-if="s.errors.pending" class="panel-err">{{tx('Заявки не загрузились: {error}', {error: tx(s.errors.pending)})}}</p>
     <ul v-else-if="decisions.length" class="rows">
-     <li v-for="r in decisions.slice(0, SHOWN_ROWS)" :key="r.id">
+     <li v-for="r in allDecisions ? listedDecisions : listedDecisions.slice(0, SHOWN_ROWS)" :key="r.id">
       <button type="button" class="row" :disabled="!canOpenRequests" @click="showRequest(r)">
        <span class="row-main"><b>{{r.number}} · {{r.counterparty}}</b><small>{{r.purpose}}</small><small>{{stage(r)}} · {{tx('до {date}', {date: formatShortDate(r.date)})}}<template v-if="r.priority !== 'normal'"> · <em class="prio">{{r.priority === 'urgent' ? tx('срочно') : tx('высокий приоритет')}}</em></template></small>
         <span v-if="track" class="trk"><template v-for="(st, i) in track(r)" :key="i"><span v-if="i" class="ln"></span><span class="st" :class="st.c === 'skip' ? '' : st.c"><u>{{marks[st.c]}}</u>{{tx(st.l)}}</span></template></span></span>
@@ -435,10 +481,13 @@ const signedLedger = t => (t.kind === 'out' ? -1 : t.kind === 'in' ? 1 : 0) * (t
       </button>
      </li>
     </ul>
-    <div v-else class="ov-empty"><span class="empty-ic" aria-hidden="true">✓</span><p>{{tx('Решений от вас по {currency} сейчас не требуется.', {currency})}}</p></div>
-    <p v-if="decisions.length > SHOWN_ROWS" class="panel-note">{{tx('Ещё {n} — в разделе «Заявки».', {n: decisions.length - SHOWN_ROWS})}}</p>
+    <div v-else class="ov-empty"><span class="empty-ic" aria-hidden="true">✓</span><p>{{tx('Решений от вас сейчас не требуется.')}}</p></div>
+    <button v-if="listedDecisions.length > SHOWN_ROWS" type="button" class="secondary tiny ov-more" :aria-expanded="allDecisions" @click="toggleDecisions">{{allDecisions ? tx('Свернуть') : tx('Показать ещё {n}', {n: listedDecisions.length - SHOWN_ROWS})}}</button>
+    <p v-if="elsewhere(decisionCurrencies)" class="panel-note ov-by-currency"><span>{{tx('По валютам:')}}</span>
+     <button v-for="x in decisionCurrencies" :key="x.currency" type="button" class="linkish" :class="{on: decisionCurrency === x.currency}" :aria-pressed="decisionCurrency === x.currency" @click="decisionCurrency = decisionCurrency === x.currency ? '' : x.currency">{{x.currency}} — {{x.count}}</button></p>
     <p v-if="s.pendingLoaded < s.pendingTotal" class="panel-note">{{tx('Прочитаны {loaded} из {total} заявок на согласовании; остальные — в разделе «Заявки».', {loaded: s.pendingLoaded, total: s.pendingTotal})}}</p>
-    <p v-if="s.dash?.pending_count" class="ov-pend-total">{{tx('Всего на согласовании:')}} <b>{{s.dash.pending_count}}</b> {{plural(s.dash.pending_count, tx('заявка на сумму'), tx('заявки на сумму'), tx('заявок на сумму'))}} <b :title="amountTitle(toCents(s.dash.pending_amount), currency)">{{formatAmount(toCents(s.dash.pending_amount), currency)}}</b> {{currency}}</p>
+    <p v-if="s.dash?.pending_count" class="ov-pend-total">{{tx('Всего на согласовании в {currency}:', {currency})}} <b>{{s.dash.pending_count}}</b> {{plural(s.dash.pending_count, tx('заявка на сумму'), tx('заявки на сумму'), tx('заявок на сумму'))}} <b :title="amountTitle(toCents(s.dash.pending_amount), currency)">{{formatAmount(toCents(s.dash.pending_amount), currency)}}</b> {{currency}}</p>
+    <p v-if="s.dash?.pending_refills" class="ov-pend-total">{{tx('Кроме того, пополнения кассы на согласовании в {currency}: {n}', {currency, n: s.dash.pending_refills})}}</p>
    </section>
    <section v-else-if="showRequestPanels" class="panel span-7" aria-labelledby="ov-pend-h">
     <header class="panel-h"><h2 id="ov-pend-h">{{tx('На согласовании')}}</h2><button v-if="has('requests-view') && (!requestsOnly || canOpenRequests)" type="button" class="ghost tiny" @click="emit('go', 'requests', {status: 'pending'})">{{tx('Все заявки')}} <AppIcon name="arrow"/></button></header>
@@ -447,6 +496,7 @@ const signedLedger = t => (t.kind === 'out' ? -1 : t.kind === 'in' ? 1 : 0) * (t
     <div v-if="s.loading" class="panel-sk" aria-hidden="true"><span class="sk"></span></div>
     <p v-else-if="s.dash?.pending_count" class="ov-pend"><b>{{s.dash.pending_count}}</b> {{plural(s.dash.pending_count, tx('заявка на сумму'), tx('заявки на сумму'), tx('заявок на сумму'))}} <b :title="amountTitle(toCents(s.dash.pending_amount), currency)">{{formatAmount(toCents(s.dash.pending_amount), currency)}}</b> {{currency}}</p>
     <p v-else-if="!s.dash && s.errors.dash" class="panel-err">{{tx('Сводка не загрузилась: {error}', {error: tx(s.errors.dash)})}}</p>
+    <p v-if="s.dash?.pending_refills" class="ov-pend-total">{{tx('Кроме того, пополнения кассы на согласовании в {currency}: {n}', {currency, n: s.dash.pending_refills})}}</p>
     <div v-if="s.requestsLoading && !s.loading" class="panel-sk" aria-hidden="true"><span class="sk"></span><span class="sk"></span></div>
     <p v-else-if="s.errors.pending" class="panel-err">{{tx('Заявки не загрузились: {error}', {error: tx(s.errors.pending)})}}</p>
     <ul v-else-if="pendingPreview.length" class="rows">
@@ -514,7 +564,7 @@ const signedLedger = t => (t.kind === 'out' ? -1 : t.kind === 'in' ? 1 : 0) * (t
 
    </template>
    <section v-if="showRequestPanels" id="ov-payments" class="panel span-7" tabindex="-1" aria-labelledby="ov-pay-h">
-    <header class="panel-h"><h2 id="ov-pay-h">{{tx('Платежи')}}</h2><button v-if="has('requests-view') && (!requestsOnly || canOpenRequests)" type="button" class="ghost tiny" @click="emit('go', 'requests', {status: 'approved'})">{{canPay ? tx('К оплате') : tx('Все утверждённые')}} <AppIcon name="arrow"/></button></header>
+    <header class="panel-h"><h2 id="ov-pay-h">{{tx('Платежи')}}</h2><button v-if="has('requests-view') && (!requestsOnly || canOpenRequests)" type="button" class="ghost tiny" @click="emit('go', 'requests', {status: 'approved', currency: target(paymentCurrencies, s.approved)})">{{canPay ? tx('К оплате') : tx('Все утверждённые')}} <AppIcon name="arrow"/></button></header>
     <p v-if="requestsOnly && !canOpenRequests" class="panel-note">{{tx('Раздел «Заявки» недоступен по вашим настройкам доступа.')}}</p>
     <template v-else>
     <h3 class="ov-sub">{{tx('Сегодня и просроченные')}}</h3>
@@ -533,8 +583,13 @@ const signedLedger = t => (t.kind === 'out' ? -1 : t.kind === 'in' ? 1 : 0) * (t
       </tbody>
      </table>
     </div>
-    <div v-else class="ov-empty"><span class="empty-ic ok" aria-hidden="true">✓</span><p>{{tx('Утверждённых платежей в {currency} со сроком по сегодня нет.', {currency})}}</p></div>
+    <div v-else class="ov-empty"><span class="empty-ic ok" aria-hidden="true">✓</span><p>{{requestsOnly && canPay ? tx('Утверждённых платежей со сроком по сегодня нет.') : tx('Утверждённых платежей в {currency} со сроком по сегодня нет.', {currency})}}</p></div>
     <p v-if="payments.length > SHOWN_ROWS" class="panel-note">{{tx('Ещё {n} — в разделе «Заявки».', {n: payments.length - SHOWN_ROWS})}}</p>
+    <p v-if="elsewhere(paymentCurrencies)" class="panel-note ov-by-currency"><span>{{tx('По валютам:')}}</span>
+     <button v-for="x in paymentCurrencies" :key="x.currency" type="button" class="linkish" :disabled="!canOpenRequests" @click="emit('go', 'requests', {status: 'approved', currency: x.currency, to: today})">{{x.currency}} — {{x.count}}</button></p>
+    <p v-for="note in cashNotes" :key="note.text" class="panel-note ov-by-currency"><span>{{note.text}}</span>
+     <button v-for="r in note.rows.slice(0, SHOWN_ROWS)" :key="r.id" type="button" class="linkish" :disabled="!canOpenRequests" @click="showRequest(r)">{{r.number}}</button>
+     <span v-if="note.rows.length > SHOWN_ROWS">{{tx('Ещё {n} — в разделе «Заявки».', {n: note.rows.length - SHOWN_ROWS})}}</span></p>
     <p v-if="s.approvedLoaded < s.approvedTotal" class="panel-note">{{tx('Прочитаны {loaded} из {total} утверждённых заявок; остальные — в разделе «Заявки».', {loaded: s.approvedLoaded, total: s.approvedTotal})}}</p>
     <h3 class="ov-sub">{{tx('Ближайшие выплаты · план')}}</h3>
     <div v-if="s.loading || s.dashLoading || requestsOnly && s.requestsLoading" class="panel-sk" aria-hidden="true"><span class="sk"></span></div>
@@ -545,7 +600,7 @@ const signedLedger = t => (t.kind === 'out' ? -1 : t.kind === 'in' ? 1 : 0) * (t
       <component :is="canOpenRequests ? 'button' : 'div'" :type="canOpenRequests ? 'button' : undefined" class="upcoming-request" @click="showRequest(p)">
       <span class="ov-upc-d">{{formatShortDate(p.date)}}</span>
       <span class="ov-upc-n">{{p.name}}<small>{{tx('утверждено')}}</small><small v-if="hasCashFundingFee(p)">{{tx('Включая комиссию {amount}',{amount:formatCents(toCents(p.cash_funding_fee),currency)+' '+currency})}}</small></span>
-      <span class="ov-upc-a" :title="amountTitle(toCents(p.amount), currency)">{{formatAmount(toCents(p.amount), currency)}} <small>{{currency}}</small></span>
+      <span class="ov-upc-a" :title="amountTitle(toCents(p.amount), p.currency || currency)">{{formatAmount(toCents(p.amount), p.currency || currency)}} <small>{{p.currency || currency}}</small></span>
       </component>
      </li>
     </ul>
@@ -654,6 +709,7 @@ button.request-link:focus-visible,button.upcoming-request:focus-visible{outline:
 .ov-upc-n{min-width:0;overflow-wrap:break-word}
 .ov-upc-n small{display:block;font-size:11.5px;color:var(--muted);font-weight:600}
 .ov-pend-total{margin-top:auto;padding-top:10px;border-top:1px solid var(--line2);font-size:13px;color:var(--muted);font-weight:600;font-variant-numeric:tabular-nums}
+.ov-pend-total + .ov-pend-total{margin-top:0}
 .ov-pend-total b{color:var(--text);font-weight:800}
 .row.static{cursor:default}.row.static:hover{background:transparent}
 .row-main .trk{margin-top:6px}
@@ -669,6 +725,9 @@ button.request-link:focus-visible,button.upcoming-request:focus-visible{outline:
 .ov-pend{font-size:14px;color:var(--muted);font-weight:600;font-variant-numeric:tabular-nums}
 .ov-pend b{color:var(--text);font-weight:800}.ov-pend b:first-child{font-size:24px;margin-right:2px}
 .panel-note{font-size:12px;color:var(--muted);font-weight:600}
+.ov-more{align-self:flex-start}
+.ov-by-currency{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:13px}
+.ov-by-currency .on{color:var(--text);text-decoration:none;font-weight:800}
 .panel-err{color:var(--expense-ink);font-weight:600;background:var(--expense-soft);padding:10px 12px;border-radius:10px}
 .panel-sk{display:flex;flex-direction:column;gap:10px}
 .sk{display:block;height:42px;border-radius:10px;background:linear-gradient(90deg,var(--surface-muted) 0%,var(--bg) 50%,var(--surface-muted) 100%);background-size:200% 100%;animation:shimmer 1.3s linear infinite}
@@ -711,6 +770,9 @@ button.request-link:focus-visible,button.upcoming-request:focus-visible{outline:
 .tbl tbody tr:hover{background:var(--row-hover)}
 .tbl tr:last-child td{border-bottom:0}
 .tbl .r{text-align:right}.nowrap{white-space:nowrap}
+/* the accountant's narrow table: long names wrap, the amount and its currency stay in sight */
+.ov-requests-only .tbl .acc,.ov-requests-only .tbl .request-link{white-space:normal}
+.ov-requests-only .tbl .request-link{overflow-wrap:anywhere}
 .tbl .num{font-variant-numeric:tabular-nums;font-weight:800}
 .tbl .in{color:var(--income-ink)}.tbl .out{color:var(--expense-ink)}
 .tbl small.cur{display:inline;font-size:11px}
@@ -730,7 +792,7 @@ button.request-link:focus-visible,button.upcoming-request:focus-visible{outline:
 @media (max-width:1180px){
  .ov-main,.ov-kpis{grid-column:span 12}
  .ov-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
- .span-8,.span-4{grid-column:span 12}
+ .span-8,.span-4,.ov-requests-only .ov-grid>.panel{grid-column:span 12}
 }
 @media (max-width:920px){
  .ov-kpis{grid-template-columns:1fr 1fr}

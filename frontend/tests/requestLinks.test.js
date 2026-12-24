@@ -51,6 +51,9 @@ test('a restored session opens the exact card in its own company, independent of
  assert.deepEqual(state.rows,[]);
  assert.deepEqual(cardReads(calls),[{url:'/api/requests/814',company:'5',method:'GET'}]);
  assert.match(text(container),/CF-00033/);assert.match(text(container),/Подтвердить решение/);
+ // The list behind the card is in the currency of the request: it is a dollar one, the site opens in UZS.
+ assert.equal(state.currency,'USD');
+ assert.match(calls.filter(c=>c.url.startsWith('/api/requests?')).at(-1).url,/currency=USD/);
  assert.ok(calls.every(c=>c.method==='GET'));
  assert.equal(location.hash,'#requests');
  state.cardId=null;state.chooseCompany();await settle();

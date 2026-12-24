@@ -42,6 +42,55 @@ test('admin logout then employee login never shows old company cards while emplo
  assert.deepEqual(view.state.boot.companies.map(c=>c.id),[company.id]);assert.doesNotMatch(text(view.container),/Previous admin private company/);
 });
 
+test('a personal setting of another section never takes the decisions off the first screen',async t=>{
+ // 23.12.2026: hiding «Бюджеты» from a director replaced «Ждут вашего решения» with a read-only panel.
+ const {view}=await fixture(t,async()=>({ok:true,status:200,json:async()=>[]}));
+ const rights=(sections,permissions=['view','approve','request_edit'])=>{
+  view.state.user={...user,company_role:'director',permissions,sections};view.state.page='home';
+  return ['approve','request_check','pay_bank','pay_cash'].filter(view.state.overviewHas);
+ };
+ assert.deepEqual(rights(null),['approve']);
+ assert.deepEqual(rights({home:'view',budgets:'hidden',requests:'edit'}),['approve']);
+ assert.deepEqual(rights({home:'view',requests:'edit',ledger:'edit'},['request_check','pay_bank','pay_cash']),['request_check','pay_bank','pay_cash']);
+ // The server refuses decisions in a section that is hidden or only for looking, so nothing is offered there.
+ for(const requests of ['view','hidden'])assert.deepEqual(rights({home:'view',requests}),[]);
+ assert.equal(view.state.overviewHas('requests-view'),view.state.has('requests-view'));
+ await settle();
+});
+
+test('a link from the overview opens the list in its currency, and the short home page hides a switch without effect',async t=>{
+ const calls=[];
+ const {view}=await fixture(t,async url=>{calls.push(url);return {ok:true,status:200,json:async()=>({items:[],total:0,pending_count:0,pending_amount:'0.00',forecast:[]})};});
+ view.state.user={...user,company_role:'accountant',role:'accountant',permissions:['request','request_check','pay_bank','pay_cash','ledger','home_view']};
+ view.state.boot={...view.state.boot,accounts:['UZS','USD'].map((currency,id)=>({id,currency,name:currency}))};
+ view.state.page='home';await settle();
+ assert.equal(view.state.showCurrency,false);
+ await view.state.goWith('requests',{status:'pending',currency:'USD'});await settle();
+ assert.equal(view.state.currency,'USD');assert.equal(view.state.showCurrency,true);
+ assert.match(calls.filter(url=>url.startsWith('/api/requests?')).at(-1),/currency=USD/);
+ // Paying is also posted to «Операции»: with that section only for looking the payments are not offered as one's own.
+ view.state.user={...view.state.user,sections:{home:'view',requests:'edit',ledger:'view'}};
+ assert.deepEqual(['request_check','pay_bank','pay_cash'].filter(view.state.overviewHas),['request_check']);
+});
+
+test('an overview left open is read again when the person returns to the tab and the site answers',async t=>{
+ // 23.12.2026: a tab opened in the morning said «0 заявок ждут вашего решения» while the bot already counted new ones.
+ let now=1_000_000_000,online=true;t.mock.method(Date,'now',()=>now);
+ const {view,listeners}=await fixture(t,async url=>{
+  if(url==='/build.json'){if(!online)throw TypeError('Failed to fetch');return {ok:true,status:200,json:async()=>({version:'synthetic'})};}
+  return {ok:true,status:200,json:async()=>({items:[],total:0})};
+ });
+ view.state.page='home';await view.state.load();await settle();
+ const loaded=()=>view.state.homeRefresh,back=async()=>{globalThis.document.hidden=false;listeners.get('visibilitychange:false')();await settle();};
+ const opened=loaded();
+ now+=60_000;await back();assert.equal(loaded(),opened); // a minute away: the numbers are fresh
+ now+=30*60_000;globalThis.document.hidden=true;listeners.get('visibilitychange:false')();await settle();assert.equal(loaded(),opened);
+ online=false;await back();assert.equal(loaded(),opened);assert.equal(view.state.error,''); // no network yet: the old numbers stay
+ online=true;view.state.cardId=5;await view.state.checkRelease();await settle();assert.equal(loaded(),opened); // an open card is not disturbed
+ view.state.cardId=null;await view.state.checkRelease();await settle();assert.equal(loaded(),opened+1);
+ now+=30*60_000;await view.state.checkRelease();await settle();assert.equal(loaded(),opened+1); // not by the clock while it is being read
+});
+
 test('expired session clears company choices and private caches before another login',async t=>{
  const {view}=await fixture(t,async()=>({ok:false,status:401,json:async()=>({detail:'Synthetic session expired'})}),reportEntryApp);
  Object.assign(view.state,{boot:{...bootstrapBody(),accounts:[{id:7,name:'Expired private bank'}]},rows:[{id:3,note:'Expired private operation'}],showCompanyControls:true});await settle();
@@ -49,6 +98,7 @@ test('expired session clears company choices and private caches before another l
  assert.equal(view.state.user,null);assert.equal(view.state.csrf,'');assert.equal(view.state.companyId,null);assert.equal(view.state.companyReady,false);
  assert.deepEqual(view.state.boot.companies,[]);assert.deepEqual(view.state.boot.accounts,[]);assert.deepEqual(view.state.rows,[]);assert.equal(view.state.showCompanyControls,false);
  assert.doesNotMatch(text(view.container),/Expired private|Synthetic company|Other synthetic company/);
+ assert.equal(view.state.error,'Synthetic session expired'); // the sign-in form says why it is there
 });
 
 test('late startup session restoration cannot clear a newer authenticated session',async t=>{
@@ -926,7 +976,7 @@ test('exact request amount combines with other filters on every page and clears 
  assert.equal(calls.at(-1).get('currency'),'USD');assert.equal(calls.at(-1).get('amount'),'12540.35');
  assert.equal(calls.at(-1).get('page'),'1');assert.equal(input.props['aria-label'],'Сумма заявки, USD');
  type('0.00');t.mock.timers.tick(300);await settle();
- assert.equal(calls.at(-1).get('amount'),'0.00');assert.match(text(view.container),/Заявок не найдено/);
+ assert.equal(calls.at(-1).get('amount'),'0.00');assert.match(text(view.container),/Заявок в USD не найдено/);
  find(view.container,n=>n.tag==='button'&&n.props['aria-label']==='Очистить сумму').props.onClick();
  t.mock.timers.tick(300);await settle();
  assert.equal(input.props.value,'');assert.equal(calls.at(-1).has('amount'),false);
@@ -946,7 +996,7 @@ test('changing amount discards a late page and an invalid filter never shows ear
  view.state.requestAmount='5.123';await view.state.load();
  pending.resolve({items:[{id:2}],total:20});await more;await settle();
  assert.deepEqual(view.state.rows,[]);assert.equal(view.state.listTotal,0);
- assert.equal(view.state.error,'Введите сумму');assert.doesNotMatch(text(view.container),/Заявок не найдено/);
+ assert.equal(view.state.error,'Введите сумму');assert.doesNotMatch(text(view.container),/Заявок в (?:UZS|USD|EUR) не найдено/);
 });
 
 test('typing in request and operation search sends only the final debounced query',async t=>{

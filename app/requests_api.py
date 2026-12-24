@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, ConfigDict
 from sqlalchemy import select, func, literal, union_all, true, case
 from .db import (unit, now, User, Account, Category, PaymentRequest, RequestDocument, CalendarDay, Delegation, Audit)
 from .security import (session_user, perms_of, has_role, payment_channels, pay_right, ROLES, COMPANY_ROLES)
+from .section_access import can_edit_section
 from .services import (get, log, money, amount, today, approval_stage, round_participants, all_participants, route_complete,
                        DOCUMENT_KINDS, REQUIRED_DOCUMENTS, REQUIRED_DOCUMENTS_BY_CHANNEL, REQUEST_DEPARTMENTS,
                        THRESHOLD_FIELDS, category_policy, converters_of, request_json, request_journal, request_batch, request_reference_query)
@@ -99,7 +100,10 @@ def request_actions(s, u, r, batch=None, director_limit=None):
         actions.append('close')
     if 'request_edit' in perms and r.status in ('pending', 'approved'):
         actions.append('reschedule')
-    if r.status == 'approved' and pay_right(account) in perms and route_complete(r) and u.id not in all_participants(s, r, include_check=account.kind!='bank' and not has_role(u,'accountant'), batch=batch) and (funding is None or (funding.state=='received' and funding.mode!='batch')):
+    # A payment is posted to «Операции», a corporate card too: where that section is closed or only for looking, the
+    # server refuses it, so the button is not offered either.
+    if r.status == 'approved' and pay_right(account) in perms and can_edit_section(u, 'ledger') \
+            and route_complete(r) and u.id not in all_participants(s, r, include_check=account.kind!='bank' and not has_role(u,'accountant'), batch=batch) and (funding is None or (funding.state=='received' and funding.mode!='batch')):
         actions.append('pay')
     if 'pay' in actions:
         # 2.43.0: до даты оплаты, назначенной согласующим, «Факт оплаты» закрыт (карточка показывает дату).
@@ -135,6 +139,33 @@ def request_actions(s, u, r, batch=None, director_limit=None):
             actions=[a for a in actions if a not in ('edit','submit','documents','return','return_finance','reschedule')]
         if funding.state=='in_transit':actions=[a for a in actions if a not in ('close','delete')]
     return actions
+
+
+def decision_excluded(s, u, r, batch=None):
+    """The stage is this person's, but they took part in the request, so another person decides
+    (services.ensure_new_participant). The card says it: a director without a button must know why."""
+    stage = approval_stage(r)
+    if stage is None or u.role == 'admin' or not has_role(u, STAGE_ROLE[stage]):
+        return False
+    if u.id in round_participants(s, r, batch=batch):
+        return True
+    history = (batch or {}).get('participant_history', {}).get(r.id)
+    return stage != 'check' and u.id in (history['converters'] if history is not None else converters_of(s, r))
+
+
+def payment_excluded(s, u, r, batch=None):
+    """Why the payer of this channel has no payment button: 'participant' or 'section'; '' when there is nothing to say.
+    The bot writes «Некому провести оплату» about such a request, so the card must tell the only accountant the reason."""
+    from .cash_funding import funding_for
+    account = s.get(Account, r.account_id)
+    funding = batch['fundings'].get(r.id) if batch is not None else funding_for(s, r.id)
+    if r.status != 'approved' or (funding and funding.state != 'unfunded' and (funding.state != 'received' or funding.mode == 'batch')):
+        return ''
+    if ('pay_bank' if funding and funding.state == 'unfunded' else pay_right(account)) not in perms_of(u):
+        return ''
+    if u.id in all_participants(s, r, include_check=account.kind != 'bank' and not has_role(u, 'accountant'), batch=batch):
+        return 'participant'
+    return '' if can_edit_section(u, 'requests', 'ledger') else 'section'
 
 
 def request_view(s, u, r, batch=None):
@@ -251,6 +282,8 @@ def request_card(id: int, request: Request):
         data = request_view(s, u, r, batch=batch)
         names.update({getattr(r,field):name for field,name in zip(PEOPLE_FIELDS,reference[9:]) if name is not None})
         show_ip = 'audit' in perms_of(u)
+        data['decision_excluded'] = decision_excluded(s, u, r, batch)
+        data['payment_excluded'] = payment_excluded(s, u, r, batch)
         data['people'] = {k: names.get(getattr(r, k), '') for k in ('creator_id', 'last_editor_id', 'checked_by', 'finance_approved_by', 'approved_by')}
         data['documents_list'] = [document_json(d, names) for d in docs]
         from .treasury import history_detail

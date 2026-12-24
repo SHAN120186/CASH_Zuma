@@ -32,6 +32,26 @@ test('the actual card displays accountant then director without a fictitious fin
   assert.equal(view.state.r.finance_approved_by,null);assert.equal(view.state.financeAuthor,true);
 });
 
+test('the card tells a director who took part in the request that another person decides',async t=>{
+  const waiting=source({checked_by:8,approval_stage:'director',actions:['edit','return','close'],decision_excluded:true});
+  const {view,replace}=await fixture(t,waiting);
+  assert.match(text(view.container),/Вы уже участвовали в этой заявке.*Решение принимает другой сотрудник/);
+  assert.ok(!view.state.options.some(option=>option[0]==='approve'));
+  await replace(source({checked_by:8,approval_stage:'director',actions:['approve','return'],decision_excluded:false}));
+  assert.doesNotMatch(text(view.container),/Вы уже участвовали/);
+});
+
+test('the card tells the only accountant why there is no payment button',async t=>{
+  const paid=extra=>source({status:'approved',approval_stage:null,checked_by:8,approved_by:9,approved_on:'2026-11-06',cash_funding:null,...extra});
+  const {view,replace}=await fixture(t,paid({payment_excluded:'participant'}));
+  assert.match(text(view.container),/Оплату этой заявки проводит другой сотрудник.*второй раз не платите.*назначает второго бухгалтера или ВрИО/);
+  await replace(paid({payment_excluded:'section'}));
+  assert.match(text(view.container),/Раздел «Заявки» или «Операции» закрыт для вас.*Доступ меняет администратор/);
+  assert.doesNotMatch(text(view.container),/проводит другой сотрудник/);
+  await replace(paid({payment_excluded:'',actions:['pay']}));
+  assert.doesNotMatch(text(view.container),/проводит другой сотрудник|закрыт для вас/);
+});
+
 test('funding state labels respect draft, return, approval stages and settled facts in RU and UZ',()=>{
   const previous=lang.value;try{
     for(const language of ['ru','uz']){setLang(language);

@@ -1,4 +1,5 @@
 """Daily group reports use disposable data and never contact Telegram or a real site."""
+import json
 import unittest
 from datetime import datetime, timedelta
 from unittest.mock import patch
@@ -6,8 +7,8 @@ from unittest.mock import patch
 # Configure the existing disposable bot API database before importing the app.
 from tests import test_bot_api as base
 from sqlalchemy import select
-from app.db import (Account, Audit, Category, Company, CompanyUser, Delegation, Ledger, PaymentRequest,
-                    TelegramGroup, TelegramLink, User, engine, unit)
+from app.db import (Account, Audit, CashFunding, Category, Company, CompanyUser, Delegation, Ledger, PaymentRequest,
+                    Setting, TelegramGroup, TelegramLink, User, engine, unit)
 
 
 PATH = '/api/bot/v1/group-daily-summary'
@@ -393,6 +394,357 @@ class GroupDailySummaryTests(unittest.TestCase):
         self.assertEqual(self.director_access(telegram_id)['director_companies'], [])
         self.assertEqual(self.director_summary(telegram_id).status_code, 403)
 
+
+class WhoCanDecideTests(unittest.TestCase):
+    """23.12.2026: the group read «Директор — 38» while the director had nothing to decide on the site.
+
+    The number of a stage must be the number of requests that this person can open and decide."""
+    for _name in ('setUp', 'tearDown', 'account', 'post', 'zuma', 'category', 'admin_headers', 'make_user', 'request_body',
+                  'new_request', 'version', 'decide', 'checker', 'check', 'pending', 'link', 'summary'):
+        locals()[_name] = getattr(base.BotApiTests, _name)
+    del _name
+    data = GroupDailySummaryTests.data
+    daily = GroupDailySummaryTests.daily
+
+    def staff(self, headers=None):
+        prefix = 'z_' if headers else ''
+        return {role: self.make_user(role, prefix + role, headers=headers) for role in ('employee', 'accountant', 'finance', 'director')}
+
+    def at_director(self, staff, author, account=None, amount='600', headers=lambda user: None, category=None):
+        rid = self.new_request(author, amount, account=account, category=category, headers=headers(author))
+        self.decide(staff['accountant'], rid, 'check', headers=headers(staff['accountant']))
+        self.decide(staff['finance'], rid, headers=headers(staff['finance']))
+        return rid
+
+    def counted(self, chat=base.GROUP):
+        """(what the bot shows at the director, what nobody can decide), by request number."""
+        rows = [r for r in self.data(chat=chat)['open_requests'] if r['stage_label'] == 'Утверждение директором']
+        return ({int(r['number'][3:]) for r in rows if r.get('can_decide', True)},
+                {int(r['number'][3:]) for r in rows if not r.get('can_decide', True)})
+
+    def on_site(self, user, headers=None):
+        """What this person may decide on the site, over all currencies."""
+        r = user['client'].get('/api/requests', params={'state': 'pending', 'paginated': 'true', 'page_size': 100}, headers=headers or user['h'])
+        if r.status_code == 403:
+            return set()
+        self.assertEqual(r.status_code, 200, r.text)
+        return {row['id'] for row in r.json()['items'] if {'approve', 'check'} & set(row['actions'])}
+
+    def sections(self, user, **modes):
+        with unit(True) as s:
+            key = f'sections:{self.companies["UZGERMED"]}:{user["id"]}'
+            s.merge(Setting(key=key, value=json.dumps({'version': 1, 'sections': modes})))
+
+    def test_director_count_equals_what_the_director_can_decide_in_every_currency(self):
+        staff = self.staff()
+        dollars = self.account('Dollar bank', 'bank', 'USD', '5000.00')
+        euros = self.account('Euro bank', 'bank', 'EUR', '5000.00')
+        mine = {self.at_director(staff, staff['employee']), self.at_director(staff, staff['employee'], account=dollars),
+                self.at_director(staff, staff['employee'], account=euros)}
+        waiting = self.new_request(staff['employee'])  # still with the accountant: not the director's
+        own = self.at_director(staff, staff['director'])  # nobody approves their own request
+        self.assertEqual(self.counted(), (mine, {own}))
+        self.assertEqual(self.on_site(staff['director']), mine)
+        rows = {int(r['number'][3:]): r for r in self.data()['open_requests']}
+        self.assertNotIn('can_decide', rows[waiting])
+        self.assertIs(rows[own]['can_decide'], False)
+        # The card tells the director why there is no button; nobody else is told anything about themselves.
+        card = lambda user, rid: user['client'].get(f'/api/requests/{rid}', headers=user['h']).json()
+        self.assertIs(card(staff['director'], own)['decision_excluded'], True)
+        self.assertNotIn('approve', card(staff['director'], own)['actions'])
+        self.assertIs(card(staff['director'], min(mine))['decision_excluded'], False)
+        self.assertIs(card(staff['finance'], own)['decision_excluded'], False)
+        # A second director may decide what the first one wrote: the mark goes away by itself.
+        other = self.make_user('director', 'second_director')
+        self.assertEqual(self.counted(), (mine | {own}, set()))
+        self.assertEqual(self.on_site(other), mine | {own})
+
+    def test_the_mark_is_no_financial_change(self):
+        # The evening report is sent again when the revision changes: an archived director or a new deputy is no reason.
+        staff = self.staff()
+        self.at_director(staff, staff['employee'])
+        before = self.data()['revision']
+        with unit(True) as s:
+            s.get(User, staff['director']['id']).active = False
+        marked = self.data()
+        self.assertEqual(marked['revision'], before)
+        self.assertIs(marked['open_requests'][0]['can_decide'], False)
+        # «/summary» still names the stage, and says that nobody can decide it now.
+        self.assertEqual([r['stage_label'] for r in self.summary().json()['pending_approvals']], ['Утверждение директором — сейчас некому решить'])
+        with unit(True) as s:
+            s.get(User, staff['director']['id']).active = True
+        self.assertEqual(self.data()['revision'], before)
+        self.assertEqual([r['stage_label'] for r in self.summary().json()['pending_approvals']], ['Утверждение директором'])
+
+    def test_personal_section_settings_count_like_on_the_site(self):
+        staff = self.staff()
+        self.link(staff['director'], 1002)
+        rid = self.at_director(staff, staff['employee'])
+        reminded = lambda: {i['request_id'] for i in self.pending()}
+        self.sections(staff['director'], budgets='hidden')  # another section changes nothing
+        self.assertEqual((self.counted(), self.on_site(staff['director']), reminded()), (({rid}, set()), {rid}, {rid}))
+        for mode in ('view', 'hidden'):
+            self.sections(staff['director'], requests=mode)
+            self.assertEqual((self.counted(), self.on_site(staff['director']), reminded()), ((set(), {rid}), set(), set()), mode)
+        self.sections(staff['director'], requests='edit')
+        self.assertEqual((self.counted(), self.on_site(staff['director']), reminded()), (({rid}, set()), {rid}, {rid}))
+
+    def test_requests_only_a_deputy_can_decide_are_named_so(self):
+        # The bot advises to appoint a deputy for them. «Директор — 38» would then come back, with nothing to press.
+        staff, deputy = self.staff(), self.make_user('operator', 'deputy')
+        own, ordinary = self.at_director(staff, staff['director']), self.at_director(staff, staff['employee'])
+        marks = lambda: {int(r['number'][3:]): {k: r[k] for k in ('can_decide', 'decided_by') if k in r} for r in self.data()['open_requests']}
+        stages = lambda: [r['stage_label'] for r in self.summary().json()['pending_approvals']]
+        before = self.data()['revision']
+        self.assertEqual(marks(), {own: {'can_decide': False}, ordinary: {}})
+        d = self.post('/api/delegations', {'user_id': deputy['id'], 'replaced_user_id': staff['director']['id'], 'role': 'director',
+                                           'starts_on': str(self.today), 'ends_on': str(self.today + timedelta(days=3)), 'reason': 'Директор сам создал заявку'})
+        self.assertEqual(d.status_code, 200, d.text)
+        deputy['client'].post('/api/login', json={'username': 'deputy', 'password': base.PASSWORD})
+        self.assertEqual(marks(), {own: {'decided_by': 'acting'}, ordinary: {}})
+        self.assertEqual((self.on_site(deputy), self.on_site(staff['director'])), ({own, ordinary}, {ordinary}))
+        self.assertEqual(stages(), ['Утверждение директором — решает ВрИО', 'Утверждение директором'])
+        self.assertEqual(self.data()['revision'], before)
+        self.assertEqual(self.post(f"/api/delegations/{d.json()['id']}/revoke", {'reason': 'Замещение больше не нужно'}).status_code, 200)
+        self.assertEqual(marks(), {own: {'can_decide': False}, ordinary: {}})
+
+    def test_everyone_who_took_part_is_left_out_like_on_the_site(self):
+        # Neither of them is the author or the last editor of the request; the journal is the only trace.
+        staff = self.staff()
+        for action in ('Заявка переведена в валюту', 'Новая версия документа заявки'):
+            rid = self.at_director(staff, staff['employee'])
+            with unit(True) as s:
+                s.add(Audit(company_id=self.companies['UZGERMED'], user_id=staff['director']['id'], entity='request', entity_id=str(rid), action=action))
+            mine, nobody = self.counted()
+            self.assertIn(rid, nobody, action)
+            self.assertEqual(mine, self.on_site(staff['director']), action)
+
+    def test_a_long_queue_is_checked_to_the_end(self):
+        staff = self.staff()
+        first = self.at_director(staff, staff['employee'])
+        with unit(True) as s:
+            row = s.get(PaymentRequest, first)
+            values = {c.key: getattr(row, c.key) for c in PaymentRequest.__table__.columns if c.key != 'id'}
+            s.add_all([PaymentRequest(**values) for _ in range(204)])
+        with unit() as s:
+            ids = sorted(s.scalars(select(PaymentRequest.id)))
+        with unit(True) as s:  # the journal is read in portions of 200
+            s.add(Audit(company_id=self.companies['UZGERMED'], user_id=staff['director']['id'], entity='request', entity_id=str(ids[-1]), action='Новая версия документа заявки'))
+        self.assertEqual(self.counted(), (set(ids[:-1]), {ids[-1]}))
+
+    def test_a_payer_without_operations_is_not_reminded_to_pay(self):
+        # A payment is posted to «Операции»: with that section closed or only for looking the site answers 403.
+        staff = self.staff()
+        self.link(staff['accountant'], 1003)
+        rid = self.at_director(staff, staff['employee'])
+        self.decide(staff['director'], rid)
+        payers = lambda: [(i['request_id'], i['stage']) for i in self.pending()]
+        self.assertEqual(payers(), [(rid, 'bank_payment')])
+        for mode in ('view', 'hidden'):
+            self.sections(staff['accountant'], ledger=mode)
+            self.assertEqual(payers(), [], mode)
+        self.sections(staff['accountant'], ledger='default', budgets='hidden')
+        self.assertEqual(payers(), [(rid, 'bank_payment')])
+        # A corporate card is paid in the request card, but the operation is posted to the same section.
+        self.to_card(rid)
+        self.assertEqual(payers(), [(rid, 'bank_payment')])
+        self.sections(staff['accountant'], ledger='view')
+        self.assertEqual(payers(), [])
+
+    def ready_to_pay(self, staff, author, checker, account=None):
+        rid = self.new_request(author, account=account)
+        self.decide(checker, rid, 'check')
+        self.decide(staff['finance'], rid)
+        self.decide(staff['director'], rid)
+        return rid
+
+    def to_card(self, rid):
+        account = self.account('Корп. карта', 'card', 'UZS', '5000')
+        with unit(True) as s:
+            s.get(PaymentRequest, rid).account_id = account
+
+    def payable(self):
+        """(what the bot shows as waiting for payment, what nobody can pay), by request number."""
+        rows = [r for r in self.data()['open_requests'] if r['status'] == 'approved']
+        return ({int(r['number'][3:]) for r in rows if r.get('can_decide', True)},
+                {int(r['number'][3:]) for r in rows if not r.get('can_decide', True)})
+
+    def pays_on_site(self, user):
+        r = user['client'].get('/api/requests', params={'state': 'approved', 'paginated': 'true', 'page_size': 100}, headers=user['h'])
+        self.assertEqual(r.status_code, 200, r.text)
+        return {row['id'] for row in r.json()['items'] if {'pay', 'card_pay', 'cash_withdraw', 'cash_receive'} & set(row['actions'])}
+
+    def test_approved_requests_nobody_can_pay_are_named_too(self):
+        # «Ожидают оплаты — 4» while the only accountant wrote all four: the site offers the payment to nobody.
+        staff, second = self.staff(), self.make_user('accountant', 'second_accountant')
+        desk = self.account('Касса', 'cash', 'UZS', '5000')
+        own = self.ready_to_pay(staff, staff['accountant'], second)
+        ordinary = self.ready_to_pay(staff, staff['employee'], staff['accountant'])
+        # Checking a request does not bar the accountant from paying it, from the bank or from the desk.
+        cash = self.ready_to_pay(staff, staff['employee'], staff['accountant'], account=desk)
+        by_card = self.ready_to_pay(staff, staff['employee'], staff['accountant'])
+        self.to_card(by_card)
+        everything = {own, ordinary, cash, by_card}
+        self.assertEqual((self.payable(), self.pays_on_site(second)), ((everything, set()), everything))
+        before = self.data()['revision']
+        with unit(True) as s:
+            s.get(User, second['id']).active = False
+        self.assertEqual((self.payable(), self.pays_on_site(staff['accountant'])), ((everything - {own}, {own}), everything - {own}))
+        # The card tells the only accountant why there is no button; nobody else is told anything.
+        card = lambda user, rid: user['client'].get(f'/api/requests/{rid}', headers=user['h']).json()['payment_excluded']
+        self.assertEqual([card(staff['accountant'], rid) for rid in (own, ordinary, cash)], ['participant', '', ''])
+        self.assertEqual([card(staff[role], own) for role in ('finance', 'director')], ['', ''])
+        # The older «/summary» says it beside the payment; the other lines stay as they were.
+        labels = {r['number']: r['stage_label'] for r in self.summary().json()['payments_today']}
+        self.assertEqual((labels.pop(f'CF-{own:05d}'), set(labels.values())), ('сейчас некому провести оплату', {''}))
+        self.assertEqual(self.data()['revision'], before)
+        # A payment is posted to «Операции»: without that section the site refuses it.
+        for mode in ('view', 'hidden'):
+            self.sections(staff['accountant'], ledger=mode)
+            self.assertEqual((self.payable(), self.pays_on_site(staff['accountant'])), ((set(), everything), set()), mode)
+            self.assertEqual([card(staff['accountant'], rid) for rid in (own, ordinary, cash)], ['participant', 'section', 'section'], mode)
+        self.sections(staff['accountant'], ledger='default')
+        deputy = self.make_user('operator', 'pay_deputy')
+        d = self.post('/api/delegations', {'user_id': deputy['id'], 'replaced_user_id': staff['accountant']['id'], 'role': 'accountant',
+                                           'starts_on': str(self.today), 'ends_on': str(self.today + timedelta(days=3)), 'reason': 'Бухгалтер сам создал заявку'})
+        self.assertEqual(d.status_code, 200, d.text)
+        deputy['client'].post('/api/login', json={'username': 'pay_deputy', 'password': base.PASSWORD})
+        self.assertEqual((self.payable(), self.pays_on_site(deputy)), ((everything, set()), everything))
+
+    def test_cash_nobody_can_withdraw_is_named_and_received_by_anyone_at_the_desk(self):
+        staff, second = self.staff(), self.make_user('accountant', 'second_accountant')
+        desk = self.account('Касса', 'cash', 'UZS', '0')
+        rid = self.ready_to_pay(staff, staff['accountant'], second, account=desk)
+        with unit(True) as s:
+            s.get(User, second['id']).active = False
+            s.add(CashFunding(company_id=self.companies['UZGERMED'], request_id=rid, mode='single', bank_account_id=self.acc,
+                              cash_account_id=desk, created_by=staff['accountant']['id'], gross_amount=60000, net_amount=60000, fee_amount=0, fee_percent='0', fee_category_id=self.cat,
+                              state='unfunded', version=1))
+        # The author does not confirm the withdrawal of their own request; receiving the cash is no decision about it.
+        for state, marked in (('unfunded', True), ('in_transit', False), ('received', True), ('cancelled', False)):
+            with unit(True) as s:
+                s.scalar(select(CashFunding).where(CashFunding.request_id == rid)).state = state
+            mine, nobody = self.payable()
+            self.assertEqual(nobody, {rid} if marked else set(), state)
+            if state != 'cancelled':  # that one can only be deleted, and its label says so
+                self.assertEqual(self.pays_on_site(staff['accountant']), mine, state)
+
+    def test_moving_the_payment_date_is_not_a_new_request_for_the_director(self):
+        staff = self.staff()
+        self.link(staff['director'], 1002)
+        rid = self.at_director(staff, staff['employee'])
+        entered = self.pending()[0]['stage_entered_at']
+        body = {'action': 'reschedule', 'date': str(self.today + timedelta(days=3)), 'note': 'Поставщик перенёс отгрузку',
+                'version': self.version(rid, staff['director']['h'])}
+        moved = self.post(f'/api/requests/{rid}/decision', body, staff['director']['client'], staff['director']['h'])
+        self.assertEqual(moved.status_code, 200, moved.text)
+        self.assertEqual([(i['request_id'], i['stage'], i['stage_entered_at']) for i in self.pending()], [(rid, 'director', entered)])
+
+    def test_cash_for_a_group_of_requests_is_counted_until_it_is_in_the_desk(self):
+        # The site offers this request to the director and then to the accountant and the cashier; the bot left it out.
+        staff = self.staff()
+        cash = self.account('Касса', 'cash', 'UZS', '0')
+        rid = self.at_director(staff, staff['employee'])
+        row = lambda: next((r for r in self.data()['open_requests'] if r['number'] == f'CF-{rid:05d}'), None)
+        with unit(True) as s:
+            s.add(CashFunding(company_id=self.companies['UZGERMED'], request_id=rid, mode='batch', bank_account_id=self.acc,
+                              cash_account_id=cash, created_by=staff['employee']['id'], gross_amount=60000, net_amount=60000, fee_amount=0, fee_percent='0', fee_category_id=self.cat,
+                              state='unfunded', version=1))
+        self.assertEqual((self.counted(), self.on_site(staff['director'])), (({rid}, set()), {rid}))
+        self.assertEqual((row()['stage_label'], row()['purpose']), ('Утверждение директором', 'Пополнение кассы для группы заявок'))
+        # The overview counts it beside the total: its money is already in the requests of the group.
+        board = lambda: self.client.get('/api/dashboard', headers=staff['director']['h']).json()
+        self.assertEqual([board()[key] for key in ('pending_count', 'pending_amount', 'pending_refills', 'cash_tasks')], [0, '0.00', 1, []])
+        # «/summary» names what waits for approval by the same rule; the refill is never listed there as a payment.
+        summary = self.summary().json()
+        self.assertEqual([(r['stage_label'], r['purpose']) for r in summary['pending_approvals']],
+                         [('Утверждение директором', 'Пополнение кассы для группы заявок')])
+        for state, label in (('unfunded', 'Снятие наличных из банка'), ('in_transit', 'Получение наличных в кассу'),
+                             ('cancelled', 'Снятие наличных отменено, удалите заявку на сайте')):
+            with unit(True) as s:
+                s.get(PaymentRequest, rid).status = 'approved'
+                s.get(PaymentRequest, rid).due_date = self.today + timedelta(days=9)  # the bot counts it before the day, too
+                s.scalar(select(CashFunding).where(CashFunding.request_id == rid)).state = state
+            self.assertEqual(row()['stage_label'], label)
+            self.assertEqual(board()['cash_tasks'], [{'id': rid, 'number': f'CF-{rid:05d}', 'state': state}])
+        self.assertFalse(self.summary().json()['payments_today'])
+        with unit(True) as s:
+            s.scalar(select(CashFunding).where(CashFunding.request_id == rid)).state = 'received'
+        self.assertIsNone(row())
+        self.assertEqual(board()['cash_tasks'], [])
+
+    def test_first_stages_follow_the_same_rule(self):
+        staff = self.staff()
+        rid = self.new_request(staff['employee'])
+        own = self.new_request(staff['accountant'])
+        marks = lambda: {int(r['number'][3:]) for r in self.data()['open_requests'] if not r.get('can_decide', True)}
+        self.assertEqual(marks(), {own})  # the only accountant wrote it and cannot check it
+        self.assertEqual(self.on_site(staff['accountant']), {rid})
+        self.decide(staff['accountant'], rid, 'check')
+        with unit(True) as s:
+            s.get(User, staff['finance']['id']).active = False
+        self.assertEqual(marks(), {own, rid})
+
+    def test_companies_do_not_answer_for_each_other(self):
+        here, zuma = self.staff(), self.zuma
+        there = self.staff(headers=self.zuma())
+        scoped = lambda user: zuma(user['h'])
+        bank = self.account('Zuma bank', 'bank', 'USD', '1000.00', headers=self.zuma())
+        category = self.category(self.zuma())
+        wrote_director = self.at_director(there, there['director'], account=bank, headers=scoped, category=category)
+        ordinary = self.at_director(there, there['employee'], account=bank, headers=scoped, category=category)
+        local = self.at_director(here, here['employee'])
+        # The director of UZGERMED never makes a ZUMA request decidable, and the other way round.
+        self.assertEqual(self.counted(chat=base.GROUP_ZUMA), ({ordinary}, {wrote_director}))
+        self.assertEqual(self.counted(), ({local}, set()))
+        self.assertEqual(self.on_site(there['director'], scoped(there['director'])), {ordinary})
+        self.assertEqual(self.on_site(here['director']), {local})
+
+
+class ConversionFlagTests(unittest.TestCase):
+    setUp = base.BotApiTests.setUp
+    tearDown = base.BotApiTests.tearDown
+    account = base.BotApiTests.account
+    post = base.BotApiTests.post
+    ledger = base.BotApiTests.ledger
+    zuma = base.BotApiTests.zuma
+    category = base.BotApiTests.category
+    daily = GroupDailySummaryTests.daily
+    data = GroupDailySummaryTests.data
+
+    def conversion_category(self, name, kind):
+        with unit(True) as s:
+            row = Category(company_id=self.companies['UZGERMED'], name=name, activity='conversion', type=kind)
+            s.add(row)
+            s.flush()
+            return row.id
+
+    def conversion_leg(self, amount, kind, reference, account, category):
+        # The site posts conversion legs only from a currency request; the stored rows are what matters here.
+        with unit(True) as s:
+            author = s.scalar(select(User).where(User.username == 'admin'))
+            s.add(Ledger(account_id=account, category_id=category, kind=kind, amount=int(amount) * 100,
+                         date=self.today, reference=reference, note='Конвертация', creator_id=author.id))
+
+    def test_only_conversion_legs_carry_the_flag_and_other_days_keep_their_revision(self):
+        self.ledger('40', 'out', 'ORDINARY-OUT', day=self.today)
+        before = self.data()
+        self.assertTrue(all('conversion' not in row for row in before['operations']))
+        self.assertNotIn('conversion', before)
+        usd = self.account('USD bank', 'bank', 'USD', '0')
+        sold = self.conversion_category('Конвертация валюты: продажа сумов', 'outcome')
+        bought = self.conversion_category('Конвертация валюты: покупка валюты', 'income')
+        self.conversion_leg('1285', 'out', 'CONV-UZS', self.acc, sold)
+        self.conversion_leg('1', 'in', 'CONV-USD', usd, bought)
+        data = self.data()
+        flags = {row['number']: row.get('conversion') for row in data['operations']}
+        self.assertEqual(flags, {'ORDINARY-OUT': None, 'CONV-UZS': True, 'CONV-USD': True})
+        self.assertEqual([(r['currency'], r['amount']) for r in data['expense']], [('UZS', '40.00')])
+        self.assertEqual(sorted((r['currency'], r['amount']) for r in data['conversion']),
+                         [('USD', '1.00'), ('UZS', '-1285.00')])
+        # Ordinary operations carry no new key: a day without a conversion answers exactly as before.
+        self.ledger('3', 'in', 'YESTERDAY-IN')
+        self.assertTrue(all('conversion' not in row for row in self.data(day=self.yesterday)['operations']))
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

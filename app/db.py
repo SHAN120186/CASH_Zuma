@@ -693,6 +693,8 @@ PERFORMANCE_INDEXES = [
     'CREATE INDEX IF NOT EXISTS ix_bank_statement_lines_ledger ON bank_statement_lines (ledger_id)',
     'CREATE INDEX IF NOT EXISTS ix_bank_statement_batches_account_status ON bank_statement_batches (account_id, status)',
     'CREATE INDEX IF NOT EXISTS ix_ledger_to_account ON ledger (to_account_id)',
+    # Журнал по записи: участники заявок. Бот спрашивает их каждую минуту, без индекса читался весь журнал.
+    'CREATE INDEX IF NOT EXISTS ix_audit_log_entity ON audit_log (entity, entity_id)',
 ]
 
 def _index_table(ddl):

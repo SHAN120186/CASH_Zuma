@@ -1,6 +1,6 @@
 <script setup>
 import MonthlyReceipts from './overview/MonthlyReceipts.vue';
-import {ref,shallowRef,computed,onMounted,onUnmounted,nextTick,watch} from 'vue';
+import {ref,shallowRef,computed,onMounted,onUnmounted,nextTick,watch,defineAsyncComponent} from 'vue';
 import {lazyPage} from './lazyPage.js';
 const lazySection = loader => lazyPage(loader, {reload: refreshVersion});
 const CashFlowReport = lazySection(() => import('./CashFlowReport.vue'));
@@ -47,11 +47,16 @@ import {steps as requestSteps,stageLabel as requestStage,canDecide as canDecideR
 // Only the version and date are bundled; the release notes are read from
 // /version.json when the "Что нового" dialog opens.
 import {version as releaseVersion,date as releaseDate} from '../../release.json';
+import {season,festive,newYearHidden,seasonTexts,refreshSeason,hideNewYear,showNewYear} from './newyear/season.js';
+const NewYear=defineAsyncComponent(()=>import('./newyear/NewYear.vue')),newYearTexts=computed(()=>seasonTexts(season.value));
+watch(festive,on=>globalThis.document?.documentElement?.classList?.toggle('ny-season',on),{immediate:true});
 const availableRelease=ref(null),showRelease=ref(false),releaseNotes=ref(null),releaseNotesFailed=ref(false);
 let releaseTimer,releaseNotesLoading=false;
 async function checkRelease(){
  if(document.hidden)return;
- try{const response=await fetch('/build.json',{cache:'no-store'});if(!response.ok)return;const next=await response.json();if(typeof next.version==='string')availableRelease.value=next.version!==releaseVersion?next:null}catch{}
+ refreshSeason();
+ try{const response=await fetch('/build.json',{cache:'no-store'});if(!response.ok)return;const next=await response.json();refreshSeason(next);if(typeof next.version==='string')availableRelease.value=next.version!==releaseVersion?next:null}catch{return}
+ refreshReturnedHome();
 }
 async function loadReleaseNotes(){
  if(releaseNotes.value||releaseNotesLoading)return;
@@ -74,6 +79,16 @@ onUnmounted(()=>clearInterval(releaseTimer));
 let requestArchiveTimer;
 onMounted(()=>{requestArchiveTimer=setInterval(()=>{if(page.value==='requests'&&listPage.value===1&&!moreRequestsBusy.value&&user.value&&!busy.value&&!document.hidden&&!modal.value&&!editor.value&&!cardId.value)load()},60000)});
 onUnmounted(()=>clearInterval(requestArchiveTimer));
+// «Обзор» left open in a tab shows the numbers of the time it was opened, without the requests that came later.
+// They are read again when the person is back in the tab and the site answers (a laptop may still be waking up).
+const homeFreshMs=5*60000;let homeLoadedAt=0,homeReturned=false;
+function refreshReturnedHome(){
+ if(!homeReturned||page.value!=='home'||!user.value||!companyReady.value||busy.value||saving.value||pendingCalls.size||modal.value||documents.value||editor.value||cardId.value)return;
+ homeReturned=false;if(Date.now()-homeLoadedAt>=homeFreshMs)load();
+}
+function tabShown(){if(document.hidden)return;homeReturned=true;checkRelease()}
+onMounted(()=>document.addEventListener('visibilitychange',tabShown));
+onUnmounted(()=>document.removeEventListener('visibilitychange',tabShown));
 const vModalFocus={mounted(el){el._previousFocus=document.activeElement;el._trap=e=>{if(e.key!=='Tab')return;const controls=[...el.querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href]')].filter(n=>n.getClientRects().length);const first=controls[0],last=controls.at(-1);if(e.shiftKey&&document.activeElement===first){e.preventDefault();last?.focus()}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus()}};el.addEventListener('keydown',el._trap);el.querySelector('input:not(:disabled),select:not(:disabled),button:not(:disabled)')?.focus()},unmounted(el){el.removeEventListener('keydown',el._trap);el._previousFocus?.focus()}};
 const user=ref(null),csrf=ref(''),login=ref({username:'',password:''}),recentLogins=ref(loadRecentLogins()),passwordInput=ref(null),error=ref(''),busy=ref(false),notice=ref(''),noticeParams=ref(null);
 const loginSuggestions=computed(()=>matchingLogins(recentLogins.value,login.value.username));
@@ -165,6 +180,11 @@ const allNav=[['home','◈',N_('Обзор'),'home-view'],['report','▥','Cash 
 const sectionWrites=new Set(['write','request','request_edit','request_check','approve','pay_bank','pay_cash','budget','plan','import','schedule','receipt_edit','receipt_delete','request_delete']);
 const sectionKey=name=>name==='departments'?'categories':name;
 const has=p=>p==='home-view'?canOpenOverview(user.value):user.value?.sections?.[sectionKey(page.value)]==='view'&&sectionWrites.has(p)?false:isSales.value&&!user.value?.sections&&!['overview','receipts','receipt_edit','receipt_delete'].includes(p)?false:p==='calendar-view'?['view','overview','calendar'].some(x=>user.value?.permissions.includes(x)):p==='requests-view'?['request','view','pay_bank','pay_cash','request_check'].some(x=>user.value?.permissions.includes(x)):user.value?.permissions.includes(p);
+// «Обзор» shows work that is done in «Заявки»: the rights to decide and to pay follow that section. «Обзор» itself
+// is only for looking, so one personal section setting (even for «Бюджеты») used to hide «Ждут вашего решения».
+const requestWork=new Set(['approve','request_check','pay_bank','pay_cash']);
+// A payment is also posted to «Операции», so paying needs both.
+const overviewHas=p=>requestWork.has(p)&&user.value?.sections?user.value.sections.requests==='edit'&&(!p.startsWith('pay_')||user.value.sections.ledger==='edit')&&!!user.value.permissions?.includes(p):has(p);
 const isSales=computed(()=>!user.value?.holding_role&&(user.value?.company_role||user.value?.role)==='sales');
 const nav=computed(()=>allNav.filter(n=>(user.value?.sections&&n[0]!=='profile'?['view','edit'].includes(user.value.sections[sectionKey(n[0])]):(!isSales.value||['home','calendar','profile'].includes(n[0]))&&(!n[3]||has(n[3])||['home','calendar'].includes(n[0])&&has('overview')))));
 const canNavigate=name=>nav.value.some(n=>n[0]===name);
@@ -218,7 +238,9 @@ const canCompareBank=computed(() => companyId.value && canNavigate('ledger') && 
 watch([companyId, page, () => user.value?.id], () => {bankDraft.value=null;}, {flush:'sync'});
 const menuOpen=ref(false),helpOpen=ref(false);
 const initials=n=>String(n||'').split(/\s+/).filter(Boolean).map(x=>x[0]).join('').slice(0,2).toUpperCase();
-const showCurrency=computed(()=>!['approval','users','audit','categories','departments','import','profile'].includes(page.value));
+// The short home page of the accountant lists decisions and payments in every currency: a switch would change nothing there.
+const homeInAllCurrencies=computed(()=>!canSeeFullOverview(user.value)&&['approve','request_check'].some(overviewHas)&&['pay_bank','pay_cash'].some(overviewHas));
+const showCurrency=computed(()=>!['approval','users','audit','categories','departments','import','profile'].includes(page.value)&&!(page.value==='home'&&homeInAllCurrencies.value));
 // «Отчёты» is a root menu item; Cash Flow is its tab.
 const reportPages=['report'];
 const navGroups=[[N_('Работа'),['home','accounts','ledger','requests','calendar']],[N_('Отчёты'),reportPages,'tree'],[N_('Планирование'),['budgets','import','approval']],[N_('Администрирование'),['counterparties','categories','departments','accounts','users','audit'],'adminTree']];
@@ -244,7 +266,7 @@ const usage=r=>r.limit==null||Number(r.limit)===0?0:(Number(r.spent)+Number(r.re
 const importStep=computed(()=>preview.value?2:1);
 const requestAmountTip=N_('Введите от двух цифр подряд в любой части суммы. Для точного поиска укажите дробную часть, например 25 000,00.');
 const helpSections=computed(()=>({
- home:[[tx('Факт и план'),tx('«Факт» — подтверждённые операции и остатки на счетах: доступный остаток, график за 30 дней, доходы и расходы месяца, блок «Где находятся деньги». «План» — утверждённые платежи и ожидаемые поступления: прогноз остатка, ближайшие выплаты, план на 7 дней. Периоды разные, поэтому факт и план не вычитаются друг из друга.')],[tx('Доступный остаток'),tx('Остаток на счетах минус утверждённые и ещё не оплаченные заявки со сроком по сегодня. Процент — изменение к тому же дню прошлого месяца. График показывает остаток на счетах на конец каждого из последних 30 дней: наведите курсор или выберите день стрелками, чтобы увидеть приход и расход.')],[tx('Прогноз и минимальный резерв'),tx('«Прогноз остатка» строится на 7, 30 или 90 дней; горизонт общий с разделом «Календарь». Красная пунктирная линия — минимальный резерв; он указан внизу блока «Риски», изменить его может роль с правом на бюджеты. Если прогнозный остаток опускается ниже резерва или счёт уходит в минус, в «Рисках» появляется предупреждение с датой.')],[tx('Как считается прогноз'),tx('Прогноз на конец дня: текущие остатки + ожидаемые поступления − утверждённые неоплаченные заявки. Проверяется также нехватка на каждом счёте; переводы между счетами автоматически не предполагаются. Отрицательный остаток требует проверки даже при разрешённом овердрафте: его лимит не задан. Просрочка отнесена на сегодня. Порядок платежей внутри дня не учитывается. Модель и бюджеты повторно не добавляются.')],[tx('Заявки на согласовании'),tx('Согласующий видит блок «Ждут вашего решения» — заявки выбранной валюты, которые можно решить сейчас, и общую сумму на согласовании. Остальные роли видят сводку и ближайшие заявки. У каждой заявки показаны этапы: заявитель → проверка бухгалтера → финансовый директор → директор по политике статьи.')]],
+ home:[[tx('Факт и план'),tx('«Факт» — подтверждённые операции и остатки на счетах: доступный остаток, график за 30 дней, доходы и расходы месяца, блок «Где находятся деньги». «План» — утверждённые платежи и ожидаемые поступления: прогноз остатка, ближайшие выплаты, план на 7 дней. Периоды разные, поэтому факт и план не вычитаются друг из друга.')],[tx('Доступный остаток'),tx('Остаток на счетах минус утверждённые и ещё не оплаченные заявки со сроком по сегодня. Процент — изменение к тому же дню прошлого месяца. График показывает остаток на счетах на конец каждого из последних 30 дней: наведите курсор или выберите день стрелками, чтобы увидеть приход и расход.')],[tx('Прогноз и минимальный резерв'),tx('«Прогноз остатка» строится на 7, 30 или 90 дней; горизонт общий с разделом «Календарь». Красная пунктирная линия — минимальный резерв; он указан внизу блока «Риски», изменить его может роль с правом на бюджеты. Если прогнозный остаток опускается ниже резерва или счёт уходит в минус, в «Рисках» появляется предупреждение с датой.')],[tx('Как считается прогноз'),tx('Прогноз на конец дня: текущие остатки + ожидаемые поступления − утверждённые неоплаченные заявки. Проверяется также нехватка на каждом счёте; переводы между счетами автоматически не предполагаются. Отрицательный остаток требует проверки даже при разрешённом овердрафте: его лимит не задан. Просрочка отнесена на сегодня. Порядок платежей внутри дня не учитывается. Модель и бюджеты повторно не добавляются.')],[tx('Заявки на согласовании'),tx('Согласующий видит блок «Ждут вашего решения» — заявки во всех валютах, которые можно решить сейчас, и общую сумму на согласовании в выбранной валюте. Остальные роли видят сводку и ближайшие заявки. У каждой заявки показаны этапы: заявитель → проверка бухгалтера → финансовый директор → директор по политике статьи.')]],
  report:[[tx('Форма отчёта'),tx('Управленческая форма по прямому методу и структуре IAS 7: остаток на начало, операционная, инвестиционная и финансовая деятельность, чистое изменение, остаток на конец. Это управленческий отчёт, а не заявление о полном соответствии МСФО.')],[tx('Режимы'),tx('«Факт» — только фактические операции. «План-факт» — для каждого месяца План, Факт и Отклонение. Отклонение = Факт − План: зелёное улучшает денежный поток, красное ухудшает.')],[tx('Остатки не суммируются'),tx('В колонке «За период» остаток на начало берётся на начало периода, остаток на конец — на его конец. Потоки суммируются.')],[tx('Единицы и выгрузка'),tx('Суммы можно показывать в миллионах, тысячах или точно. Excel и PDF формирует сервер по выбранным году, периоду и режиму.')],[tx('«Не задан»'),tx('План не введён. Пока не заполнены все статьи, итог плана не определён. Введите ноль для статей без планируемых движений.')],[tx('План платежей и бюджеты'),tx('План платежей задаётся отдельно от лимитов бюджета и не равен автоматически лимиту расходов. Виды деятельности Cash Flow не совпадают с группами затрат бюджета (постоянные, переменные, прочие).')],[tx('Что не входит'),tx('Счета учитываются в своей валюте, внутренние переводы исключены. Ввод начальных остатков после начала года показан отдельно от денежного потока.')]],
  accounts:[[tx('Начальный остаток'),tx('Остаток на начало дня. Исправления вносятся с указанием причины и попадают в журнал. Валюта счёта с историей защищена от изменения.')],[tx('Валюты'),tx('Каждый счёт ведётся в своей валюте. Суммы разных валют не складываются.')],[tx('Архив'),tx('В архив можно убрать счёт с нулевым остатком и без незавершённых заявок. История сохраняется, счёт можно восстановить.')]],
  ledger:[[tx('Что вносить'),tx('Записывайте только фактически совершённые операции. Для расхода без заявки основание — от 10 символов.')],[tx('Период'),tx('Выберите месяц или диапазон дат и нажмите «Применить». Панель раскрывается в потоке страницы и сдвигает таблицу, ничего не перекрывая. Esc закрывает панель.')],[tx('Сторно'),tx('Ошибка исправляется сторно: оно отменяет влияние операции, история остаётся в журнале.')],['CSV',tx('Выгрузка CSV содержит полный реестр во всех валютах.')]],
@@ -369,7 +391,7 @@ async function loadMoreRequests(){
 watch(()=>requestsKey(),()=>{listRequestId++;moreRequestsBusy.value=false;moreRequestsError.value='';},{flush:'sync'});
 
 const stageLabel=r=>requestStage(r);
-const otherCurrencies=computed(()=>[...new Set(boot.value.accounts.map(a=>a.currency))].filter(c=>c!==currency.value));
+const otherCurrencies=computed(()=>['UZS','USD','EUR'].filter(c=>c!==currency.value&&boot.value.accounts.some(a=>a.currency===c)));
 const currentAccounts=computed(()=>boot.value.accounts.filter(a=>a.currency===currency.value));
 const unreconciledAccountCount=a=>Number(boot.value.accounts.find(item=>String(item.id)===String(a.id))?.unreconciled_statements || 0);
 // 2.45.0: of them — posted completely, waiting only for lines of earlier statements (nothing to do in them).
@@ -387,6 +409,10 @@ const forecastRows=computed(()=>calendarMonth.value ? allForecastRows.value.filt
 // Оплату проводит плательщик канала (банк — pay_bank, касса — pay_cash), не участвовавший в заявке; сервер проверяет то же.
 const canPayRequest=r=>r.status==='approved'&&r.cash_funding?.mode!=='batch'&&(r.actions||[]).includes('pay');
 const editor=ref(null),cardId=ref(null);
+// The card opened by a link from Telegram: the list behind it follows its currency, otherwise a dollar request
+// closes over «Заявок в UZS не найдено».
+let linkedCard=null;
+function cardLoaded(r){if(r.id!==linkedCard)return;linkedCard=null;if(r.currency!==currency.value&&['UZS','USD','EUR'].includes(r.currency))switchCurrency(r.currency)}
 watch(()=>[page.value,modal.value,editor.value,documents.value,companyId.value,!!user.value],clearFieldFeedback);
 // Выход, истёкшая сессия или смена компании закрывают форму и карточку заявки.
 watch(()=>!!user.value&&companyReady.value,on=>{if(!on){editor.value=null;cardId.value=null}});
@@ -406,7 +432,7 @@ async function api(url,opts={}){
   const r=await fetch(url,{credentials:'same-origin',...opts,signal:controller.signal,headers:{'X-CSRF-Token':csrf.value,...(companyId.value?{'X-Company-ID':String(companyId.value)}:{}),...opts.headers}});
   let data;try{data=await r.json()}catch{throw Object.assign(Error(N_('Некорректный ответ сервера')),{status:r.status})}
   if(epoch!==companyEpoch)throw new DOMException(N_('Компания изменена'),'AbortError');
-  if(!r.ok){if(r.status===401)endSession();if(r.status===403&&data.detail===N_('Компания отключена. Обратитесь к администратору.')&&companyId.value!=null)leaveSuspendedCompany(companyId.value);throw Object.assign(Error(Array.isArray(data.detail)?data.detail.map(x=>`${x.loc?.slice(1).join('.')}: ${x.msg}`).join('; '):data.detail||N_('Ошибка запроса')),{status:r.status})}
+  if(!r.ok){if(r.status===401){const signedIn=!!user.value;endSession();if(signedIn&&typeof data.detail==='string')error.value=data.detail;}if(r.status===403&&data.detail===N_('Компания отключена. Обратитесь к администратору.')&&companyId.value!=null)leaveSuspendedCompany(companyId.value);throw Object.assign(Error(Array.isArray(data.detail)?data.detail.map(x=>`${x.loc?.slice(1).join('.')}: ${x.msg}`).join('; '):data.detail||N_('Ошибка запроса')),{status:r.status})}
   if(ticket)requestProgress.complete(ticket,N_('Действие завершено'));return data;
  }catch(e){if(ticket&&epoch===companyEpoch){if(url==='/api/me'&&e.status===401)requestProgress.reset();else requestProgress.fail(ticket,e.name==='AbortError'?N_('Действие отменено'):e)}throw e}
  finally{pendingCalls.delete(controller)}
@@ -484,7 +510,7 @@ async function selectCompany(id,link=null){
   }
   if(!nav.value.some(n=>n[0]===page.value))page.value=nav.value[0][0];
   companyReady.value=true;
-  if(link)openRequest(link);
+  if(link){linkedCard=link.id;openRequest(link)}
   await load();
  }catch(e){
   if(selectionEpoch===companyEpoch&&e.name!=='AbortError'){
@@ -513,7 +539,7 @@ async function signIn(event){
  }catch(e){error.value=e.message}finally{busy.value=false}
 }
 async function logout(){cancelPending();clearWorkspace();user.value=null;busy.value=true;try{await post('/api/logout')}finally{endSession()}}
-async function goWith(name,opts={}){if(!canNavigate(name))return;menuOpen.value=false;helpOpen.value=false;reportEditing.value=false;page.value=name;location.hash=name;search.value='';requestAmount.value='';dateFrom.value=opts.from||'';dateTo.value=opts.to||'';requestStatus.value=opts.status||'';requestArchive.value=opts.status==='paid'?'archived':'active';listPage.value=1;expandedRequest.value=null;rows.value=[];await load()}
+async function goWith(name,opts={}){if(!canNavigate(name))return;if(['UZS','USD','EUR'].includes(opts.currency))currency.value=opts.currency;menuOpen.value=false;helpOpen.value=false;reportEditing.value=false;page.value=name;location.hash=name;search.value='';requestAmount.value='';dateFrom.value=opts.from||'';dateTo.value=opts.to||'';requestStatus.value=opts.status||'';requestArchive.value=opts.status==='paid'?'archived':'active';listPage.value=1;expandedRequest.value=null;rows.value=[];await load()}
 const canDecide=r=>canDecideRequest(r);
 async function go(name){if(!canNavigate(name))return;menuOpen.value=false;helpOpen.value=false;reportEditing.value=false;page.value=name;location.hash=name;search.value='';requestAmount.value='';dateFrom.value='';dateTo.value='';requestStatus.value='';requestArchive.value='active';listPage.value=1;expandedRequest.value=null;rows.value=[];await load()}
 async function openStatementCashFlow(data){
@@ -531,7 +557,7 @@ async function load(options={}){clearTimeout(searchTimer);searchTimer=null;if(!c
  const current=()=>id===loadRequestId&&epoch===companyEpoch&&page.value===requestedPage&&currency.value===requestedCurrency&&(requestedPage!=='requests'||key===requestsKey());
  try{
  if(!options.skipBootstrap&&bootstrapLocalDay.value&&bootstrapLocalDay.value!==localBusinessDay()){await bootstrap();if(!current()||!companyReady.value)return;}
- if(page.value==='home')homeRefresh.value++;
+ if(page.value==='home'){homeLoadedAt=Date.now();homeRefresh.value++;}
  if(requestedPage==='calendar'){const horizon=days.value, selected=calendarMonth.value;const data=await api(`/api/dashboard?currency=${requestedCurrency}&days=${horizon}${selected?'&month='+encodeURIComponent(selected):''}`);if(current()&&days.value===horizon&&calendarMonth.value===selected)dash.value=data;}
  if(requestedPage==='accounts'){const archived=showArchive.value,data=await api('/api/accounts?archived='+archived+'&include_statement_balance=true');if(current()&&showArchive.value===archived)rows.value=data;}
  if(['ledger','requests'].includes(requestedPage)){
@@ -722,7 +748,7 @@ function onHashChange(){
   if(boot.value.companies.length)followRequestLink();
   return;
  }
- const target=location.hash.slice(1);
+ const target=location.hash.slice(1)||'home';
  if(companyReady.value&&target!==page.value&&canNavigate(target)){page.value=target;load()}
 }
 window.addEventListener('hashchange',onHashChange);
@@ -737,7 +763,7 @@ onMounted(async()=>{const epoch=companyEpoch;try{const r=await api('/api/me');if
 
  <!-- Вход -->
  <div v-if="!user" class="login-layout">
-  <section class="login-art"><div class="brand"><span class="mark">U</span><span class="bname">UZGERMED</span></div><div><h1>{{tx('Деньги под контролем.')}}<br><em>{{tx('Решения — вовремя.')}}</em></h1><p>{{tx('Счета, платежи и бюджеты.')}}<br>{{tx('Одно пространство для финансовой команды.')}}</p><div class="login-lines"><span>{{tx('БАНК')}}</span><span>{{tx('КАССА')}}</span><span>CASH FLOW</span><svg viewBox="0 0 500 130" aria-hidden="true"><polyline points="0,120 60,100 110,108 170,62 220,80 280,40 340,55 400,10 450,28 500,4" fill="none" stroke="var(--eml)" stroke-width="3"/></svg></div></div><small>{{tx('Закрытая корпоративная система')}}</small></section>
+  <section class="login-art" :class="{ny:festive}"><NewYear v-if="festive" part="login"/><div class="brand"><span class="mark">U</span><span class="bname">UZGERMED</span></div><div v-if="festive" class="ny-words"><h1>{{newYearTexts.title[0]}}<br><em>{{newYearTexts.title[1]}}</em></h1><p>{{newYearTexts.lead}}</p></div><div v-else><h1>{{tx('Деньги под контролем.')}}<br><em>{{tx('Решения — вовремя.')}}</em></h1><p>{{tx('Счета, платежи и бюджеты.')}}<br>{{tx('Одно пространство для финансовой команды.')}}</p><div class="login-lines"><span>{{tx('БАНК')}}</span><span>{{tx('КАССА')}}</span><span>CASH FLOW</span><svg viewBox="0 0 500 130" aria-hidden="true"><polyline points="0,120 60,100 110,108 170,62 220,80 280,40 340,55 400,10 450,28 500,4" fill="none" stroke="var(--eml)" stroke-width="3"/></svg></div></div><small>{{tx('Закрытая корпоративная система')}}</small></section>
   <form id="login-form" class="login-form" method="post" action="/api/login" autocomplete="on" @submit.prevent="signIn">
    <div class="login-lang"><LanguageSwitch compact/></div><p class="eyebrow">UZGERMED TREASURY</p><h2>{{tx('Добро пожаловать')}}</h2><p>{{tx('Войдите в финансовое пространство компании.')}}</p>
    <label for="username">{{tx('Логин')}}
@@ -771,6 +797,7 @@ onMounted(async()=>{const epoch=companyEpoch;try{const r=await api('/api/me');if
  <CompanyPaused v-else-if="pausedCompany" :company="pausedCompany" :checking="checkingPausedCompany" :feedback="pauseFeedback" :error="pauseError" @retry="retryPausedCompany" @logout="logout"/>
  <!-- Рабочее пространство -->
  <section v-else-if="!companyReady" class="company-choice">
+  <NewYear v-if="festive" part="choice"/>
   <header><div class="brand"><span class="mark" aria-hidden="true">CF</span><h1 class="bname">Cash Flow</h1></div><div class="head-actions"><LanguageSwitch compact/><button class="secondary" @click="logout">{{tx('Выйти')}}</button></div></header>
   <main :aria-label="tx('Выбор компании')">
    <p v-if="error" class="error" role="alert">{{tx(error)}}</p><p v-if="busy" role="status">{{tx('Открываем компанию…')}}</p>
@@ -817,7 +844,8 @@ onMounted(async()=>{const epoch=companyEpoch;try{const r=await api('/api/me');if
    <header class="topbar">
     <button class="icon-btn burger" :aria-label="tx('Открыть меню')" @click="menuOpen=true"><AppIcon name="menu"/></button>
     <nav class="crumb" :aria-label="tx('Путь')"><button class="co-switch" :disabled="busy||saving" :aria-label="tx('Компания {name}. Сменить компанию',{name:company?.name})" @click="chooseCompany"><span class="co-mark" aria-hidden="true">{{company?.code.charAt(0)}}</span><span class="co-name">{{company?.name}}</span><AppIcon name="chev"/></button><i aria-hidden="true">/</i><b>{{title}}</b><span v-if="user.holding_role==='founder'" class="pill plan ro-badge">{{tx('Только просмотр')}}</span></nav>
-    <div class="topbar-r"><LanguageSwitch compact/><button class="icon-btn" :aria-label="tx('Справка')" @click="helpOpen=true"><AppIcon name="help"/></button></div>
+    <div class="topbar-r"><NewYear v-if="festive" part="badge"/><LanguageSwitch compact/><button class="icon-btn" :aria-label="tx('Справка')" @click="helpOpen=true"><AppIcon name="help"/></button></div>
+    <NewYear v-if="festive" part="bar"/>
    </header>
    <main class="page" :key="page">
     <div class="pg-head">
@@ -832,7 +860,7 @@ onMounted(async()=>{const epoch=companyEpoch;try{const r=await api('/api/me');if
     <div v-if="busy" class="loading">{{tx('Загрузка данных…')}}</div>
 
     <!-- Обзор -->
-    <OverviewPage v-if="page==='home'&&canNavigate('home')&&has('home-view')" :key="companyId" :api="api" :company-id="companyId" :company="company" :currency="currency" :today="boot.today" :refresh="homeRefresh" :has="has" :can-decide="canDecide" :can-open-requests="canNavigate('requests')" :show-request-panels="true" :requests-only="!canSeeFullOverview(user)" :days="days" :track="trkSteps" :marks="MK" @update:days="d=>days=d" @go="goWith" @open-request="openRequest" @edit-reserve="v=>reserve(v)"/>
+    <OverviewPage v-if="page==='home'&&canNavigate('home')&&has('home-view')" :key="companyId" :api="api" :company-id="companyId" :company="company" :currency="currency" :today="boot.today" :refresh="homeRefresh" :has="overviewHas" :can-decide="canDecide" :can-open-requests="canNavigate('requests')" :show-request-panels="true" :requests-only="!canSeeFullOverview(user)" :days="days" :track="trkSteps" :marks="MK" @update:days="d=>days=d" @go="goWith" @open-request="openRequest" @edit-reserve="v=>reserve(v)"/>
     <BankStatementDaily v-if="page==='home'&&canNavigate('home')&&canSeeFullOverview(user)&&has('view')&&companyId" :key="`bank-daily-${companyId}`" :api="api" :company-id="companyId" :currency="currency" :today="boot.today" :refresh="homeRefresh"/>
 
     <nav v-if="isReportPage&&reportTabs.length>1" class="report-tabs" :aria-label="tx('Отчёты')"><button v-for="n in reportTabs" :key="n[0]" type="button" :class="{on:page===n[0]}" :aria-current="page===n[0]?'page':undefined" @click="go(n[0])"><AppIcon :name="n[0]"/> {{tx(n[2])}}</button></nav>
@@ -909,7 +937,7 @@ onMounted(async()=>{const epoch=companyEpoch;try{const r=await api('/api/me');if
      <div v-if="listTotal>4" class="table-card rsp-wrap"><table class="rsp"><thead><tr><th>{{tx('Заявка')}}</th><th class="num">{{tx('Сумма')}}</th><th>{{tx('Оплатить до')}}</th><th>{{tx('Этапы')}}</th><th>{{tx('Статус')}}</th><th></th></tr></thead><tbody><template v-for="r in visibleRows" :key="r.id">
       <tr :class="{backdated: isBackdated(r)}" :title="isBackdated(r)?tx(BACKDATED_HINT):null"><td :data-l="tx('Заявка')"><b class="nowrap">{{r.number}}</b>&nbsp;· {{r.counterparty}}<small>{{r.account}}</small><small v-if="r.cash_funding?.mode==='batch'">{{tx('Пополнение кассы для группы заявок')}}</small></td><td class="num" :data-l="tx('Сумма')"><b>{{money(r.status==='paid' && r.installment?.original || r.amount)}}</b> {{r.currency}}<small v-if="r.installment?.original">{{tx('Оплачено {paid} из {total}',{paid:money(r.installment.paid),total:money(r.installment.original)})}}</small></td><td :data-l="tx('Оплатить до')">{{r.date}}</td><td :data-l="tx('Этапы')"><span class="mini"><template v-for="(s,i) in trkSteps(r)" :key="i"><i v-if="i"></i><u :class="s.c" :title="s.l">{{[tx('З'),tx('П'),tx('Ф'),tx('Д'),tx('О')][i]}}</u></template></span></td><td :data-l="tx('Статус')"><span class="pill" :class="statusClass(r)">{{stageLabel(r)}}</span></td><td data-l=""><div class="actions"><button class="secondary tiny" @click="openRequest(r)">{{tx('Открыть')}}</button><button v-if="canPayRequest(r)" class="tiny" @click="transaction(r)">{{tx('Факт оплаты')}}</button><button v-else-if="r.pay_wait&&(r.actions||[]).includes('pay_wait')" class="tiny" disabled :title="tx('Дату оплаты назначил согласующий. Перенести её может финансовый директор или директор.')">{{tx('Можно оплатить с {date}',{date:r.pay_wait.split('-').reverse().join('.')})}}</button></div></td></tr>
      </template></tbody></table></div>
-     <section v-if="!visibleRows.length&&!busy&&!error" class="empty card"><b>{{tx('Заявок не найдено')}}</b><br>{{tx('Измените период, статус, поисковый запрос или сумму.')}}</section>
+     <section v-if="!visibleRows.length&&!busy&&!error" class="empty card"><b>{{tx('Заявок в {currency} не найдено',{currency})}}</b><br>{{tx('Измените валюту, период, статус, поисковый запрос или сумму.')}}<div class="actions" style="justify-content:center;margin-top:14px"><button v-for="c in otherCurrencies" :key="c" type="button" class="secondary tiny" @click="switchCurrency(c)">{{tx('Показать {currency}',{currency:c})}}</button></div></section>
     </template>
     <RequestLoadMore v-if="page==='requests'&&listTotal>0" :loaded="rows.length" :total="listTotal" :has-more="moreRequestsAvailable" :disabled="requestScrollDisabled" :error="moreRequestsError" @more="loadMoreRequests" />
     <div v-if="page==='ledger'&&listPages>1" class="pagination"><span>{{tx('Найдено: {total} · Страница {page} из {pages}',{total:listTotal,page:listPage,pages:listPages})}}</span><div class="actions"><button class="secondary tiny" :disabled="listPage<=1||busy" @click="changeListPage(listPage-1)">← {{tx('Назад')}}</button><button class="secondary tiny" :disabled="listPage>=listPages||busy" @click="changeListPage(listPage+1)">{{tx('Далее')}} →</button></div></div>
@@ -997,7 +1025,7 @@ onMounted(async()=>{const epoch=companyEpoch;try{const r=await api('/api/me');if
 
     <!-- Профиль -->
     <div v-if="page==='profile'" class="prof">
-     <section class="card"><div class="card-b"><div class="who-l"><span class="ava">{{initials(user.name)}}</span><div><b style="font-size:17px">{{user.name}}</b><small>{{user.username}}</small></div></div><div class="kv"><div><small>{{tx('Имя')}}</small><b>{{user.name}}</b></div><div><small>{{tx('Логин')}}</small><b>{{user.username}}</b></div><div><small>{{tx('Роль')}}</small><b>{{tx(user.role_label)}}</b></div><div><small>{{tx('Сессия')}}</small><b>{{tx('60 минут')}}</b></div></div><div class="actions"><button class="secondary" @click="logout">{{tx('Выйти из системы')}}</button><button class="ghost" @click="showRelease=true">{{tx('Версия {version} · Что нового',{version:releaseVersion})}}</button></div></div></section>
+     <section class="card"><div class="card-b"><div class="who-l"><span class="ava">{{initials(user.name)}}</span><div><b style="font-size:17px">{{user.name}}</b><small>{{user.username}}</small></div></div><div class="kv"><div><small>{{tx('Имя')}}</small><b>{{user.name}}</b></div><div><small>{{tx('Логин')}}</small><b>{{user.username}}</b></div><div><small>{{tx('Роль')}}</small><b>{{tx(user.role_label)}}</b></div><div><small>{{tx('Сессия')}}</small><b>{{tx('60 минут')}}</b></div></div><div class="actions"><button class="secondary" @click="logout">{{tx('Выйти из системы')}}</button><button class="ghost" @click="showRelease=true">{{tx('Версия {version} · Что нового',{version:releaseVersion})}}</button></div><p v-if="festive||newYearHidden" class="sub">{{tx('Новогоднее оформление')}} <button class="ghost tiny" @click="festive?hideNewYear():showNewYear()">{{festive?tx('Убрать оформление у меня'):tx('Показать снова')}}</button></p></div></section>
      <section class="card"><div class="card-h"><h3>{{tx('Пароль')}}</h3></div><div class="card-b"><p class="sub" style="margin-bottom:14px">{{tx('Пароль не короче 12 символов. После смены пароля все сессии отзываются.')}}</p><button @click="changePassword"><AppIcon name="lock"/> {{tx('Изменить пароль')}}</button></div></section>
      <section class="card tg-card" aria-labelledby="tg-title"><div class="card-h"><h3 id="tg-title">Telegram</h3></div><div class="card-b">
       <p class="tg-state" role="status">{{tgState}}</p>
@@ -1025,7 +1053,7 @@ onMounted(async()=>{const epoch=companyEpoch;try{const r=await api('/api/me');if
 
  <!-- Заявка: форма и карточка -->
  <RequestEditor v-if="editor" :api="api" :boot="boot" :company="company" :request="editor.request" :currency="currency" :money="money" :company-url="companyUrl" @close="editorClosed" @saved="editorSaved" @open-card="editorOpenCard"/>
- <RequestCard v-if="cardId" :key="cardId" :id="cardId" :api="api" :company-url="companyUrl" :money="money" :dues="boot.due_minimums" :accounts="boot.accounts" :categories="boot.categories" @close="cardId=null" @changed="load" @edit="cardEdit" @record-payment="cardPay" @payments-recorded="batchPaymentsRecorded" @open-request="openRequestCard"/>
+ <RequestCard v-if="cardId" :key="cardId" :id="cardId" :api="api" :company-url="companyUrl" :money="money" :dues="boot.due_minimums" :accounts="boot.accounts" :categories="boot.categories" @close="cardId=null" @changed="load" @edit="cardEdit" @record-payment="cardPay" @payments-recorded="batchPaymentsRecorded" @open-request="openRequestCard" @loaded="cardLoaded"/>
 
  <!-- Формы -->
  <div v-if="modal&&!modal.inlineDay" class="modal-backdrop"><form v-modal-focus class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" @submit.prevent="save" @keydown.esc="!saving&&(modal=null)"><div class="section-head"><h2 id="modal-title">{{tx(modal.title,modal.titleParams)}}</h2><button type="button" class="ghost icon-btn" :aria-label="tx('Закрыть')" @click="modal=null" :disabled="saving"><AppIcon name="x"/></button></div><p v-if="modal.note" class="form-note">{{tx(modal.note,modal.noteParams)}}</p><div class="form-grid"><label v-for="f in modalFields" :key="f.key" :class="{wide:f.type==='textarea'}">{{tx(f.label)}}<select v-if="f.type==='select'" v-model="form[f.key]" :required="f.required" :disabled="f.disabled"><option v-for="o in f.options" :key="o[0]" :value="o[0]">{{o[1]}}</option></select><textarea v-else-if="f.type==='textarea'" v-model="form[f.key]" :required="f.required" :minlength="f.minlength"  :maxlength="f.maxlength||3000"></textarea><MoneyInput v-else-if="modal.receipt&&f.key==='amount'" v-model="form[f.key]" :required="f.required" :disabled="f.disabled"/><input v-else v-model="form[f.key]" :type="amountFields.includes(f.key)?'text':f.type" :inputmode="f.inputmode||(amountFields.includes(f.key)?'decimal':undefined)" :pattern="f.pattern||(amountFields.includes(f.key)?'[0-9]+([.][0-9]{1,2})?':undefined)" :maxlength="f.maxlength" :required="f.required" :disabled="f.disabled" :min="f.min" :max="f.max" :minlength="f.minlength" :list="f.key==='counterparty'&&modal.receipt?'receipt-counterparties':undefined" @input="f.key==='counterparty'&&receiptPartyChanged()" :step="f.step||'0.01'"></label></div><div v-if="modal?.receipt && receiptPartyStatus === 'ambiguous'" class="form-note" role="status">{{tx('Найдено несколько контрагентов с таким названием. Выберите ИНН или введите его вручную.')}} <button v-for="item in receiptPartyMatches" :key="item.id" type="button" class="secondary tiny" @click="chooseReceiptParty(item)">{{item.name}} · {{item.inn || '—'}}</button></div><p v-if="modal?.receipt && receiptPartyStatus === 'error'" class="warning" role="status">{{tx('Не удалось найти ИНН. Введите его вручную.')}}</p><p v-if="categoryHint" class="warning category-hint" role="status">{{categoryHint}}</p><PaymentBankEvidence v-if="canCompareBank&&paymentBankAccount" :api="api" :company-id="companyId" :account="paymentBankAccount" :request-id="modal.paymentRequestId" :reference="form.reference" :day="form.date" :can-open="!saving && canNavigate('ledger') && has('pay_bank')" @open-source="openPaymentSource" @already-paid="alreadyPaid"/><p v-if="formError" class="error">{{tx(formError)}}</p><datalist v-if="modal.receipt" id="receipt-counterparties"><option v-for="c in boot.counterparties" :key="c.name" :value="c.name">{{c.inn}}</option></datalist><div class="form-actions"><button type="button" class="secondary" @click="modal=null" :disabled="saving">{{tx('Отмена')}}</button><button :disabled="saving">{{saving?tx('Сохраняем…'):modal.saveLabel?tx(modal.saveLabel):tx('Сохранить')}}</button></div></form></div>

@@ -80,8 +80,9 @@ def _allowed(user,parent,funding,cash):
 
 
 def _allocated(s,funding):
-    return s.scalar(select(func.coalesce(func.sum(CashFundingPaymentGroup.total_amount),0)).where(
-        CashFundingPaymentGroup.funding_id==funding.id)) or 0
+    # PostgreSQL sums BIGINT as NUMERIC; a Decimal cannot be signed by _signature.
+    return int(s.scalar(select(func.coalesce(func.sum(CashFundingPaymentGroup.total_amount),0)).where(
+        CashFundingPaymentGroup.funding_id==funding.id)) or 0)
 
 
 def _meta(parent,funding,cash):
