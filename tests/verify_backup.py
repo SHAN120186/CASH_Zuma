@@ -18,10 +18,15 @@ with connect('postgres') as admin:
         subprocess.run([worker.pg_tool('pg_restore'),'--no-owner','--exit-on-error','--dbname',name,str(dump)],env=env,check=True,capture_output=True)
         with connect(url.database) as source,connect(name) as restored:
             assert credential_snapshots_match(credential_snapshot(source), credential_snapshot(restored)), 'Credential backup verification failed'
+            # Stock and purchase tables appeared in 2.53.0: a database of an earlier version does not have them yet.
+            stock=[table for table in ('stock_products','stock_lots','purchase_orders','purchase_order_lines','purchase_payments','stock_documents','stock_movements')
+                   if source.execute('SELECT to_regclass(%s)',(table,)).fetchone()[0]]
             for table in ('users','company_users','accounts','ledger','categories','budgets','payment_requests','expected_receipts','model_versions','documents','companies','cash_plans','plan_notes','plan_import_batches','import_batches','settings',
-                          'request_documents','calendar_days','delegations','audit_log'):
+                          'request_documents','calendar_days','delegations','audit_log',*stock):
                 query=sql.SQL('SELECT count(*) FROM {}').format(sql.Identifier(table))
-                assert source.execute(query).fetchone()==restored.execute(query).fetchone(),table
+                # backup_postgres() records the finished dump in the journal, so that one entry is not in the copy.
+                later=1 if table=='audit_log' else 0
+                assert source.execute(query).fetchone()[0]==restored.execute(query).fetchone()[0]+later,table
             def documents_digest(connection,table):
                 checksum=hashlib.sha256()
                 query=sql.SQL('SELECT id,content FROM {} ORDER BY id').format(sql.Identifier(table))
@@ -33,7 +38,7 @@ with connect('postgres') as admin:
             for table in ('cash_plans','plan_notes'):
                 query=sql.SQL('SELECT to_jsonb(t) FROM {} t ORDER BY id').format(sql.Identifier(table))
                 assert source.execute(query).fetchall()==restored.execute(query).fetchall(),table
-            for table,field in [('accounts','opening'),('ledger','amount')]:
+            for table,field in [('accounts','opening'),('ledger','amount'),*(pair for pair in (('stock_movements','quantity'),('purchase_orders','total')) if pair[0] in stock)]:
                 query=sql.SQL('SELECT COALESCE(SUM({}),0) FROM {}').format(sql.Identifier(field),sql.Identifier(table))
                 assert source.execute(query).fetchone()==restored.execute(query).fetchone(),table
         print('RESTORE VERIFIED: financial counts and totals match; disposable restore database removed.')

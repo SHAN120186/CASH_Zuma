@@ -25,10 +25,13 @@ import CompanyAvailability from './admin/CompanyAvailability.vue';
 import OverviewPage from './overview/OverviewPage.vue';
 import {canOpenOverview,canSeeFullOverview} from './overview/rights.js';
 import BankStatements from './BankStatements.vue';
+import {keepUnfinished} from './stock/unfinished.js';
 import BankStatementDaily from './overview/BankStatementDaily.vue';
 const DailyReconciliation = lazySection(() => import('./overview/DailyReconciliation.vue'));
 const StatementPeriod = lazySection(() => import('./overview/StatementPeriod.vue'));
 const AdminCenter = lazySection(() => import('./admin/AdminCenter.vue'));
+const StockPage = lazySection(() => import('./stock/StockPage.vue'));
+const PurchasesPage = lazySection(() => import('./purchases/PurchasesPage.vue'));
 import {groupCompanyInfo} from './admin/groupRegistration.js';
 import {loadRecentLogins,rememberLogin,matchingLogins,offerPasswordSave} from './loginPreferences.js';
 import {reportDateForYear,validReportDate} from './cashflow/planView.js';
@@ -125,7 +128,7 @@ function updateInvalidFields(event){if(feedbackForm===event.target?.form)updateF
 // Field names and messages are read from the rendered form, so they are rebuilt after a language switch.
 watch(lang,()=>{if(feedbackForm)nextTick(()=>{if(feedbackForm)updateFieldFeedback(feedbackForm)})});
 function cancelPending(){clearTimeout(searchTimer);searchTimer=null;companyEpoch++;for(const call of pendingCalls)call.abort();pendingCalls.clear();requestProgress.reset();clearFieldFeedback()}
-const localProgressUrl=url=>url.startsWith('/api/bank-statements/payment-evidence/')||/^\/api\/cashflow-osv(?:\/|\?|$)/.test(url);
+const localProgressUrl=url=>url.startsWith('/api/bank-statements/payment-evidence/')||/^\/api\/cashflow-osv(?:\/|\?|$)/.test(url)||/^\/api\/(?:stock\/options|purchases\/(?:products|suppliers))\?/.test(url);
 function requestLabel(url,method='GET'){
  if(url==='/api/login')return N_('Входим в систему…');
  if(/\/import|\/plan-import/.test(url))return /\/commit/.test(url)?N_('Сохраняем импорт…'):N_('Читаем и проверяем файл…');
@@ -176,8 +179,8 @@ const importMode=ref('operations'),planMonthFrom=ref(1),planMonthTo=ref(12),plan
 const defaultPlanReason=()=>tx('Загрузка планов расходов из проверенной книги Cash Flow');
 let planReasonDefault=defaultPlanReason();planReason.value=planReasonDefault;
 watch(lang,()=>{const next=defaultPlanReason();if(planReason.value===planReasonDefault)planReason.value=next;planReasonDefault=next});
-const allNav=[['home','◈',N_('Обзор'),'home-view'],['report','▥','Cash Flow','export'],['accounts','▣',N_('Банк и касса'),'view'],['ledger','⇄',N_('Операции'),'ledger'],['requests','✓',N_('Заявки'),'requests-view'],['calendar','▦',N_('Календарь'),'calendar-view'],['budgets','◷',N_('Бюджеты'),'view'],['import','↥',N_('Импорт'),'import'],['counterparties','≡',N_('Контрагенты'),'counterparties'],['categories','≡',N_('Статьи ДДС'),'catalog'],['departments','≡',N_('Отделы'),'catalog'],['approval','✓',N_('Согласование'),'approval_policy'],['users','♙',N_('Пользователи'),'users'],['audit','⊞',N_('Журнал'),'audit'],['profile','⚙',N_('Профиль'),'']];
-const sectionWrites=new Set(['write','request','request_edit','request_check','approve','pay_bank','pay_cash','budget','plan','import','schedule','receipt_edit','receipt_delete','request_delete']);
+const allNav=[['home','◈',N_('Обзор'),'home-view'],['report','▥','Cash Flow','export'],['accounts','▣',N_('Банк и касса'),'view'],['ledger','⇄',N_('Операции'),'ledger'],['requests','✓',N_('Заявки'),'requests-view'],['calendar','▦',N_('Календарь'),'calendar-view'],['stock','▤',N_('Склад'),'stock_view'],['purchases','▤',N_('Закупки'),'purchase_view'],['budgets','◷',N_('Бюджеты'),'view'],['import','↥',N_('Импорт'),'import'],['counterparties','≡',N_('Контрагенты'),'counterparties'],['categories','≡',N_('Статьи ДДС'),'catalog'],['departments','≡',N_('Отделы'),'catalog'],['approval','✓',N_('Согласование'),'approval_policy'],['users','♙',N_('Пользователи'),'users'],['audit','⊞',N_('Журнал'),'audit'],['profile','⚙',N_('Профиль'),'']];
+const sectionWrites=new Set(['write','request','request_edit','request_check','approve','pay_bank','pay_cash','budget','plan','import','schedule','receipt_edit','receipt_delete','request_delete','stock_edit','purchase_edit']);
 const sectionKey=name=>name==='departments'?'categories':name;
 const has=p=>p==='home-view'?canOpenOverview(user.value):user.value?.sections?.[sectionKey(page.value)]==='view'&&sectionWrites.has(p)?false:isSales.value&&!user.value?.sections&&!['overview','receipts','receipt_edit','receipt_delete'].includes(p)?false:p==='calendar-view'?['view','overview','calendar'].some(x=>user.value?.permissions.includes(x)):p==='requests-view'?['request','view','pay_bank','pay_cash','request_check'].some(x=>user.value?.permissions.includes(x)):user.value?.permissions.includes(p);
 // «Обзор» shows work that is done in «Заявки»: the rights to decide and to pay follow that section. «Обзор» itself
@@ -196,7 +199,7 @@ const money=v=>{if(v==null)return '—';let s=String(v);if(currency.value==='UZS
 // Headline balances: "5,32 млрд"; the exact figure goes into the tooltip (moneyTitle).
 const moneyShort=(v,cur=currency.value)=>formatAmount(toCents(v),cur), moneyTitle=(v,cur=currency.value)=>amountTitle(toCents(v),cur);
 const costGroups={fixed:N_('Постоянные затраты'),variable:N_('Переменные затраты'),other:N_('Прочие затраты')};
-const auditRefresh=ref(0),homeRefresh=ref(0);
+const auditRefresh=ref(0),homeRefresh=ref(0),stockRefresh=ref(0),sectionVisit=ref(0);
 const bankDraft=ref(null), bankStatementsPanel=ref(null);
 async function showStatementTools(){
  const panel=bankStatementsPanel.value;
@@ -240,10 +243,10 @@ const menuOpen=ref(false),helpOpen=ref(false);
 const initials=n=>String(n||'').split(/\s+/).filter(Boolean).map(x=>x[0]).join('').slice(0,2).toUpperCase();
 // The short home page of the accountant lists decisions and payments in every currency: a switch would change nothing there.
 const homeInAllCurrencies=computed(()=>!canSeeFullOverview(user.value)&&['approve','request_check'].some(overviewHas)&&['pay_bank','pay_cash'].some(overviewHas));
-const showCurrency=computed(()=>!['approval','users','audit','categories','departments','import','profile'].includes(page.value)&&!(page.value==='home'&&homeInAllCurrencies.value));
+const showCurrency=computed(()=>!['stock','purchases','approval','users','audit','categories','departments','import','profile'].includes(page.value)&&!(page.value==='home'&&homeInAllCurrencies.value));
 // «Отчёты» is a root menu item; Cash Flow is its tab.
 const reportPages=['report'];
-const navGroups=[[N_('Работа'),['home','accounts','ledger','requests','calendar']],[N_('Отчёты'),reportPages,'tree'],[N_('Планирование'),['budgets','import','approval']],[N_('Администрирование'),['counterparties','categories','departments','accounts','users','audit'],'adminTree']];
+const navGroups=[[N_('Работа'),['home','accounts','ledger','requests','calendar']],[N_('Отчёты'),reportPages,'tree'],[N_('Склад и закупки'),['stock','purchases']],[N_('Планирование'),['budgets','import','approval']],[N_('Администрирование'),['counterparties','categories','departments','accounts','users','audit'],'adminTree']];
 const navSections=computed(()=>navGroups.map(([label,ids,kind])=>({label,tree:kind==='tree',admin:kind==='adminTree',items:nav.value.filter(n=>ids.includes(n[0]))})).filter(g=>g.items.length));
 const reportTabs=computed(()=>nav.value.filter(n=>reportPages.includes(n[0])));
 const isReportPage=computed(()=>reportPages.includes(page.value));
@@ -272,6 +275,8 @@ const helpSections=computed(()=>({
  ledger:[[tx('Что вносить'),tx('Записывайте только фактически совершённые операции. Для расхода без заявки основание — от 10 символов.')],[tx('Период'),tx('Выберите месяц или диапазон дат и нажмите «Применить». Панель раскрывается в потоке страницы и сдвигает таблицу, ничего не перекрывая. Esc закрывает панель.')],[tx('Сторно'),tx('Ошибка исправляется сторно: оно отменяет влияние операции, история остаётся в журнале.')],['CSV',tx('Выгрузка CSV содержит полный реестр во всех валютах.')]],
  requests:[[tx('Фильтр по сумме'),tx(requestAmountTip)],[tx('Отображение'),tx('Если заявок до четырёх — карточки, с пятой — таблица со страницами.')],[tx('Основной список и архив'),tx('На согласовании, на доработке и утверждённые неоплаченные заявки остаются в основном списке. Оплаченные сразу переходят в архив.')],[tx('Этапы согласования'),tx('Заявитель → расчётный бухгалтер (реквизиты и комплектность) → финансовый директор (бюджет и дата) → директор по политике статьи → оплата. Политика фиксируется при отправке заявки.')],[tx('Форма заявки'),tx('Одно окно: компания, канал оплаты, валюта, счёт, статья, сумма, контрагент, назначение, приоритет и дата, ниже — три блока вложений. «Сохранить черновик» сохраняет заявку без отправки, «Отправить на согласование» сохраняет, загружает файлы и отправляет. Карточка «Бюджет статьи» показывает лимит, использовано, резерв, доступно и остаток после заявки по выбранной статье.')],[tx('Документы'),tx('Черновик сохраняется без файлов. Индент обязателен при отправке всегда; для банка нужен также договор или счёт, для кассы остальные документы — при наличии. PDF, PNG, JPEG, DOCX или XLSX до 10 МБ. Изменение документов после отправки с причиной начинает согласование заново; прежние версии остаются в истории.')],[tx('Если файл не загрузился'),tx('Черновик и уже загруженные файлы сохраняются. Исправьте форму и нажмите кнопку ещё раз: сохранятся текущие поля, загрузятся только недостающие файлы, вторая заявка не создаётся. Если заявка уже отправлена, дальнейшие изменения — в её карточке с указанием причины.')],[tx('Срок оплаты'),tx('Обычная заявка — через 7 рабочих дней, высокий приоритет — через 3 рабочих дня, срочная — сегодня, включая выходные. Для обычного и высокого приоритета праздники и выходные берутся из календаря холдинга.')],[tx('Возврат и закрытие'),tx('«Вернуть на доработку» — автор исправляет ту же заявку и отправляет снова. «Закрыть без оплаты» безвозвратно удаляет заявку, все её файлы и историю. Восстановление невозможно. Оба действия требуют комментария; удаление — дополнительного подтверждения. Автор, редактор и согласующие заявку не согласуют и не оплачивают.')]],
  calendar:[[tx('Сценарии'),tx(dash.value?.scenario_note||N_('Сценарий «Все заявки» добавляет к утверждённым оплатам заявки на согласовании.'))],[tx('Как считается прогноз'),tx(dash.value?.note||N_('Прогноз на конец дня: текущие остатки + ожидаемые поступления − утверждённые неоплаченные заявки.'))],[tx('Сортировка'),tx('Порядок по дате переключается кнопкой в заголовке столбца «Дата» или списком в панели.')]],
+ stock:[[tx('Приход'),tx('По заказу поставщику выберите заказ и заполните только то, что пришло. Начальные остатки вносите приходом без заказа. У каждой серии укажите срок так, как он напечатан на упаковке.')],[tx('Срок годности'),tx('Если на упаковке только месяц и год, товар отпускают до начала этого месяца: «05.2027» — по 30.04.2027.')],[tx('Что нельзя отпустить'),tx('Просроченную, заблокированную серию и серию в карантине нельзя отгрузить и передать в производство. Их можно вернуть поставщику или списать.')],[tx('Ошибка в документе'),tx('Проведённый документ не меняют. Отмените его с причиной и проведите правильный: в истории останутся оба.')]],
+ purchases:[[tx('Путь заказа'),tx('Черновик → подтверждение → приход на складе → оплата по заявке. Сам заказ не меняет ни деньги, ни остатки.')],[tx('Оплата заказа'),tx('Создайте заявку из карточки заказа или свяжите готовую по номеру. Согласование и оплата проходят в разделе «Заявки».')],[tx('Недопоставка'),tx('Если остаток товара уже не ждут, закройте заказ с недопоставкой. К оплате останется только принятое.')]],
  budgets:[[tx('Лимит и резерв'),tx('«Оплачено» — фактические платежи месяца. «Резерв» — утверждённые, но ещё не оплаченные заявки. Остаток = лимит − оплачено − резерв.')],[tx('Контроль превышения'),tx('«Разрешать превышение с обоснованием» — заявку сверх лимита можно согласовать с обоснованием. «Запрещать превышение» — сервер блокирует заявку сверх лимита.')],[tx('Группы затрат'),tx('Группа (постоянные, переменные, прочие) относится к статье во всех месяцах и валютах. Она не связана с видами деятельности Cash Flow.')]],
  import:[[tx('Как заполнить файл'),tx('В шаблоне указывайте названия счетов и статей точно как в справочниках. Тип: Поступление, Выплата или Перевод. Дата: ГГГГ-ММ-ДД. Сумма: с точкой. Документ: уникальный номер на счёте. Для выплаты укажите основание в комментарии (от 10 символов). В Excel данные должны быть на первом листе.')],[tx('Проверка'),tx('Файл сначала проверяется. Если есть ошибки, операции не записываются, а строки с проблемами показываются. Импорт применяет те же проверки, что и ручной ввод.')]],
  categories:[[tx('Статьи'),tx('Название, направление (поступление или выплата) и вид деятельности. Вид деятельности определяет раздел отчёта Cash Flow.')]],
@@ -399,7 +404,7 @@ const unreconciledWaitingCount=a=>Math.min(Math.max(unreconciledAccountCount(a)-
 const modalFields=computed(()=>{const fields=modal.value?.fields||[];if(fields.some(f=>f.key==='action'))return fields.filter(f=>f.key!=='date'||form.value.action==='reschedule');if(!fields.some(f=>f.key==='to_account_id'))return fields;return fields.filter(f=>f.key==='to_account_id'?form.value.kind==='transfer':f.key==='category_id'?form.value.kind!=='transfer':true)});
 const categoryHint=computed(()=>{if(!modal.value?.fields.some(f=>f.key==='to_account_id')||form.value.kind==='transfer')return '';const c=boot.value.categories.find(c=>c.id===Number(form.value.category_id));return c&&c.type!==(form.value.kind==='in'?'income':'outcome')?tx('Проверьте статью: её тип не совпадает с направлением операции. Если это возврат, укажите пояснение в комментарии.'):''});
 async function switchCurrency(value){currency.value=value;search.value='';requestAmount.value='';listPage.value=1;await load()}
-const subtitles={report:N_('Управленческая форма по прямому методу · структура IAS 7.'),calendar:N_('Поступления, выплаты и прогноз остатка по дням.'),import:N_('Загрузка операций из CSV или Excel.'),departments:N_('Создание и изменение отделов компании на русском и узбекском.'),categories:N_('Статьи движения денег и виды деятельности.'),approval:N_('Политика директора по статьям и календарь рабочих дней.'),users:N_('Учётные записи холдинга, назначения в компаниях, ВрИО, архив и журнал доступа.'),audit:N_('Кто, когда и что делал в системе.'),profile:N_('Ваши данные, пароль и Telegram.')};
+const subtitles={report:N_('Управленческая форма по прямому методу · структура IAS 7.'),calendar:N_('Поступления, выплаты и прогноз остатка по дням.'),stock:N_('Остатки по сериям и срокам годности, приход, расход и пересчёт.'),purchases:N_('Заказы поставщикам, их приёмка и оплата по заявкам.'),import:N_('Загрузка операций из CSV или Excel.'),departments:N_('Создание и изменение отделов компании на русском и узбекском.'),categories:N_('Статьи движения денег и виды деятельности.'),approval:N_('Политика директора по статьям и календарь рабочих дней.'),users:N_('Учётные записи холдинга, назначения в компаниях, ВрИО, архив и журнал доступа.'),audit:N_('Кто, когда и что делал в системе.'),profile:N_('Ваши данные, пароль и Telegram.')};
 const pageSubtitle=computed(()=>page.value==='report'&&cashFlowBasis.value==='osv'?N_('Отчёт по банковской ОСВ 5110 и выбранному образцу.'):subtitles[page.value]);
 const priorities={normal:N_('Обычный'),high:N_('Высокий'),urgent:N_('Срочный')};
 const scenario=ref('approved');
@@ -413,7 +418,7 @@ const editor=ref(null),cardId=ref(null);
 // closes over «Заявок в UZS не найдено».
 let linkedCard=null;
 function cardLoaded(r){if(r.id!==linkedCard)return;linkedCard=null;if(r.currency!==currency.value&&['UZS','USD','EUR'].includes(r.currency))switchCurrency(r.currency)}
-watch(()=>[page.value,modal.value,editor.value,documents.value,companyId.value,!!user.value],clearFieldFeedback);
+watch(()=>[page.value,modal.value,editor.value,documents.value,companyId.value,!!user.value,reportEditing.value],clearFieldFeedback);
 // Выход, истёкшая сессия или смена компании закрывают форму и карточку заявки.
 watch(()=>!!user.value&&companyReady.value,on=>{if(!on){editor.value=null;cardId.value=null}});
 const canOpenRequest=()=>canNavigate('requests')&&has('requests-view');
@@ -432,7 +437,7 @@ async function api(url,opts={}){
   const r=await fetch(url,{credentials:'same-origin',...opts,signal:controller.signal,headers:{'X-CSRF-Token':csrf.value,...(companyId.value?{'X-Company-ID':String(companyId.value)}:{}),...opts.headers}});
   let data;try{data=await r.json()}catch{throw Object.assign(Error(N_('Некорректный ответ сервера')),{status:r.status})}
   if(epoch!==companyEpoch)throw new DOMException(N_('Компания изменена'),'AbortError');
-  if(!r.ok){if(r.status===401){const signedIn=!!user.value;endSession();if(signedIn&&typeof data.detail==='string')error.value=data.detail;}if(r.status===403&&data.detail===N_('Компания отключена. Обратитесь к администратору.')&&companyId.value!=null)leaveSuspendedCompany(companyId.value);throw Object.assign(Error(Array.isArray(data.detail)?data.detail.map(x=>`${x.loc?.slice(1).join('.')}: ${x.msg}`).join('; '):data.detail||N_('Ошибка запроса')),{status:r.status})}
+  if(!r.ok){if(r.status===401){const signedIn=!!user.value;if(signedIn)keepUnfinished();endSession();if(signedIn&&typeof data.detail==='string')error.value=data.detail;}if(r.status===403&&data.detail===N_('Компания отключена. Обратитесь к администратору.')&&companyId.value!=null)leaveSuspendedCompany(companyId.value);throw Object.assign(Error(Array.isArray(data.detail)?data.detail.map(x=>`${x.loc?.slice(1).join('.')}: ${x.msg}`).join('; '):data.detail||N_('Ошибка запроса')),{status:r.status})}
   if(ticket)requestProgress.complete(ticket,N_('Действие завершено'));return data;
  }catch(e){if(ticket&&epoch===companyEpoch){if(url==='/api/me'&&e.status===401)requestProgress.reset();else requestProgress.fail(ticket,e.name==='AbortError'?N_('Действие отменено'):e)}throw e}
  finally{pendingCalls.delete(controller)}
@@ -541,7 +546,9 @@ async function signIn(event){
 async function logout(){cancelPending();clearWorkspace();user.value=null;busy.value=true;try{await post('/api/logout')}finally{endSession()}}
 async function goWith(name,opts={}){if(!canNavigate(name))return;if(['UZS','USD','EUR'].includes(opts.currency))currency.value=opts.currency;menuOpen.value=false;helpOpen.value=false;reportEditing.value=false;page.value=name;location.hash=name;search.value='';requestAmount.value='';dateFrom.value=opts.from||'';dateTo.value=opts.to||'';requestStatus.value=opts.status||'';requestArchive.value=opts.status==='paid'?'archived':'active';listPage.value=1;expandedRequest.value=null;rows.value=[];await load()}
 const canDecide=r=>canDecideRequest(r);
-async function go(name){if(!canNavigate(name))return;menuOpen.value=false;helpOpen.value=false;reportEditing.value=false;page.value=name;location.hash=name;search.value='';requestAmount.value='';dateFrom.value='';dateTo.value='';requestStatus.value='';requestArchive.value='active';listPage.value=1;expandedRequest.value=null;rows.value=[];await load()}
+// Приход или заказ бывает на десятки строк: переход в другой раздел не стирает введённое без вопроса.
+const keepsForm=()=>reportEditing.value&&['stock','purchases'].includes(page.value)&&!window.confirm(tx('Форма не сохранена. Уйти и потерять введённое?'));
+async function go(name){if(!canNavigate(name)||keepsForm())return;menuOpen.value=false;helpOpen.value=false;reportEditing.value=false;sectionVisit.value++;page.value=name;location.hash=name;search.value='';requestAmount.value='';dateFrom.value='';dateTo.value='';requestStatus.value='';requestArchive.value='active';listPage.value=1;expandedRequest.value=null;rows.value=[];await load()}
 async function openStatementCashFlow(data){
  if(!canNavigate('report'))return;
  const context=statementCashFlowContext(data,boot.value.today);
@@ -575,6 +582,7 @@ async function load(options={}){clearTimeout(searchTimer);searchTimer=null;if(!c
  if(!current())return;
  if(page.value==='categories')rows.value=boot.value.categories.filter(c=>!c.retired);
  if(page.value==='audit')auditRefresh.value++;
+ if(['stock','purchases'].includes(page.value))stockRefresh.value++;
  if(page.value==='users'&&user.value?.holding_role!=='admin'){const data=await api('/api/users');if(current())rows.value=data;}
  if(page.value==='users'&&user.value?.holding_role==='admin'){const data=await api('/api/telegram-groups');if(current())tgGroups.value=data.items;}
  if(page.value==='profile')await loadTelegram();
@@ -673,6 +681,11 @@ function editOperation(r){
  N_('Сумма и дата независимой операции исправляются через сторно и новую запись. История сохраняется. У связанной оплаты меняются только реквизиты.'));
 }
 function requestForm(r=null){if(!manualAccounts(boot.value.accounts).length){if(has('write'))go('accounts');else flash(N_('В компании нет активных счетов для заявки. Обратитесь к финансовому директору.'));return}editor.value={request:r}}
+// Заявка из заказа поставщику: первый запрос формы создаёт черновик и сразу связывает его с заказом, дальше всё как обычно.
+function requestForOrder(order){
+ if(!manualAccounts(boot.value.accounts).length){flash(N_('В компании нет активных счетов для заявки. Обратитесь к финансовому директору.'));return}
+ editor.value={request:null,prefill:order.payment_draft,api:(url,opts)=>api(url==='/api/requests'&&opts?.method==='POST'?`/api/purchases/orders/${order.id}/request`:url,opts)};
+}
 function budget(r){open(N_('Бюджет · {name}'),[field('amount',N_('Лимит'),'number',{min:0,required:false,placeholder:N_('Не задан')}),field('cost_group',N_('Группа затрат'),'select',{options:Object.entries(costGroups).map(([key,label])=>[key,tx(label)])}),field('mode',N_('Контроль'),'select',{options:[['soft',tx('Разрешать превышение с обоснованием')],['hard',tx('Запрещать превышение')]]}),field('reason',N_('Причина / основание'),'textarea',{minlength:10})],{amount:r.limit??'',mode:r.mode,cost_group:r.cost_group||'other',reason:''},d=>post('/api/budgets',{...d,amount:d.amount===''?null:String(d.amount),category_id:r.category_id,month:month.value,currency:currency.value}),N_('Группа относится к статье во всех месяцах и валютах. Пустой лимит не меняет ограничение бюджета.'),{name:r.category})}
 function category(c=null){open(c?N_('Редактировать статью'):N_('Новая статья'),[field('name',N_('Название')),field('type',N_('Направление'),'select',{options:[['income',tx('Поступление')],['outcome',tx('Выплата')]]}),field('activity',N_('Деятельность'),'select',{options:[['operating',tx('Операционная')],['investing',tx('Инвестиционная')],['financing',tx('Финансовая')]]})],c?{name:c.name,type:c.type,activity:c.activity}:{name:'',type:'outcome',activity:'operating'},d=>c?api(`/api/categories/${c.id}`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)}):post('/api/categories',d))}
 function deleteOperation(r){open(N_('Удалить операцию {reference}?'),[field('reason',N_('Причина удаления'),'textarea',{minlength:10})],{reason:''},d=>api(`/api/ledger/${r.id}`,{method:'DELETE',headers:{'Content-Type':'application/json'},body:JSON.stringify({...d,expected:r.edit_token})}),N_('Операция будет убрана из активного списка, её влияние на деньги отменится исходной датой. Запись и документы останутся в истории. Оплаченная заявка вернётся к оплате, подтверждённое поступление — в ожидаемые.'),{reference:r.reference});modal.value.saveLabel=N_('Удалить')}
@@ -749,7 +762,7 @@ function onHashChange(){
   return;
  }
  const target=location.hash.slice(1)||'home';
- if(companyReady.value&&target!==page.value&&canNavigate(target)){page.value=target;load()}
+ if(companyReady.value&&target!==page.value&&canNavigate(target)){if(keepsForm()){location.hash=page.value;return}page.value=target;load()}
 }
 window.addEventListener('hashchange',onHashChange);
 onUnmounted(()=>window.removeEventListener?.('hashchange',onHashChange));
@@ -999,6 +1012,9 @@ onMounted(async()=>{const epoch=companyEpoch;try{const r=await api('/api/me');if
     <ImportedCashFlow v-if="page==='report'&&cashFlowBasis==='osv'" :key="companyId" :api="api" :company-id="companyId" :company-name="company?.name" :currency="currency" :can-edit="has('plan')" :can-download="has('download')"/>
 
     <DepartmentsPage v-if="page==='departments'" :key="companyId" :api="api" :company-id="companyId" :can-edit="user.holding_role==='admin'" @changed="bootstrap" @editing="reportEditing=$event"/>
+    <!-- Склад и закупки -->
+    <StockPage v-if="page==='stock'&&has('stock_view')" :key="`${companyId}-${sectionVisit}`" :owner="`${page}-${user.id}-${companyId}`" :api="api" :today="boot.today" :refresh="stockRefresh" :can-edit="has('stock_edit')" @editing="reportEditing=$event"/>
+    <PurchasesPage v-if="page==='purchases'&&has('purchase_view')" :key="`${companyId}-${sectionVisit}`" :owner="`${page}-${user.id}-${companyId}`" :api="api" :today="boot.today" :refresh="stockRefresh" :can-edit="has('purchase_edit')" :can-open-request="canOpenRequest()" @editing="reportEditing=$event" @open-request="openRequest" @create-request="requestForOrder"/>
     <!-- Справочники -->
     <template v-if="page==='categories'">
      <div class="tb"><span class="sub">{{tx('Статьи движения денег:')}} <b>{{rows.length}}</b></span><div class="grow"><button v-if="user.sections?.categories!=='view'" @click="category()"><AppIcon name="plus"/> {{tx('Добавить статью')}}</button></div></div>
@@ -1052,7 +1068,7 @@ onMounted(async()=>{const epoch=companyEpoch;try{const r=await api('/api/me');if
  </template>
 
  <!-- Заявка: форма и карточка -->
- <RequestEditor v-if="editor" :api="api" :boot="boot" :company="company" :request="editor.request" :currency="currency" :money="money" :company-url="companyUrl" @close="editorClosed" @saved="editorSaved" @open-card="editorOpenCard"/>
+ <RequestEditor v-if="editor" :api="editor.api||api" :boot="boot" :company="company" :request="editor.request" :prefill="editor.prefill" :currency="currency" :money="money" :company-url="companyUrl" @close="editorClosed" @saved="editorSaved" @open-card="editorOpenCard"/>
  <RequestCard v-if="cardId" :key="cardId" :id="cardId" :api="api" :company-url="companyUrl" :money="money" :dues="boot.due_minimums" :accounts="boot.accounts" :categories="boot.categories" @close="cardId=null" @changed="load" @edit="cardEdit" @record-payment="cardPay" @payments-recorded="batchPaymentsRecorded" @open-request="openRequestCard" @loaded="cardLoaded"/>
 
  <!-- Формы -->

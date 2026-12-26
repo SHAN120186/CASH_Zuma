@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from functools import lru_cache, wraps
 from time import perf_counter, sleep
-from fastapi import FastAPI, Request, Response, HTTPException, Query
+from fastapi import Depends, FastAPI, Request, Response, HTTPException, Query
 from fastapi.exceptions import RequestValidationError
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, JSONResponse
@@ -53,6 +53,12 @@ async def lifespan(app):
         ensure_archive_storage(app)
     except Exception:
         # Archive storage may be unavailable without preventing the whole site starting.
+        pass
+    from .stock_storage import ensure_stock_storage
+    try:
+        ensure_stock_storage(app)
+    except Exception:
+        # The same for the stock tables: only these two sections answer 503 until they can be created.
         pass
     yield
 app=FastAPI(title='UZGERMED Treasury',version='2.31.0',docs_url=None,redoc_url=None,openapi_url=None,lifespan=lifespan)
@@ -811,28 +817,47 @@ def request_state(r):
             'finance_approved_by':r.finance_approved_by,'approved_by':r.approved_by,'department':r.department or '',
             'pay_from':str(r.pay_from) if r.pay_from else None}
 
+def create_request(s,u,data):
+    """Черновик заявки внутри открытой записи: из формы «Заявок» или по заказу поставщику."""
+    a,c=request_target(s,data);n=amount(data.amount)
+    from .department_catalog import validate as validate_department
+    validate_department(s,data.department)
+    if data.status=='pending':
+        message='Сначала сохраните черновик и приложите «Внутренняя заявка / Индент», затем отправьте заявку.' if a.kind in ('cash','card') else 'Сначала сохраните черновик и приложите «Внутренняя заявка / Индент» и «Договор / Счёт на оплату», затем отправьте заявку.'
+        raise HTTPException(422,message)
+    from .finance_author import new_finance_author
+    from .request_retention import next_request_id
+    r=PaymentRequest(id=next_request_id(s),creator_id=u.id,last_editor_id=u.id,category_id=c.id,account_id=a.id,counterparty=data.counterparty,counterparty_inn=data.counterparty_inn,amount=n,due_date=data.date,purpose=data.purpose,project=data.project,department=data.department,status='draft',priority=data.priority,
+                     finance_author=new_finance_author(u))
+    remember_counterparty(s,data.counterparty,data.counterparty_inn)
+    s.add(r);s.flush()
+    from .cash_funding import save_plan
+    save_plan(s,u,r,data.cash_funding)
+    log(s,u,'Создана заявка','request',r.id,json.dumps({'status':r.status,'version':r.version,'amount':money(n),'currency':a.currency,
+        'category':c.name,'channel':a.kind,'date':str(r.due_date),'priority':r.priority,'department':r.department},ensure_ascii=False))
+    from .treasury import after_request_saved
+    after_request_saved(s,u,r,data.card,provided='card' in data.model_fields_set)
+    return request_view(s,u,r)
+
 @app.post('/api/requests')
 def add_request(data:RequestIn,request:Request):
     with unit(True) as s:
-        u,_=session_user(s,request,'request');a,c=request_target(s,data);n=amount(data.amount)
-        from .department_catalog import validate as validate_department
-        validate_department(s,data.department)
-        if data.status=='pending':
-            message='Сначала сохраните черновик и приложите «Внутренняя заявка / Индент», затем отправьте заявку.' if a.kind in ('cash','card') else 'Сначала сохраните черновик и приложите «Внутренняя заявка / Индент» и «Договор / Счёт на оплату», затем отправьте заявку.'
-            raise HTTPException(422,message)
-        from .finance_author import new_finance_author
-        from .request_retention import next_request_id
-        r=PaymentRequest(id=next_request_id(s),creator_id=u.id,last_editor_id=u.id,category_id=c.id,account_id=a.id,counterparty=data.counterparty,counterparty_inn=data.counterparty_inn,amount=n,due_date=data.date,purpose=data.purpose,project=data.project,department=data.department,status='draft',priority=data.priority,
-                         finance_author=new_finance_author(u))
-        remember_counterparty(s,data.counterparty,data.counterparty_inn)
-        s.add(r);s.flush()
-        from .cash_funding import save_plan
-        save_plan(s,u,r,data.cash_funding)
-        log(s,u,'Создана заявка','request',r.id,json.dumps({'status':r.status,'version':r.version,'amount':money(n),'currency':a.currency,
-            'category':c.name,'channel':a.kind,'date':str(r.due_date),'priority':r.priority,'department':r.department},ensure_ascii=False))
-        from .treasury import after_request_saved
-        after_request_saved(s,u,r,data.card,provided='card' in data.model_fields_set)
-        return request_view(s,u,r)
+        u,_=session_user(s,request,'request')
+        return create_request(s,u,data)
+
+from .stock_core import Id
+from .stock_storage import stock_ready
+@app.post('/api/purchases/orders/{id}/request',dependencies=[Depends(stock_ready)])
+def add_order_request(id:Id,data:RequestIn,request:Request):
+    """Заявка и её связь с заказом поставщику сохраняются вместе: потерянный ответ не оставит заявку без заказа."""
+    from .purchases_api import attach_request, order_to_pay
+    with unit(True) as s:
+        u,_=session_user(s,request,'request')
+        order=order_to_pay(s,u,id,data)
+        view=create_request(s,u,data)
+        attach_request(s,u,order,view['id'])
+        return view
+
 class RequestDeleteIn(Input):
     version:int=Field(ge=1)
     reason:str=Field(min_length=10,max_length=1000)
@@ -1766,6 +1791,11 @@ app.include_router(counterparties_router)
 
 from .counterparty_replace_api import router as counterparty_replace_router
 app.include_router(counterparty_replace_router)
+
+from .stock_api import router as stock_router
+app.include_router(stock_router)
+from .purchases_api import router as purchases_router
+app.include_router(purchases_router)
 
 from .bank_statement_category_rules import router as bank_statement_category_rules_router
 app.include_router(bank_statement_category_rules_router)

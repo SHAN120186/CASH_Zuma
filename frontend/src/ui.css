@@ -729,3 +729,33 @@ table.cf{font-size:14px}
 .tile .v{font-size:28px}
 .tile .v small{font-size:13px}
 .tile .d{font-size:13px}
+
+/* ===== Склад и закупки (2.53.0): карточки, строки документа, поиск товара ===== */
+.stock-cards{display:grid;gap:16px}
+.stock-filters{margin-bottom:14px}
+.stock-gap,.card-b>.doc-line{margin-top:16px}
+.stock-soon{color:var(--warn)}
+/* Ответ сервера виден и тогда, когда нажатая кнопка внизу длинной карточки. */
+.stock-said{position:sticky;top:72px;z-index:10}
+.detail-cell>.doc-line{background:var(--surface);text-align:left}
+@media (min-width:701px){.stock-name{min-width:230px}}
+@media (max-width:700px){.rsp td.stock-none{display:none}}
+.stock-marks{display:inline-flex;flex-wrap:wrap;gap:6px}
+.stock-list{margin:8px 0 0;padding-left:18px;line-height:1.7}
+.doc-lines{display:grid;gap:12px;margin:16px 0}
+.doc-lines:empty{display:none}
+.doc-line{display:grid;gap:12px;border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+.doc-line header{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.doc-line-side{display:flex;align-items:center;gap:10px;flex:none;text-align:right}
+.doc-line label{display:grid;gap:6px;align-content:start;font-size:12.5px;font-weight:800;color:var(--mut)}
+.doc-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;align-items:start}
+.doc-row+.doc-row{border-top:1px solid var(--line2);padding-top:12px}
+.doc-row input{width:100%;min-width:0}
+.doc-row>button{justify-self:start;align-self:end;margin-bottom:3px}
+.doc-row-off{color:var(--mut)}
+.picker{display:grid;gap:8px;margin:16px 0 10px}
+.form-grid .check-inline{display:flex;gap:10px;align-items:center;font-size:inherit;font-weight:700;color:var(--ink)}
+.picker .search{flex:none;max-width:none}
+.picker-list{display:grid;gap:2px;max-height:340px;overflow:auto;border:1px solid var(--line);border-radius:12px;padding:6px}
+.picker-list button{justify-content:space-between;min-height:44px;padding:6px 10px;border-radius:9px;text-align:left}
+.picker-list p{padding:6px 10px}
