@@ -6,7 +6,8 @@ from settings_loader import load_config
 load_config()
 from app.db import *
 from sqlalchemy import delete, func
-from app.security import hash_password
+from app.security import hash_password, temporary_hash
+from app import credential_vault
 from app.model_import import import_snapshot
 
 def make_user(reset=None):
@@ -23,11 +24,12 @@ def make_user(reset=None):
         password=getpass.getpass('Придумайте пароль (не менее 12 символов, ввод скрыт): ')
         confirm=getpass.getpass('Повторите пароль: ')
         if password!=confirm:print('Пароли не совпадают.');continue
-        try:encoded=hash_password(password);break
+        try:encoded=temporary_hash(password) if reset else hash_password(password);break
         except ValueError as e:print(str(e))
     with unit(True) as s:
         if reset:
-            u=s.scalar(select(User).where(User.username==username));u.password_hash=encoded;u.must_change_password=False
+            u=s.scalar(select(User).where(User.username==username));u.password_hash=encoded;u.must_change_password=True
+            credential_vault.forget(s,u)
             s.execute(delete(LoginSession).where(LoginSession.user_id==u.id))
             from app.bot_api import revoke_telegram
             revoke_telegram(s,u.id)
@@ -36,7 +38,8 @@ def make_user(reset=None):
             if s.scalar(select(User.id).where(User.username==username)):raise ValueError('Этот логин уже существует.')
             u=User(username=username,name=name[:160],password_hash=encoded,role='admin');s.add(u);s.flush()
             s.add(Audit(user_id=u.id,action='Создан первый администратор',entity='user',entity_id=str(u.id)))
-    print(f'Готово. Логин: {username}. Пароль — тот, который вы только что задали.')
+    if reset:print(f'Готово. Логин: {username}. Временный пароль нужно сменить при первом входе в течение 24 часов.')
+    else:print(f'Готово. Логин: {username}. Пароль — тот, который вы только что задали.')
 
 def init(no_user=False):
     initialize()
@@ -66,7 +69,7 @@ def backup():
 
 def main():
     parser=argparse.ArgumentParser(description='Управление ZUMA Cash Flow')
-    parser.add_argument('command',choices=['init','create-admin','reset-password','import-model','sync-drive','backup','check'])
+    parser.add_argument('command',choices=['init','create-admin','reset-password','retire-legacy-credentials','import-model','sync-drive','backup','check'])
     parser.add_argument('value',nargs='?');parser.add_argument('--no-user',action='store_true')
     a=parser.parse_args()
     try:
@@ -75,6 +78,12 @@ def main():
         elif a.command=='reset-password':
             if not a.value:raise ValueError('Укажите логин: python manage.py reset-password director')
             make_user(a.value)
+        elif a.command=='retire-legacy-credentials':
+            if input('Удалить все старые зашифрованные копии паролей? Введите RETIRE для подтверждения: ')!='RETIRE':
+                raise ValueError('Очистка отменена.')
+            with unit(True) as s:
+                removed=credential_vault.retire_legacy_copies(s)
+            print('Удалено старых копий:',removed)
         elif a.command=='import-model':
             if not a.value:raise ValueError('Укажите путь к XLSX.')
             initialize();path=Path(a.value)

@@ -141,7 +141,10 @@ class SiteTests(unittest.TestCase):
         return self.post('/api/ledger',data,*(client or ()))
     def ready(self,name):
         """Тестовый пароль уже сменён: обязательная смена временного пароля проверяется отдельными тестами."""
-        with unit(True) as s:s.scalar(select(User).where(User.username==name).execution_options(company_unscoped=True)).must_change_password=False
+        with unit(True) as s:
+            user=s.scalar(select(User).where(User.username==name).execution_options(company_unscoped=True))
+            user.password_hash=HASH
+            user.must_change_password=False
     def relogin(self,name,company=None):
         """Изменение прав завершает прежние сеансы: сотрудник входит заново."""
         cl=TestClient(app);r=cl.post('/api/login',json={'username':name,'password':PASSWORD});self.assertEqual(r.status_code,200,r.text)

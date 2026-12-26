@@ -1,7 +1,8 @@
 {
-  "version": "2.52.13",
-  "date": "2026-12-24",
+  "version": "2.52.14",
+  "date": "2026-12-26",
   "changes": [
+    "Во всех компаниях администратор может сбросить пароль с указанием причины. Просмотр и сохранение действующего пароля отключены. Временный пароль действует для одного входа в течение 24 часов. Перед работой сотрудник задаёт свой пароль.",
     "На «Обзоре» директор, финансовый директор и бухгалтер видят все заявки, которые ждут их решения, в сумах, долларах и евро и могут раскрыть весь список. Бухгалтер и кассир видят так же и платежи, поэтому у бухгалтера на «Обзоре» больше нет переключателя валюты. Раньше показывалась только выбранная валюта, и при открытии сайта в UZS список мог быть пустым.",
     "Блок «Ждут вашего решения» больше не пропадает, если администратор изменил сотруднику доступ к другому разделу, например к «Бюджетам».",
     "Пустой список в «Заявках» называет валюту и предлагает показать другую.",
@@ -260,6 +261,7 @@
     "Длинные названия файлов и кнопки выбора шаблона переносятся на узком экране. В ТЭО дата архива отдельно обозначена и не подменяет начало финансового прогноза."
   ],
   "changes_uz": [
+    "Barcha kompaniyalarda administrator sababini ko‘rsatib parolni qayta o‘rnatishi mumkin. Amaldagi parolni ko‘rish va saqlash o‘chirildi. Vaqtinchalik parol 24 soat ichida bir marta kirish uchun amal qiladi. Xodim ish boshlashdan oldin o‘z parolini o‘rnatadi.",
     "«Umumiy koʻrinish»da direktor, moliya direktori va buxgalter qarorini kutayotgan barcha arizalarni soʻm, dollar va yevroda koʻradi va roʻyxatni toʻliq ochishi mumkin. Buxgalter va kassir toʻlovlarni ham shunday koʻradi, shuning uchun buxgalterning «Umumiy koʻrinish»ida valyuta almashtirgich endi yoʻq. Ilgari faqat tanlangan valyuta koʻrsatilar, sayt UZS bilan ochilganda roʻyxat boʻsh boʻlishi mumkin edi.",
     "Administrator xodimning boshqa boʻlimga, masalan «Byudjetlar»ga kirishini oʻzgartirsa ham «Qaroringizni kutmoqda» bloki endi yoʻqolmaydi.",
     "«Arizalar» roʻyxati boʻsh boʻlsa, valyuta koʻrsatiladi va boshqasini ochish taklif qilinadi.",

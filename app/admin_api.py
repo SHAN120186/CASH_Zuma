@@ -4,13 +4,13 @@
 администратора холдинга; проверка выполняется на сервере для каждого запроса.
 """
 from datetime import timedelta
-from typing import Annotated, Literal, Optional
+from typing import Literal, Optional
 from fastapi import APIRouter, Request, HTTPException, Query
-from pydantic import BaseModel, Field, ConfigDict, StringConstraints, StrictBool
+from pydantic import BaseModel, Field, ConfigDict, StrictBool
 from sqlalchemy import select, func
 from .db import unit, User, Company, CompanyUser, LoginSession, Audit, TelegramLink, Setting, now
-from .security import session_user, ROLES, HOLDING_ROLES, COMPANY_ROLES, hash_password, verify_password
-from . import access, credential_vault
+from .security import session_user, ROLES, HOLDING_ROLES, COMPANY_ROLES, temporary_hash
+from . import access
 
 router = APIRouter()
 STATES = {'ok': 'Действует', 'archived': 'В архиве', 'no_company': 'Нет компании',
@@ -73,7 +73,7 @@ def admin_meta(request: Request):
         return {'companies': [{'id': c.id, 'code': c.code, 'name': c.name} for c in sorted(companies.values(), key=lambda c: c.name)],
                 'managed_companies': [{'id': c.id, 'code': c.code, 'name': c.name, 'active': c.active} for c in managed],
                 'company_roles': [[r, ROLES[r]] for r in COMPANY_ROLES], 'holding_roles': [[r, ROLES[r]] for r in HOLDING_ROLES],
-                'states': STATES, 'credential_vault_enabled': credential_vault.configured()}
+                'states': STATES}
 
 
 class CompanyAvailabilityIn(Input):
@@ -146,7 +146,6 @@ def admin_user(id: int, request: Request):
         holding_admin(s, request)
         u = access.unscoped_user(s, id)
         row = user_row(s, u, *registry(s))
-        row['credential_state'] = credential_vault.states(s, [u])[u.id] if u.active else 'archived'
         names = {x.id: x.name for x in s.scalars(select(User).execution_options(company_unscoped=True))}
         history = s.scalars(select(Audit).where(Audit.entity == 'user', Audit.entity_id == str(id))
                             .order_by(Audit.id.desc()).limit(100).execution_options(company_unscoped=True))
@@ -166,7 +165,7 @@ class CreateIn(Input):
 
 @router.post('/api/admin/users')
 def create_user(data: CreateIn, request: Request):
-    """Новая учётная запись со случайным постоянным паролем."""
+    """Новая учётная запись со случайным временным паролем."""
     with unit(True) as s:
         admin = holding_admin(s, request)
         if s.scalar(select(User.id).where(User.username == data.username).execution_options(company_unscoped=True)):
@@ -175,11 +174,10 @@ def create_user(data: CreateIn, request: Request):
             access.check_role(data.role)
             access.business_company(s, data.company_id)
         password = access.temporary_password()
-        u = User(username=data.username, name=data.name, password_hash=hash_password(password),
-                 role=data.holding_role or data.role, must_change_password=False)
+        u = User(username=data.username, name=data.name, password_hash=temporary_hash(password),
+                 role=data.holding_role or data.role, must_change_password=True)
         s.add(u)
         s.flush()
-        credential_vault.store(s, u, password, admin.id)
         if not data.holding_role:
             s.add(CompanyUser(company_id=data.company_id, user_id=u.id, role=data.role))
             s.flush()
@@ -276,54 +274,13 @@ def restore_user(id: int, data: HoldingIn, request: Request):
         return {'user': user_row(s, u, *registry(s)), 'temporary_password': password}
 
 
-class PasswordResetIn(ReasonIn):
-    password: Optional[Annotated[str, StringConstraints(strip_whitespace=False, min_length=12, max_length=128)]] = None
-
-
 @router.post('/api/admin/users/{id}/password')
-def reset_password(id: int, data: PasswordResetIn, request: Request):
+def reset_password(id: int, data: ReasonIn, request: Request):
     with unit(True) as s:
         admin = holding_admin(s, request)
         u = access.unscoped_user(s, id)
-        password = access.reset_password(s, admin, u, data.reason, request, password=data.password)
+        password = access.reset_password(s, admin, u, data.reason, request)
         return {'user': user_row(s, u, *registry(s)), 'temporary_password': password}
-
-
-@router.post('/api/admin/users/{id}/credential/reveal')
-def reveal_password(id: int, data: ReasonIn, request: Request):
-    """Explicit, audited admin action; ordinary user reads never decrypt a password."""
-    with unit(True) as s:
-        admin = holding_admin(s, request)
-        u = access.unscoped_user(s, id)
-        if not u.active:
-            raise HTTPException(409, 'Учётная запись в архиве.')
-        try:
-            password = credential_vault.reveal(s, u)
-        except credential_vault.VaultError as e:
-            status = {'missing': 404, 'stale': 409, 'locked': 503}[e.state]
-            raise HTTPException(status, str(e)) from None
-        access.record(s, admin, 'Просмотрен сохранённый пароль', u, access.snapshot(s, u), data.reason, None, request)
-        return {'username': u.username, 'password': password}
-
-
-class CredentialIn(ReasonIn):
-    password: Annotated[str, StringConstraints(strip_whitespace=False, min_length=1, max_length=128)]
-
-
-@router.post('/api/admin/users/{id}/credential/import')
-def import_password(id: int, data: CredentialIn, request: Request):
-    """Save a known, verified current password without resetting access or sessions."""
-    with unit(True) as s:
-        admin = holding_admin(s, request)
-        u = access.unscoped_user(s, id)
-        if not u.active:
-            raise HTTPException(409, 'Учётная запись в архиве.')
-        if not verify_password(data.password, u.password_hash):
-            raise HTTPException(409, 'Пароль не совпадает с текущим. Доступ сотрудника не изменён.')
-        if not credential_vault.store(s, u, data.password, admin.id):
-            raise HTTPException(503, 'Хранилище паролей недоступно. Обратитесь к администратору сервера.')
-        access.record(s, admin, 'Сохранён действующий пароль без сброса', u, access.snapshot(s, u), data.reason, None, request)
-        return {'ok': True, 'credential_state': 'stored'}
 
 
 @router.post('/api/admin/users/{id}/sessions/end')

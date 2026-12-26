@@ -102,15 +102,16 @@ test('changing directory company discards a pending earlier user card and one-ti
   assert.doesNotMatch(text(view.container),/Synthetic-Secret-Not-For-Next-Company/);
 });
 
-test('custom reset submits exact entered password only after confirmation',async t=>{
+test('manual password is not offered and even an injected value is ignored',async t=>{
   const view=await fixture(t);
   await view.state.resetFromDirectory(users[1]);
+  assert.ok(!Object.hasOwn(view.state.form,'password'));
   view.state.form.password=' Synthetic-Manual-Secret_2026! ';
   view.state.form.reason='Explicit synthetic password change';
   assert.equal(view.calls.filter(([,options])=>options).length,0);
   await view.state.submit();await settle();
   const reset=view.calls.find(([url,options])=>url.endsWith('/password')&&options?.method==='POST');
-  assert.equal(JSON.parse(reset[1].body).password,' Synthetic-Manual-Secret_2026! ');
+  assert.deepEqual(JSON.parse(reset[1].body),{reason:'Explicit synthetic password change'});
 });
 
 test('a late registry refresh cannot reopen a user card after it was closed',async t=>{

@@ -225,6 +225,43 @@ def verify_password(password, encoded):
         return method=='pbkdf2_sha256' and hmac.compare_digest(actual,expected)
     except (ValueError, TypeError): return False
 
+
+def temporary_hash(password):
+    """Only a one-way hash and its UTC login deadline are persisted."""
+    deadline = (now() + timedelta(hours=24)).strftime('%Y%m%d%H%M%S')
+    return f'issued${deadline}${hash_password(password)}'
+
+
+def verify_login_password(password, user):
+    encoded = user.password_hash
+    if encoded.startswith('issued$'):
+        _, _, value = encoded.partition('$')
+        deadline, _, encoded = value.partition('$')
+        if (not user.must_change_password or len(deadline) != 14 or not deadline.isdigit()
+                or deadline <= now().strftime('%Y%m%d%H%M%S') or not encoded.startswith('bcrypt_sha256$')):
+            encoded = None
+    elif encoded.startswith('spent$'):
+        encoded = None
+    if not encoded:
+        verify_password(password, DUMMY_HASH)
+        return False
+    return verify_password(password, encoded)
+
+
+def consume_temporary_password(user):
+    """Called under the login write lock, in the transaction creating the restricted session."""
+    if user.password_hash.startswith('issued$'):
+        user.password_hash = 'spent$' + user.password_hash.split('$', 2)[2]
+
+
+def current_password_matches(password, user):
+    """A consumed credential may only confirm a change within the restricted session."""
+    encoded = user.password_hash
+    if user.must_change_password and encoded.startswith('spent$'):
+        encoded = encoded.removeprefix('spent$')
+    return verify_password(password, encoded)
+
+
 def session_user(s, request: Request, permission=None):
     bearer=request.headers.get('Authorization','')
     token=bearer[7:] if bearer.startswith('Bearer ') else request.cookies.get('zuma_session','')

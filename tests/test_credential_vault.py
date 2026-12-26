@@ -1,8 +1,5 @@
-"""Isolated vault tests with synthetic credentials; never contact production."""
-import base64
+"""Only synthetic, isolated databases. No encryption or decryption is needed."""
 from datetime import datetime, timedelta
-import importlib
-import json
 import os
 from pathlib import Path
 import sys
@@ -23,21 +20,17 @@ if TEST_URL:
         raise RuntimeError('Test database must start with zuma_test_')
     os.environ['DATABASE_URL'] = TEST_URL
 
-from cryptography.fernet import Fernet
-from sqlalchemy import create_engine, event, inspect, select, text
+from sqlalchemy import create_engine, event, select, text
 from sqlalchemy.orm import Session
 from app.db import Base, LoginSession, Role, User, UserCredential, engine as app_engine
 from app import credential_vault as vault
+from app import security
 
 PASSWORD = 'Synthetic-vault-password-123!'
 
 
 class CredentialVaultTests(unittest.TestCase):
     def setUp(self):
-        self.key = Fernet.generate_key().decode('ascii')
-        env = patch.dict(os.environ, {'CREDENTIAL_VAULT_KEY': self.key})
-        env.start()
-        self.addCleanup(env.stop)
         self.raw_engine = create_engine(TEST_URL or 'sqlite://')
         self.schema = None
         if TEST_URL:
@@ -67,155 +60,61 @@ class CredentialVaultTests(unittest.TestCase):
                 conn.execute(text(f'DROP SCHEMA "{self.schema}" CASCADE'))
         self.raw_engine.dispose()
 
-    def save(self, user_id=None, password=PASSWORD):
+    def seed_legacy_rows(self):
         with Session(self.engine) as s, s.begin():
-            user = s.get(User, user_id or self.alice)
-            self.assertTrue(vault.store(s, user, password, actor_id=self.bob))
+            for uid in (self.alice, self.bob):
+                s.add(UserCredential(user_id=uid, ciphertext=b'obsolete', hash_fingerprint='old', key_id='old'))
 
-    def assert_error(self, state, s, user):
-        with self.assertRaises(vault.VaultError) as failure:
-            vault.reveal(s, user)
-        self.assertEqual(failure.exception.state, state)
-        self.assertNotIn(PASSWORD, str(failure.exception))
-
-    def test_ciphertext_round_trip_randomization_and_no_authentication_changes(self):
-        self.save()
-        with Session(self.engine) as s, s.begin():
-            user = s.get(User, self.alice)
-            row = s.get(UserCredential, self.alice)
-            self.assertIn('ciphertext', inspect(row).unloaded)
-            first_token = row.ciphertext
-            self.assertNotIn(PASSWORD.encode(), first_token)
-            self.assertEqual(vault.reveal(s, user), PASSWORD)
-            self.assertTrue(vault.store(s, user, PASSWORD, actor_id=self.bob))
-            self.assertNotEqual(first_token, row.ciphertext)
-            self.assertEqual(row.updated_by, self.bob)
-            self.assertIsNotNone(row.updated_at)
-            self.assertEqual(user.password_hash, 'synthetic-login-hash')
-            self.assertEqual(user.username, 'alice')
-            self.assertTrue(user.active)
-            self.assertFalse(user.must_change_password)
-            self.assertEqual(len(list(s.scalars(select(LoginSession)))), 1)
-
-    def test_same_key_survives_module_reload_and_new_database_session(self):
-        self.save()
-        importlib.reload(vault)
-        with Session(self.engine) as s:
-            self.assertTrue(vault.configured())
-            self.assertEqual(vault.reveal(s, s.get(User, self.alice)), PASSWORD)
-
-    def test_states_are_one_metadata_query_without_loading_ciphertext(self):
-        self.save()
-        with Session(self.engine) as s:
-            users = list(s.scalars(select(User)))
-            captured = []
-            def record(conn, cursor, statement, parameters, context, many):
-                captured.append(statement)
-            event.listen(self.engine, 'before_cursor_execute', record)
-            try:
-                self.assertEqual(vault.states(s, users), {self.alice: 'stored', self.bob: 'missing'})
-            finally:
-                event.remove(self.engine, 'before_cursor_execute', record)
-            self.assertEqual(len(captured), 1)
-            self.assertNotIn('ciphertext', captured[0].lower())
-            self.assertEqual(vault.states(s, []), {})
-
-    def test_missing_credentials_fail_closed(self):
-        with Session(self.engine) as s:
-            self.assert_error('missing', s, s.get(User, self.alice))
-
-    def test_password_hash_change_marks_stale_without_revealing_previous_value(self):
-        self.save()
-        with Session(self.engine) as s, s.begin():
-            user = s.get(User, self.alice)
-            user.password_hash = 'synthetic-new-login-hash'
-            self.assertEqual(vault.states(s, [user]), {self.alice: 'stale'})
-            self.assert_error('stale', s, user)
-
-    def test_missing_invalid_and_wrong_keys_never_use_the_jwt_secret(self):
-        self.save()
-        invalid_keys = ['', 'invalid', '\u043a\u043b\u044e\u0447', base64.urlsafe_b64encode(b'x' * 31).decode(),
-                        Fernet.generate_key().decode()]
-        for key in invalid_keys:
-            with self.subTest(valid_length=len(key)), patch.dict(os.environ, {'CREDENTIAL_VAULT_KEY': key,
-                                                                            'JWT_SECRET': self.key}):
-                with Session(self.engine) as s:
-                    user = s.get(User, self.alice)
-                    self.assertEqual(vault.states(s, [user]), {self.alice: 'locked'})
-                    self.assert_error('locked', s, user)
-
-    def test_store_without_valid_key_forgets_old_copy_and_keeps_hash_and_session(self):
-        for key in ('', 'invalid'):
-            self.save()
-            with patch.dict(os.environ, {'CREDENTIAL_VAULT_KEY': key}):
-                self.assertFalse(vault.configured())
-                with Session(self.engine) as s, s.begin():
-                    user = s.get(User, self.alice)
-                    self.assertFalse(vault.store(s, user, PASSWORD))
-                    self.assertEqual(user.password_hash, 'synthetic-login-hash')
-            with Session(self.engine) as s:
-                self.assertIsNone(s.get(UserCredential, self.alice))
-                self.assertEqual(len(list(s.scalars(select(LoginSession)))), 1)
-
-    def test_tampered_ciphertext_fails_closed(self):
-        self.save()
-        with Session(self.engine) as s, s.begin():
-            row = s.get(UserCredential, self.alice)
-            row.ciphertext = row.ciphertext[:-5] + b'xxxxx'
-        with Session(self.engine) as s:
-            self.assert_error('locked', s, s.get(User, self.alice))
-
-    def test_swapped_ciphertext_is_rejected_even_when_users_have_the_same_login_hash(self):
-        self.save()
-        self.save(self.bob, 'Other-synthetic-password-456!')
-        with Session(self.engine) as s, s.begin():
-            alice, bob = [s.get(UserCredential, uid) for uid in (self.alice, self.bob)]
-            alice.ciphertext, bob.ciphertext = bob.ciphertext, alice.ciphertext
-        with Session(self.engine) as s:
-            self.assert_error('locked', s, s.get(User, self.alice))
-            self.assert_error('locked', s, s.get(User, self.bob))
-
-    def test_authenticated_but_invalid_envelope_is_rejected(self):
-        self.save()
-        for change in ({'v': 2}, {'username': 'other-user'}, {'hash_fingerprint': 'other-hash'},
-                       {'password': None}, {'password': ''}, {'password': 'x' * 129}, {'user_id': True}):
-            with self.subTest(changed_fields=list(change)):
-                with Session(self.engine) as s, s.begin():
-                    row = s.get(UserCredential, self.alice)
-                    envelope = {'v': 1, 'user_id': self.alice, 'username': 'alice',
-                                'hash_fingerprint': row.hash_fingerprint, 'password': PASSWORD}
-                    envelope.update(change)
-                    row.ciphertext = Fernet(self.key.encode()).encrypt(json.dumps(envelope).encode())
-                with Session(self.engine) as s:
-                    self.assert_error('locked', s, s.get(User, self.alice))
-
-    def test_forget_is_idempotent_and_does_not_touch_login_credentials(self):
-        self.save()
-        with Session(self.engine) as s, s.begin():
-            user = s.get(User, self.alice)
-            vault.forget(s, user)
-        with Session(self.engine) as s, s.begin():
-            user = s.get(User, self.alice)
-            vault.forget(s, user)
-            self.assertIsNone(s.get(UserCredential, self.alice))
-            self.assertEqual(user.password_hash, 'synthetic-login-hash')
-            self.assertEqual(len(list(s.scalars(select(LoginSession)))), 1)
-
-    def test_vault_write_rolls_back_with_the_password_transaction(self):
-        self.save()
+    def test_cleanup_never_selects_credentials_or_changes_logins(self):
+        self.seed_legacy_rows()
+        statements = []
+        def record(conn, cursor, statement, parameters, context, many):
+            statements.append(statement.lower())
+        event.listen(self.engine, 'before_cursor_execute', record)
         try:
             with Session(self.engine) as s, s.begin():
                 user = s.get(User, self.alice)
-                user.password_hash = 'synthetic-replacement-hash'
-                vault.store(s, user, 'Replacement-synthetic-password-789!')
-                s.flush()
-                raise RuntimeError('Synthetic rollback')
-        except RuntimeError:
-            pass
+                vault.forget(s, user)
+                vault.forget(s, user)
+                self.assertEqual(vault.retire_legacy_copies(s), 1)
+                self.assertEqual(vault.retire_legacy_copies(s), 0)
+        finally:
+            event.remove(self.engine, 'before_cursor_execute', record)
+        self.assertFalse(any('ciphertext' in q for q in statements))
         with Session(self.engine) as s:
-            user = s.get(User, self.alice)
-            self.assertEqual(user.password_hash, 'synthetic-login-hash')
-            self.assertEqual(vault.reveal(s, user), PASSWORD)
+            self.assertEqual(s.get(User, self.alice).password_hash, 'synthetic-login-hash')
+            self.assertIsNotNone(s.scalar(select(LoginSession).where(LoginSession.user_id == self.alice)))
+            self.assertIsNone(s.scalar(select(UserCredential.user_id)))
+
+    def test_cleanup_is_transactional(self):
+        self.seed_legacy_rows()
+        with Session(self.engine) as s:
+            self.assertEqual(vault.retire_legacy_copies(s), 2)
+            s.rollback()
+            self.assertEqual(set(s.scalars(select(UserCredential.user_id))), {self.alice, self.bob})
+
+    def test_only_one_way_credential_with_login_deadline(self):
+        for name in ('store', 'reveal', 'states'):
+            self.assertFalse(hasattr(vault, name))
+        instant = datetime(2026, 12, 26, 23, 59, 15)
+        with patch.object(security, 'now', return_value=instant) as clock:
+            user = User(password_hash=security.temporary_hash(PASSWORD), must_change_password=True)
+            self.assertNotIn(PASSWORD, user.password_hash)
+            self.assertIn('bcrypt_sha256$', user.password_hash)
+            self.assertNotEqual(user.password_hash, security.temporary_hash(PASSWORD))
+            clock.return_value = instant + timedelta(hours=24) - timedelta(seconds=1)
+            self.assertTrue(security.verify_login_password(PASSWORD, user))
+            clock.return_value = instant + timedelta(hours=24)
+            self.assertFalse(security.verify_login_password(PASSWORD, user))
+            clock.return_value = instant
+            user.must_change_password = False
+            self.assertFalse(security.verify_login_password(PASSWORD, user))
+            user.must_change_password = True
+            security.consume_temporary_password(user)
+            self.assertFalse(security.verify_login_password(PASSWORD, user))
+            self.assertTrue(security.current_password_matches(PASSWORD, user))
+            user.must_change_password = False
+            self.assertFalse(security.current_password_matches(PASSWORD, user))
 
 
 def tearDownModule():

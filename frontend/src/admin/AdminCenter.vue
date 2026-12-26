@@ -3,7 +3,6 @@ import {ref, computed, watch, onMounted, onUnmounted, nextTick} from 'vue';
 import {STATE_CLASS, historyLine, filterUsers, stateCounts, canResolve, companyAccessRows} from './adminCenter.js';
 import UserSections from './UserSections.vue';
 import GroupRegistration from './GroupRegistration.vue';
-import UserCredential from './UserCredential.vue';
 import CompanyAvailability from './CompanyAvailability.vue';
 import {tx, N_, formatDate} from '../i18n/index.js';
 
@@ -17,7 +16,17 @@ const meta = ref(null), users = ref([]), error = ref(''), notice = ref(''), busy
 const filters = ref({q: '', company: '', role: '', state: ''});
 const card = ref(null), form = ref(null), secret = ref(null), dialog = ref(null);
 const showSections=ref(false);
-let cardSequence = 0;
+let cardSequence = 0, visibilityEpoch = 0, secretTimer;
+function hideSecret() {
+  clearTimeout(secretTimer);
+  secret.value = null;
+}
+function onVisibilityChange() {
+  if (document.hidden) {
+    ++visibilityEpoch;
+    hideSecret();
+  }
+}
 const journal = ref(null), journalPage = ref(1);
 const showDirectory = ref(false), directoryCompanyId = ref(null);
 const directoryFilters = ref({q: '', role: '', state: ''});
@@ -58,7 +67,7 @@ async function load() {
 async function openCard(u) {
   const sequence = ++cardSequence;
   card.value = null;
-  showSections.value=false;form.value = null; secret.value = null; error.value = '';
+  showSections.value=false;form.value = null; hideSecret(); error.value = '';
   try {
     const result = await props.api(`/api/admin/users/${u.id}`);
     if (sequence !== cardSequence) return;
@@ -66,7 +75,7 @@ async function openCard(u) {
   } catch (e) { if (sequence === cardSequence) error.value = e.message; return; }
   await nextTick(); dialog.value?.querySelector('button')?.focus();
 }
-function closeCard(force = false) { if (!busy.value || force) { ++cardSequence; card.value = null; form.value = null; secret.value = null; showSections.value = false; } }
+function closeCard(force = false) { if (!busy.value || force) { ++cardSequence; card.value = null; form.value = null; hideSecret(); showSections.value = false; } }
 
 // Каждое действие — отдельная форма с обязательной причиной; сервер повторно проверяет права.
 function start(kind) {
@@ -76,7 +85,7 @@ function start(kind) {
   if (kind === 'assign') form.value = {kind, ...base, company_id: c.company_id ?? c.assignments[0]?.company_id ?? firstCompany, role: c.company_role || c.assignments[0]?.role || 'employee'};
   if (kind === 'holding') form.value = {kind, ...base, holding_role: c.holding_role || '', company_id: firstCompany, role: 'employee'};
   if (kind === 'restore') form.value = {kind, ...base, holding_role: '', company_id: firstCompany, role: 'employee'};
-  if (['archive', 'password', 'sessions'].includes(kind)) form.value = {kind, ...base, ...(kind === 'password' ? {password: ''} : {})};
+  if (['archive', 'password', 'sessions'].includes(kind)) form.value = {kind, ...base};
 }
 function startCreate() { closeCard(true); form.value = {kind: 'create', username: '', name: '', holding_role: '', company_id: meta.value.companies[0]?.id ?? null, role: 'employee', reason: ''}; }
 async function resetFromDirectory(user) {
@@ -85,7 +94,9 @@ async function resetFromDirectory(user) {
 }
 
 async function submit() {
+  if (busy.value || !form.value) return;
   const f = form.value, id = card.value?.id;
+  const sequence = cardSequence, visibleSince = visibilityEpoch;
   const holding = f.holding_role || null;
   const staff = holding ? {} : {company_id: Number(f.company_id), role: f.role};
   const calls = {
@@ -95,14 +106,19 @@ async function submit() {
     holding: () => props.api(`/api/admin/users/${id}/holding`, json('PUT', {holding_role: holding, ...staff, reason: f.reason})),
     archive: () => props.api(`/api/admin/users/${id}/archive`, json('POST', {reason: f.reason})),
     restore: () => props.api(`/api/admin/users/${id}/restore`, json('POST', {holding_role: holding, ...staff, reason: f.reason})),
-    password: () => props.api(`/api/admin/users/${id}/password`, json('POST', {reason: f.reason, ...(f.password ? {password: f.password} : {})})),
+    password: () => props.api(`/api/admin/users/${id}/password`, json('POST', {reason: f.reason})),
     sessions: () => props.api(`/api/admin/users/${id}/sessions/end`, json('POST', {reason: f.reason})),
     unassign: () => props.api(`/api/admin/users/${id}/unassign`, json('POST', {company_id: f.company_id, reason: f.reason})),
   };
   busy.value = true; error.value = ''; notice.value = '';
   try {
     const result = await calls[f.kind]();
-    if (result?.temporary_password) secret.value = {login: result.user.username, name: result.user.name, password: result.temporary_password};
+    if (sequence !== cardSequence) return;
+    if (result?.temporary_password && !document.hidden && visibleSince === visibilityEpoch) {
+      hideSecret();
+      secret.value = {login: result.user.username, password: result.temporary_password};
+      secretTimer = setTimeout(hideSecret, 60_000);
+    }
     card.value = null; showSections.value = false;
     form.value = null;
     notice.value = N_('Сохранено. Изменение записано в журнал.');
@@ -120,10 +136,23 @@ async function loadJournal(page = 1) {
 
 async function copy(text) { try { await navigator.clipboard.writeText(text); notice.value = N_('Пароль скопирован.'); } catch { notice.value = N_('Скопируйте пароль вручную.'); } }
 const when = s => s ? formatDate(new Date(s.replace(' ', 'T') + 'Z'), {timeZone: 'Asia/Tashkent', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit'}) : '—';
-// Escape не скрывает показанный один раз временный пароль: его убирают кнопкой «Скрыть».
-function onKey(e) { if (e.key === 'Escape' && !secret.value) { if (form.value && !busy.value) form.value = null; else closeCard(); } }
-onMounted(() => { load(); document.addEventListener('keydown', onKey); });
-onUnmounted(() => { ++cardSequence; secret.value = null; document.removeEventListener('keydown', onKey); });
+function onKey(e) {
+  if (e.key !== 'Escape') return;
+  if (secret.value) hideSecret();
+  else if (form.value && !busy.value) form.value = null;
+  else closeCard();
+}
+onMounted(() => {
+  load();
+  document.addEventListener('keydown', onKey);
+  document.addEventListener('visibilitychange', onVisibilityChange);
+});
+onUnmounted(() => {
+  ++cardSequence;
+  hideSecret();
+  document.removeEventListener('keydown', onKey);
+  document.removeEventListener('visibilitychange', onVisibilityChange);
+});
 </script>
 
 <template>
@@ -139,15 +168,15 @@ onUnmounted(() => { ++cardSequence; secret.value = null; document.removeEventLis
       <section v-if="secret" class="admin-secret" role="status">
         <b>{{ tx('Пароль для {login}', {login: secret.login}) }}</b>
         <code>{{ secret.password }}</code>
-        <p class="sub">{{ tx('Показывается один раз. Передайте сотруднику по защищённому каналу. Обязательной смены при входе нет.') }}</p>
-        <div class="actions"><button class="secondary tiny" @click="copy(secret.password)">{{ tx('Скопировать') }}</button><button class="ghost tiny" @click="secret = null">{{ tx('Скрыть') }}</button></div>
+        <p class="sub">{{ tx('Показывается один раз. Через минуту или при смене вкладки пароль скроется. Передайте его сотруднику по защищённому каналу.') }}</p>
+        <div class="actions"><button class="secondary tiny" @click="copy(secret.password)">{{ tx('Скопировать') }}</button><button class="ghost tiny" @click="hideSecret">{{ tx('Скрыть') }}</button></div>
       </section>
 
     <section v-if="showDirectory && meta" id="company-access-directory" class="card admin-directory" aria-labelledby="company-access-title">
       <div class="card-h"><h3 id="company-access-title">{{ tx('Доступы по компаниям') }}</h3></div>
       <div class="card-b">
         <p class="sub">{{ tx('Логины, роли и состояние доступа в выбранной компании. Статус холдинга действует во всех компаниях.') }}</p>
-        <p class="sub">{{ tx('Откройте пользователя, чтобы посмотреть сохранённый пароль или изменить его. Просмотр доступен только администратору и записывается в журнал.') }}</p>
+        <p class="sub">{{ tx('Администратор может только сбросить пароль. Причина сброса попадёт в журнал.') }}</p>
         <div class="admin-company-tabs" role="group" :aria-label="tx('Компания в справочнике доступов')">
           <button v-for="c in managedCompanies" :key="c.id" class="secondary" :class="{on: directoryCompany?.id === c.id}" :aria-pressed="directoryCompany?.id === c.id" @click="directoryCompanyId = c.id">{{ c.name }}<small v-if="c.active===false"> · {{tx('Отключена')}}</small></button>
         </div>
@@ -229,7 +258,6 @@ onUnmounted(() => { ++cardSequence; secret.value = null; document.removeEventLis
         <p v-if="card.state === 'conflict'" class="warning">{{ tx('Сотрудник назначен в нескольких компаниях. Доступ приостановлен, пока вы не выберете одну компанию: «Выбрать компанию».') }}</p>
         <p v-if="card.state === 'no_role'" class="warning">{{ tx('Связь с компанией без действующей роли доступа не даёт. Назначьте роль или уберите связь.') }}</p>
         <p v-if="card.state === 'company_suspended'" class="warning">{{tx('Компания отключена. Роль и назначение сотрудника сохранены. Включите компанию в разделе «Управление компаниями».')}}</p>
-        <UserCredential :key="card.id" :api="api" :user="card" :enabled="!!meta?.credential_vault_enabled" @updated="openCard(card)" />
 
         <div class="actions admin-actions" v-if="!form">
           <template v-if="card.active">
@@ -262,8 +290,8 @@ onUnmounted(() => { ++cardSequence; secret.value = null; document.removeEventLis
         <p v-if="form.kind === 'holding'" class="form-note wide">{{ tx('Все прежние назначения снимаются. Администратор холдинга получает полный доступ во всех компаниях.') }}</p>
         <p v-if="form.kind === 'unassign'" class="form-note wide">{{ tx('Назначение в {company} будет снято, сеансы сотрудника завершены.', {company: form.company}) }}</p>
         <p v-if="form.kind === 'archive'" class="form-note wide">{{ tx('Вход, сеансы, Telegram и все назначения будут отключены. Документы и журнал сохранят автора.') }}</p>
-        <label v-if="form.kind === 'password'" class="wide">{{ tx('Новый пароль (необязательно)') }}<input v-model="form.password" type="password" minlength="12" maxlength="128" autocomplete="new-password"><small>{{ tx('Оставьте пустым для случайного пароля. После изменения прежние сеансы завершатся.') }}</small></label>
-        <p v-if="['password', 'restore', 'create'].includes(form.kind)" class="form-note wide">{{ tx('Если пароль не задан, будет создан случайный постоянный пароль (20 символов). Обязательной смены при входе нет.') }}</p>
+        <p v-if="form.kind === 'password'" class="form-note wide">{{ tx('Сброс завершит все сеансы сотрудника и отключит Telegram.') }}</p>
+        <p v-if="['password', 'restore', 'create'].includes(form.kind)" class="form-note wide">{{ tx('Временный пароль действует 24 часа для одного входа. Сотрудник должен сразу его сменить.') }}</p>
         <label class="wide">{{ tx('Причина') }}<textarea v-model="form.reason" minlength="10" maxlength="1000" required></textarea></label>
         <p v-if="error" class="error wide" role="alert">{{ tx(error) }}</p>
         <div class="form-actions wide"><button type="button" class="secondary" :disabled="busy" @click="form = null">{{ tx('Отмена') }}</button><button :disabled="busy">{{ busy ? tx('Сохраняем…') : tx('Подтвердить') }}</button></div>

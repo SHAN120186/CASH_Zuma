@@ -217,7 +217,7 @@ def apply(db, plan, folder, backup):
     """Одна транзакция: архивирование, назначения сохраняемых и создание новых учётных записей."""
     from sqlalchemy import select
     from app import access
-    from app.security import hash_password
+    from app.security import temporary_hash
     backup = Path(backup)
     if not backup.exists() or backup.stat().st_size == 0:
         sys.exit('Нужна проверенная резервная копия (--backup): файл не найден или пуст.')
@@ -244,7 +244,7 @@ def apply(db, plan, folder, backup):
         for a in actions['create']:
             password = access.temporary_password()
             holding = a['section'] == 'HOLDING'
-            u = db.User(username=a['login'], name=a['name'], password_hash=hash_password(password), role=a['role'], must_change_password=False)
+            u = db.User(username=a['login'], name=a['name'], password_hash=temporary_hash(password), role=a['role'], must_change_password=True)
             s.add(u)
             s.flush()
             if not holding:

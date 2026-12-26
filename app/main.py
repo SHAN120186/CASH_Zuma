@@ -329,17 +329,18 @@ def login(body:LoginIn,request:Request,response:Response):
             user=s.scalar(select(User).where(User.username==username,User.active==True).execution_options(company_unscoped=True))
             # Стоимость проверки одинакова и для отсутствующего или архивного пользователя.
             if not user:verify_password(body.password,DUMMY_HASH)
-            if not user or not verify_password(body.password,user.password_hash):
+            if not user or not verify_login_password(body.password,user):
                 record_failure(s,keys);error=HTTPException(401,'Неверный логин или пароль.')
             else:
                 s.execute(delete(LoginAttempt).where(LoginAttempt.key.in_([keys[0],keys[2]])))
                 s.execute(delete(LoginSession).where(LoginSession.expires_at<now()))
                 token=issue_token(user.id);csrf=secrets.token_urlsafe(32)
-                if not user.password_hash.startswith('bcrypt_sha256$'):
+                if user.password_hash.startswith('issued$'):
+                    consume_temporary_password(user)
+                elif not user.password_hash.startswith('bcrypt_sha256$'):
                     # Старый хеш заменяется; пароль, не проходящий нынешние правила, нужно сменить.
                     try:
                         user.password_hash=hash_password(body.password)
-                        credential_vault.store(s,user,body.password,user.id)
                     except ValueError:user.must_change_password=True
                 access.scope_home(s,user)
                 s.add(LoginSession(token_hash=digest(token),user_id=user.id,csrf=csrf,expires_at=now()+timedelta(hours=1)))
@@ -368,14 +369,14 @@ def change_password(data:PasswordIn,request:Request):
         user,session=session_user(s,request);key=[digest('password-user:'+str(user.id))]
         # Подбор текущего пароля из открытого сеанса ограничен так же, как вход.
         if login_limited(s,key):raise HTTPException(429,'Слишком много попыток. Повторите через 10 минут.')
-        if not verify_password(data.old_password,user.password_hash):record_failure(s,key);error=HTTPException(403,'Текущий пароль неверен.')
+        if not current_password_matches(data.old_password,user):record_failure(s,key);error=HTTPException(403,'Текущий пароль неверен.')
     if error:raise error
     with unit(True) as s:
         user,session=session_user(s,request)
-        if verify_password(data.new_password,user.password_hash):raise HTTPException(422,'Новый пароль должен отличаться от текущего.')
+        if current_password_matches(data.new_password,user):raise HTTPException(422,'Новый пароль должен отличаться от текущего.')
         try:user.password_hash=hash_password(data.new_password)
         except ValueError as e:raise HTTPException(422,str(e))
-        credential_vault.store(s,user,data.new_password,user.id)
+        credential_vault.forget(s,user)
         forced=user.must_change_password;user.must_change_password=False
         s.execute(delete(LoginSession).where(LoginSession.user_id==user.id));revoke_telegram(s,user.id)
         log(s,user,'Временный пароль заменён; сессии отозваны' if forced else 'Изменён пароль; сессии отозваны','user',user.id)
@@ -1667,12 +1668,12 @@ def revoke_company_access(id:int,request:Request):
 def add_user(data:UserIn,request:Request):
     with unit(True) as s:
         admin,_=session_user(s,request,'users')
-        try:pw=hash_password(data.password)
+        try:pw=temporary_hash(data.password)
         except ValueError as e:raise HTTPException(422,str(e))
         if s.scalar(select(User.id).where(User.username==data.username.lower()).execution_options(company_unscoped=True)):raise HTTPException(409,'Такой логин уже занят.')
         # Пароль, заданный администратором, временный: при первом входе его нужно сменить.
         u=User(username=data.username.lower(),name=data.name,password_hash=pw,role=data.role,role_id=s.scalar(select(Role.id).where(Role.name==data.role)),must_change_password=True);s.add(u);s.flush()
-        credential_vault.store(s,u,data.password,admin.id)
+        s.flush()
         # Пользователь холдинга видит компании по своей роли; сотруднику нужна роль в выбранной компании.
         if data.role not in HOLDING_ROLES:access.business_company(s,s.info['company_id']);s.add(CompanyUser(company_id=s.info['company_id'],user_id=u.id,role=data.role));s.flush()
         access.record(s,admin,'Создан пользователь',u,None,'Создание в выбранной компании',None,request)
@@ -1698,9 +1699,9 @@ def edit_user(id:int,data:UserEdit,request:Request):
                 # Сотрудник работает в одной компании: новое назначение отзывает прежние.
                 access.assign(s,admin,u,cid,data.role,'Назначение через форму «Управлять»',request)
         if data.password:
-            try:u.password_hash=hash_password(data.password)
+            try:u.password_hash=temporary_hash(data.password)
             except ValueError as e:raise HTTPException(422,str(e))
-            credential_vault.store(s,u,data.password,admin.id)
+            credential_vault.forget(s,u)
             u.must_change_password=True
             access.revoke_links_and_sessions(s,u,admin)
             log(s,admin,'Сброшен пароль; сессии отозваны','user',id,'временный пароль задан администратором')
@@ -1713,9 +1714,9 @@ def reset_user_password(id:int,data:ResetPasswordIn,request:Request):
         admin,_=session_user(s,request,'users');u=access.unscoped_user(s,id)
         if u.id==admin.id:raise HTTPException(409,'Собственный пароль меняется в профиле, а не сбросом администратора.')
         if not u.active:raise HTTPException(409,'Учётная запись в архиве: восстановите её с новым назначением.')
-        try:u.password_hash=hash_password(data.password)
+        try:u.password_hash=temporary_hash(data.password)
         except ValueError as e:raise HTTPException(422,str(e))
-        credential_vault.store(s,u,data.password,admin.id)
+        credential_vault.forget(s,u)
         u.must_change_password=True
         access.revoke_links_and_sessions(s,u,admin)
         log(s,admin,'Сброшен пароль; сессии отозваны','user',id)

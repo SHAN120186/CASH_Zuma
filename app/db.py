@@ -54,11 +54,7 @@ class User(Base):
     must_change_password = Column(Boolean, nullable=False, default=False)
 
 class UserCredential(Base):
-    """Recoverable credentials are encrypted separately from login hashes.
-
-    Ciphertext is never read by the ordinary user registry. The encryption key
-    belongs to the deployment environment, not to this database.
-    """
+    """Legacy rows retained only for explicit cleanup and old backup compatibility."""
     __tablename__ = 'user_credentials'
     user_id = Column(Integer, ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
     ciphertext = deferred(Column(LargeBinary, nullable=False))
@@ -750,9 +746,6 @@ def initialize():
         columns={c['name'] for c in inspect(conn).get_columns('users')}
         if 'role_id' not in columns:conn.execute(text('ALTER TABLE users ADD COLUMN role_id INTEGER REFERENCES roles(id)'))
         if 'must_change_password' not in columns:conn.execute(text('ALTER TABLE users ADD COLUMN must_change_password BOOLEAN NOT NULL DEFAULT FALSE'))
-        # Постоянные пароли: снимаем только требование смены, не меняя хеши,
-        # логины, назначения, Telegram или действующие сеансы.
-        conn.execute(text('UPDATE users SET must_change_password=FALSE WHERE active=TRUE AND must_change_password=TRUE'))
         receipt_columns={c['name'] for c in inspect(conn).get_columns('expected_receipts')}
         if 'inn' not in receipt_columns:conn.execute(text("ALTER TABLE expected_receipts ADD COLUMN inn VARCHAR(20) NOT NULL DEFAULT ''"))
         if 'version' not in receipt_columns:conn.execute(text('ALTER TABLE expected_receipts ADD COLUMN version INTEGER NOT NULL DEFAULT 1'))

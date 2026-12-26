@@ -288,9 +288,9 @@ def archive(s, actor, user, reason, request=None):
 
 
 def restore(s, actor, user, reason, holding_role=None, company_id=None, role=None, request=None):
-    """Восстановление только с явным новым назначением и новым постоянным паролем.
+    """Восстановление только с явным новым назначением и новым временным паролем.
     Прежний статус холдинга не возвращается сам: его указывают явно."""
-    from .security import hash_password
+    from .security import temporary_hash
     if user.active:
         raise HTTPException(409, 'Учётная запись уже действует.')
     if holding_role not in (None, 'admin', 'founder'):
@@ -305,33 +305,30 @@ def restore(s, actor, user, reason, holding_role=None, company_id=None, role=Non
         user.role = role
         s.add(CompanyUser(company_id=company.id, user_id=user.id, role=role))
     password = temporary_password()
-    user.password_hash = hash_password(password)
-    user.must_change_password = False
+    user.password_hash = temporary_hash(password)
+    user.must_change_password = True
     user.active = True
     s.flush()
-    from .credential_vault import store
-    store(s, user, password, actor.id if actor else None)
+    from .credential_vault import forget
+    forget(s, user)
     end_sessions(s, user.id)
     record(s, actor, 'Пользователь восстановлен из архива', user, before, reason, {'holding_role': holding_role}, request)
     return password
 
 
-def reset_password(s, actor, user, reason, request=None, password=None):
-    """Явный сброс выдаёт постоянный пароль; прежние сеансы и Telegram отключаются."""
-    from .security import hash_password
+def reset_password(s, actor, user, reason, request=None):
+    """Явный сброс выдаёт временный пароль; прежние сеансы и Telegram отключаются."""
+    from .security import temporary_hash
     if actor is not None and user.id == actor.id:
         raise HTTPException(409, 'Свой пароль меняют в профиле с вводом текущего пароля.')
     if not user.active:
         raise HTTPException(409, 'Учётная запись в архиве: восстановите её с новым назначением.')
     before = snapshot(s, user)
-    password = temporary_password() if password is None else password
-    try:
-        user.password_hash = hash_password(password)
-    except ValueError as e:
-        raise HTTPException(422, str(e)) from None
-    user.must_change_password = False
-    from .credential_vault import store
-    store(s, user, password, actor.id if actor else None)
+    password = temporary_password()
+    user.password_hash = temporary_hash(password)
+    user.must_change_password = True
+    from .credential_vault import forget
+    forget(s, user)
     revoke_links_and_sessions(s, user, actor)
     s.flush()
     record(s, actor, 'Сброшен пароль; сеансы и Telegram отключены', user, before, reason, None, request)
