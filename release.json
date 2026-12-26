@@ -1,7 +1,11 @@
 {
-  "version": "2.52.13",
-  "date": "2026-12-24",
+  "version": "2.53.0",
+  "date": "2026-12-26",
   "changes": [
+    "Новые разделы «Склад» и «Закупки». Пока их видит только администратор холдинга. Сотруднику раздел открывают отдельно в каждой компании: «Пользователи» → карточка → «Доступ к разделам».",
+    "«Склад» показывает остатки по сериям и срокам годности, приход, расход и пересчёт товара. При отпуске первой предлагается серия с ближайшим сроком. Просроченную серию, серию в карантине и заблокированную серию отгрузить нельзя.",
+    "«Закупки» ведут заказ поставщику: товары, цены, срок поставки, приёмка частями и остаток к оплате. Заявку на оплату можно создать прямо из заказа, дальше она проходит обычную проверку и согласование.",
+    "Заказ и приход товара не меняют деньги: остатки банка и кассы, бюджеты, календарь и Cash Flow остаются прежними. Проведённый складской документ не исправляется, его отменяют отдельным документом с причиной.",
     "На «Обзоре» директор, финансовый директор и бухгалтер видят все заявки, которые ждут их решения, в сумах, долларах и евро и могут раскрыть весь список. Бухгалтер и кассир видят так же и платежи, поэтому у бухгалтера на «Обзоре» больше нет переключателя валюты. Раньше показывалась только выбранная валюта, и при открытии сайта в UZS список мог быть пустым.",
     "Блок «Ждут вашего решения» больше не пропадает, если администратор изменил сотруднику доступ к другому разделу, например к «Бюджетам».",
     "Пустой список в «Заявках» называет валюту и предлагает показать другую.",
@@ -260,6 +264,10 @@
     "Длинные названия файлов и кнопки выбора шаблона переносятся на узком экране. В ТЭО дата архива отдельно обозначена и не подменяет начало финансового прогноза."
   ],
   "changes_uz": [
+    "Yangi «Ombor» va «Xaridlar» boʻlimlari. Hozircha ularni faqat xolding administratori koʻradi. Xodimga boʻlim har bir kompaniyada alohida ochiladi: «Foydalanuvchilar» → kartochka → «Boʻlimlarga kirish».",
+    "«Ombor» qoldiqlarni seriya va yaroqlilik muddati boʻyicha, tovar kirimi, chiqimi va qayta sanashni koʻrsatadi. Tovar berishda avval muddati eng yaqin seriya taklif qilinadi. Muddati oʻtgan, karantindagi va bloklangan seriyani joʻnatib boʻlmaydi.",
+    "«Xaridlar» yetkazib beruvchiga buyurtmani yuritadi: tovarlar, narxlar, yetkazish muddati, qismlab qabul qilish va toʻlanadigan qoldiq. Toʻlov arizasini buyurtmaning oʻzidan yaratish mumkin, keyin u odatdagi tekshiruv va kelishuvdan oʻtadi.",
+    "Buyurtma va tovar kirimi pulni oʻzgartirmaydi: bank va kassa qoldiqlari, byudjetlar, kalendar va Cash Flow avvalgidek qoladi. Oʻtkazilgan ombor hujjati tuzatilmaydi, u sababi koʻrsatilgan alohida hujjat bilan bekor qilinadi.",
     "«Umumiy koʻrinish»da direktor, moliya direktori va buxgalter qarorini kutayotgan barcha arizalarni soʻm, dollar va yevroda koʻradi va roʻyxatni toʻliq ochishi mumkin. Buxgalter va kassir toʻlovlarni ham shunday koʻradi, shuning uchun buxgalterning «Umumiy koʻrinish»ida valyuta almashtirgich endi yoʻq. Ilgari faqat tanlangan valyuta koʻrsatilar, sayt UZS bilan ochilganda roʻyxat boʻsh boʻlishi mumkin edi.",
     "Administrator xodimning boshqa boʻlimga, masalan «Byudjetlar»ga kirishini oʻzgartirsa ham «Qaroringizni kutmoqda» bloki endi yoʻqolmaydi.",
     "«Arizalar» roʻyxati boʻsh boʻlsa, valyuta koʻrsatiladi va boshqasini ochish taklif qilinadi.",

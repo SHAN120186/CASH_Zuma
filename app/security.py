@@ -17,7 +17,9 @@ COMPANY_ROLES = tuple(r for r in ROLES if r not in HOLDING_ROLES)
 PERMS = {
  # Администратор холдинга: компании, пользователи, назначения, справочники, аудит.
  # Полный рабочий доступ во всех компаниях. Самосогласование остаётся запрещено.
- 'admin': {'view','ledger','export','download','users','catalog','audit','approval_policy','counterparties','receipt_edit','receipt_delete','request_edit','request_delete'},
+ 'admin': {'view','ledger','export','download','users','catalog','audit','approval_policy','counterparties','receipt_edit','receipt_delete','request_edit','request_delete',
+           # Склад и закупки (2.53.0) пока только у администратора; сотруднику их открывают в «Доступе к разделам».
+           'stock_view','stock_edit','purchase_view','purchase_edit'},
  # Учредитель: все компании только для чтения.
  'founder': {'view','ledger','export','download','audit'},
  'director': {'view','ledger','export','download','request','write','approve','budget','plan','import','schedule','catalog','audit','approval_policy','request_edit','request_delete','counterparties','receipt_edit','receipt_delete'},
@@ -29,8 +31,8 @@ PERMS = {
  'auditor': {'view','ledger','export','audit'},
  'operator': {'view','ledger','export','download','request','write','plan','import','schedule'},
  'investor': {'view','ledger','export','download'},
- # Материальный бухгалтер: только чтение журнала операций и документов к ним. Отдельного
- # материального (складского) учёта в продукте нет; остальные разделы — после согласования.
+ # Материальный бухгалтер: только чтение журнала операций и документов к ним. Разделы «Склад»
+ # и «Закупки» по роли не открыты; остальные разделы — после согласования.
  'material_accountant': {'ledger'},
  # Закупки: свои заявки, календарь, правка плановых поступлений и контрагентов;
  # фактические операции, финансовые отчёты и файлы им недоступны.

@@ -4,7 +4,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from .db import Setting
 
-WRITE={'write','request','request_edit','request_check','approve','pay_bank','pay_cash','budget','plan','import','schedule','catalog','approval_policy','counterparties','receipt_edit','receipt_delete','request_delete'}
+WRITE={'write','request','request_edit','request_check','approve','pay_bank','pay_cash','budget','plan','import','schedule','catalog','approval_policy','counterparties','receipt_edit','receipt_delete','request_delete','stock_edit','purchase_edit'}
 # Navigation key, label, read prerequisites, explicit read grants, edit grants.
 SECTIONS={
  'home':('Обзор',{'view','overview','home_view'},{'home_view'},set()),
@@ -15,6 +15,8 @@ SECTIONS={
  'report':('Cash Flow',{'export'},{'view','export'},{'plan','import','schedule'}),
  'budgets':('Бюджеты',{'view'},{'view'},{'budget'}),
  'approval':('Согласование',{'approval_policy'},{'approval_policy'},{'approval_policy'}),
+ 'stock':('Склад',{'stock_view'},{'stock_view'},{'stock_edit'}),
+ 'purchases':('Закупки',{'purchase_view'},{'purchase_view'},{'purchase_edit'}),
  'counterparties':('Контрагенты',{'counterparties'},{'counterparties'},{'counterparties'}),
  'categories':('Справочники',{'catalog'},{'catalog'},{'catalog'}),
  'users':('Пользователи',{'users'},{'users'},set()),
@@ -61,6 +63,10 @@ def can_edit_section(user,*names):
     modes=getattr(user,'_sections',None)
     return modes is None or all(modes.get(name)=='edit' for name in names)
 
+def can_view_section(user,name):
+    modes=getattr(user,'_sections',None)
+    return user.role=='admin' or modes is None or modes.get(name,'hidden')!='hidden'
+
 def modules(path):
     path=path.replace('/api/bot/v1/','/api/',1)
     if path.startswith('/api/admin/') or path in ('/api/me','/api/bootstrap','/api/companies','/api/logout','/api/password'):return ()
@@ -74,6 +80,9 @@ def modules(path):
       (r'/api/calendar-days(?:/|$)',('calendar','approval')),
       (r'/api/cashflow-osv(?:/|$)',('report',)),
       (r'/api/budgets(?:/|$)',('budgets',)),
+      (r'/api/stock(?:/|$)',('stock',)),
+      # Карточка заказа показывает и открывает связанные заявки по доступу к разделу «Заявки».
+      (r'/api/purchases(?:/|$)',('purchases','requests')),
       (r'/api/counterparties(?:/|$)',('counterparties',)),
       (r'/api/categories/[^/]+/(?:director-policy|director-limits|skip-allowed)',('approval',)),
       (r'/api/categories(?:/|$)',('categories',)),

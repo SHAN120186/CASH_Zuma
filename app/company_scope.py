@@ -19,13 +19,16 @@ from .db import (Company, CompanyUser, User, Account, Category, Counterparty,
                  CashFlowOsvSource, CashFlowOsvPreview, CashFunding, CashFundingPaymentGroup, CashFundingPaymentItem)
 from .bank_statement_models import BankStatementBatch, BankStatementLine
 from .treasury_models import CardPayment, CurrencyConversion, FxConversion, PaymentSplit, RequestFxPlan
+from .stock_models import (IMMUTABLE as STOCK_IMMUTABLE, MODELS as STOCK_MODELS, PurchaseOrder, PurchaseOrderLine, PurchasePayment,
+                           StockDocument, StockLot, StockMovement, StockProduct)
 
 # Вложения заявок принадлежат компании через свою заявку (criteria ниже), а не собственным полем.
 DIRECT = (Account, Category, Counterparty, CashPlan, PlanNote, PlanImportBatch, BudgetImportBatch,
           ImportBatch, Audit, ModelVersion, ReportSchedule, Delegation, ReportArchive, ReportArchiveFile,
           BusinessProject, BusinessSourceFile, BusinessGeneration, FinancialStatementSource, IfrsRatingSource,
           CashFlowOsvSource, CashFlowOsvPreview, BankStatementBatch, BankStatementLine, CashFunding,
-          CashFundingPaymentGroup, CashFundingPaymentItem, CardPayment, CurrencyConversion, PaymentSplit, FxConversion, RequestFxPlan)
+          CashFundingPaymentGroup, CashFundingPaymentItem, CardPayment, CurrencyConversion, PaymentSplit, FxConversion, RequestFxPlan,
+          *STOCK_MODELS)
 
 
 def active_delegations(s, user_id, company_id=None):
@@ -203,6 +206,14 @@ def check_object(s, obj):
     if isinstance(obj, RequestFxPlan):
         refs.extend([(PaymentRequest,obj.request_id),(Account,obj.from_account_id),(Account,obj.to_account_id)])
         if obj.category_id is not None:refs.append((Category,obj.category_id))
+    if isinstance(obj, (StockLot, PurchaseOrderLine, StockMovement)):refs.append((StockProduct,obj.product_id))
+    # Номер заявки в PurchasePayment здесь не проверяется: закрытая без оплаты заявка уже удалена.
+    if isinstance(obj, (PurchaseOrderLine, PurchasePayment)):refs.append((PurchaseOrder,obj.order_id))
+    if isinstance(obj, StockDocument):
+        refs.extend((cls,value) for cls,value in ((PurchaseOrder,obj.order_id),(StockDocument,obj.reversal_of)) if value is not None)
+    if isinstance(obj, StockMovement):
+        refs.extend([(StockDocument,obj.document_id),(StockLot,obj.lot_id)])
+        if obj.order_line_id is not None:refs.append((PurchaseOrderLine,obj.order_line_id))
     if isinstance(obj, ReportArchiveFile):
         refs.append((ReportArchive, obj.archive_id))
     if isinstance(obj, (BusinessSourceFile, BusinessGeneration)):
@@ -222,6 +233,8 @@ def restrict_writes(s, *_):
         raise HTTPException(409,'Группа наличной оплаты и её связи хранятся без изменений.')
     if any(isinstance(o, (FinancialStatementSource,CashFlowOsvSource)) for o in list(s.dirty) + list(s.deleted)):
         raise HTTPException(409, 'Исходники финансовых отчётов не изменяются. Загрузите новую версию.')
+    if any(isinstance(o, STOCK_IMMUTABLE) for o in list(s.dirty) + list(s.deleted)):
+        raise HTTPException(409, 'Проведённый складской документ не изменяется. Отмените его и проведите новый.')
     # Журнал аудита только дополняется: записи не изменяются и не удаляются.
     if not s.info.get('audit_maintenance') and any(isinstance(o, Audit) for o in list(s.dirty) + list(s.deleted)):
         raise HTTPException(409, 'Журнал аудита не изменяется и не удаляется.')

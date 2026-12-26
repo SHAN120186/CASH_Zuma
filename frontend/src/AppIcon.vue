@@ -6,6 +6,8 @@ const paths={
  ledger:['M7 7h13l-3-3M17 17H4l3 3'],
  requests:['M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z','M14 3v5h5M9 14l2 2 4-4'],
  calendar:['M4 5h16v16H4z','M8 3v4m8-4v4M4 10h16'],
+ stock:['M12 3l8 4.5v9L12 21l-8-4.5v-9z','M4 7.5l8 4.5 8-4.5M12 12v9'],
+ purchases:['M3 4h2l2.4 11h10.2L20 8H6','M9 20h.01M17 20h.01'],
  budgets:['M12 3v9h9','M20.5 15A9 9 0 1 1 12 3'],
  import:['M12 16V4m-5 5 5-5 5 5','M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3'],
  report:['M3 17l6-6 4 4 8-8','M15 7h6v6'],

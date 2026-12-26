@@ -15,25 +15,29 @@ const props = defineProps({
   boot: {type: Object, required: true},
   company: {type: Object, default: null},
   request: {type: Object, default: null},
+  // Начальные поля новой заявки: сумма, валюта, контрагент и назначение из заказа поставщику.
+  prefill: {type: Object, default: null},
   currency: {type: String, default: 'UZS'},
   money: {type: Function, required: true},
   companyUrl: {type: Function, required: true},
 });
 const emit = defineEmits(['close', 'saved', 'open-card']);
 
-const r = props.request;
+const r = props.request, start = r ? null : props.prefill;
 const state = createSaveState(r);
 const sentMode = state.mode === 'sent';
 // По умолчанию — банковский счёт выбранной валюты, затем касса, затем любой счёт.
 const selectable = computed(() => props.boot.accounts.filter(a => !a.hidden_from_list || a.id === r?.account_id));
-const firstAccount = selectable.value.find(a => a.currency === props.currency && a.kind === 'bank')
-  || selectable.value.find(a => a.currency === props.currency && ['bank', 'cash'].includes(a.kind)) || selectable.value.find(a => ['bank', 'cash'].includes(a.kind));
+const wantedCurrency = start?.currency || props.currency;
+const firstAccount = selectable.value.find(a => a.currency === wantedCurrency && a.kind === 'bank')
+  || selectable.value.find(a => a.currency === wantedCurrency && ['bank', 'cash'].includes(a.kind))
+  || (start?.currency ? null : selectable.value.find(a => ['bank', 'cash'].includes(a.kind)));
 const form = ref(r ? {
   channel: r.channel || r.account_kind, currency: r.currency, account_id: r.account_id, category_id: r.category_id,
   amount: r.amount, counterparty: r.counterparty, purpose: r.purpose, priority: r.priority, date: r.date, project: r.project || '', department: r.department || '', reason: '', cash_funding: cashFundingBody(r.cash_funding),
 } : {
-  channel: firstAccount?.kind || 'bank', currency: firstAccount?.currency || props.currency, account_id: firstAccount?.id ?? null,
-  category_id: props.boot.categories.find(c => c.type === 'outcome' && !c.retired)?.id ?? null, amount: '', counterparty: '', purpose: '',
+  channel: firstAccount?.kind || 'bank', currency: firstAccount?.currency || wantedCurrency, account_id: firstAccount?.id ?? null,
+  category_id: props.boot.categories.find(c => c.type === 'outcome' && !c.retired)?.id ?? null, amount: start?.amount || '', counterparty: start?.counterparty || '', purpose: start?.purpose || '',
   priority: 'normal', date: minDue(props.boot.due_minimums, 'normal'), project: '', department: '', cash_funding: null,
 });
 const error = ref(''), notice = ref(''), saving = ref(false), step = ref(''), blocked = ref(''), card = ref(null), dialog = ref(null);
@@ -82,8 +86,8 @@ watch(() => form.value.currency, () => {
 watch(() => props.company?.id, value => { if (value !== openedCompanyId) blocked.value = 'company_changed'; });
 
 // Старые заявки не содержат ИНН: в них по умолчанию останется пустое поле.
-const partyInn = ref(r?.counterparty_inn || ''), partyMatches = ref([]), partyStatus = ref('');
-let partyTimer = null, partySequence = 0, selectedParty = r?.counterparty_inn ? {inn:r.counterparty_inn,name:r.counterparty} : null;
+const partyInn = ref((r || start)?.counterparty_inn || ''), partyMatches = ref([]), partyStatus = ref('');
+let partyTimer = null, partySequence = 0, selectedParty = (r || start)?.counterparty_inn ? {inn:(r || start).counterparty_inn,name:(r || start).counterparty} : null;
 function manualPartyChanged() {
   clearTimeout(partyTimer);partySequence++;
   // ИНН, введённый вручную без выбранного контрагента, принадлежит текущему

@@ -3,7 +3,12 @@ import {ref,onMounted,watch} from 'vue';
 import {tx,N_} from './i18n/index.js';
 const props=defineProps({api:Function,refresh:Number});
 const kind=ref('month'),month=ref(''),from=ref(''),to=ref(''),person=ref(''),action=ref(''),technical=ref(false),users=ref([]),actions=ref([]),items=ref([]),total=ref(0),page=ref(1),shown=ref(false),busy=ref(false),error=ref(''),opened=ref({});
-const types={account:N_('Счёт'),ledger:N_('Операция'),request:N_('Заявка'),category:N_('Статья'),budget:N_('Бюджет'),cash_plan:N_('План Cash Flow'),user:N_('Пользователь'),receipt:N_('Поступление'),setting:N_('Настройка'),import:N_('Импорт'),delegation:N_('ВрИО'),calendar:N_('Календарь'),document:N_('Документ')};
+const types={account:N_('Счёт'),ledger:N_('Операция'),request:N_('Заявка'),category:N_('Статья'),budget:N_('Бюджет'),cash_plan:N_('План Cash Flow'),user:N_('Пользователь'),receipt:N_('Поступление'),setting:N_('Настройка'),import:N_('Импорт'),delegation:N_('ВрИО'),calendar:N_('Календарь'),document:N_('Документ'),stock_product:N_('Товар'),stock_document:N_('Складской документ'),purchase_order:N_('Заказ поставщику')};
+// У складских документов, заказов и товаров свой номер или код в компании: внутренний номер записи с ним путают.
+function entityNumber(r){
+ if(!['stock_product','stock_document','purchase_order'].includes(r.entity))return r.entity_id;
+ try{const d=JSON.parse(r.detail);return d.number?'№ '+d.number:d.sku||''}catch{return ''}
+}
 // Employee names are user data; only the server's own name for automatic events is translated.
 const userName=n=>n==='Система'?tx('Система'):n; // i18n-ignore: the comparison matches the server's fixed name
 const initials=n=>String(n||'').split(/\s+/).filter(Boolean).map(x=>x[0]).join('').slice(0,2).toUpperCase();
@@ -27,7 +32,7 @@ onMounted(async()=>{try{const d=await props.api('/api/audit/history?page_size=1'
 <section v-if="!shown" class="empty-state card"><div class="empty-icon" aria-hidden="true">⊞</div><h2>{{tx('Выберите период и нажмите «Показать»')}}</h2><p>{{tx('Затем здесь появится список действий сотрудников.')}}</p></section>
 <template v-else>
  <p class="sumline"><span>{{tx('Найдено событий')}} <b>{{total}}</b></span><span>{{tx('Время Ташкента')}}</span></p>
- <div v-if="items.length" class="card"><ul class="lg-list"><li v-for="r in items" :key="r.id" class="lg-e"><span class="ava">{{initials(userName(r.user))}}</span><div class="w"><b>{{userName(r.user)}}</b> · {{tx(r.action)}}<em v-if="types[r.entity]"> {{tx(types[r.entity])}} {{r.entity_id}}</em><small>{{r.date}}<template v-if="r.role"> · {{tx(r.role)}}</template><template v-if="r.acting_for"> · {{tx('ВрИО за {name}',{name:r.acting_for})}}</template><template v-if="r.ip"> · IP {{r.ip}}</template></small><div v-if="opened[r.id]" class="det">{{r.detail}}</div></div><button v-if="r.detail" class="secondary tiny" :aria-expanded="!!opened[r.id]" @click="opened[r.id]=!opened[r.id]">{{opened[r.id]?tx('Скрыть'):tx('Подробности')}}</button></li></ul></div>
+ <div v-if="items.length" class="card"><ul class="lg-list"><li v-for="r in items" :key="r.id" class="lg-e"><span class="ava">{{initials(userName(r.user))}}</span><div class="w"><b>{{userName(r.user)}}</b> · {{tx(r.action)}}<em v-if="types[r.entity]"> {{tx(types[r.entity])}} {{entityNumber(r)}}</em><small>{{r.date}}<template v-if="r.role"> · {{tx(r.role)}}</template><template v-if="r.acting_for"> · {{tx('ВрИО за {name}',{name:r.acting_for})}}</template><template v-if="r.ip"> · IP {{r.ip}}</template></small><div v-if="opened[r.id]" class="det">{{r.detail}}</div></div><button v-if="r.detail" class="secondary tiny" :aria-expanded="!!opened[r.id]" @click="opened[r.id]=!opened[r.id]">{{opened[r.id]?tx('Скрыть'):tx('Подробности')}}</button></li></ul></div>
  <p v-else class="empty card">{{tx('За выбранный период событий нет.')}}</p>
  <div v-if="total>20" class="pagination"><span>{{tx('Страница {page} из {pages}',{page,pages:Math.max(1,Math.ceil(total/20))})}}</span><div class="actions"><button class="secondary tiny" :disabled="page<=1||busy" @click="load(page-1)">← {{tx('Назад')}}</button><button class="secondary tiny" :disabled="page*20>=total||busy" @click="load(page+1)">{{tx('Далее')}} →</button></div></div>
 </template>
