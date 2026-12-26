@@ -53,7 +53,7 @@ def out_dir(path):
     folder = Path(path).resolve()
     if ROOT in folder.parents or folder == ROOT or synced(folder):
         sys.exit('Папка --out должна быть вне репозитория и вне OneDrive: там будут пароли и сведения о сотрудниках.')
-    folder.mkdir(parents=True, exist_ok=True)
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     return folder
 
 
@@ -204,7 +204,8 @@ def write_credentials(folder, plan, created, pending, archived):
              for a in pending]
     rows += [('Архив', name, '—', login, '—', '—', 'архивирован') for login, name in archived]
     name = folder / f'logins-{stamp()}.csv'
-    with name.open('x', encoding='utf-8-sig', newline='') as f:
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, 'w', encoding='utf-8-sig', newline='') as f:
         w = csv.writer(f, delimiter=';')
         w.writerow(['Раздел', 'ФИО', 'Роль', 'Логин', 'Временный пароль', 'Адрес входа', 'Статус'])
         for section in ['Холдинг', 'ZUMA', 'UZGERMED']:

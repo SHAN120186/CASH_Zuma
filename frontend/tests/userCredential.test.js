@@ -78,6 +78,7 @@ for (const action of ['company', 'tab']) {
     await pending;
     await settle();
     assert.equal(view.writes.length, 1);
+    if (action === 'tab') assert.match(text(view.container), /повторите сброс/);
     assert.equal(view.state.secret, null);
     assert.doesNotMatch(text(view.container), /Synthetic-Temporary-Only/);
   });

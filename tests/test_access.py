@@ -152,7 +152,7 @@ class AccessTests(base.SiteTests):
         self.staff('ZUMA', 'cashier', 'zuma_cash')[0].close()
         uid = self.user_id('zuma_cash')
         # Выбрана UZGERMED, пользователь из Zuma: ложного «не найден» нет.
-        r = self.client.post(f'/api/users/{uid}/password', json={'password': 'AnotherTemporary_2026!'}, headers=self.h)
+        r = self.client.post(f'/api/users/{uid}/password', json={'reason': 'Сотрудник забыл пароль'}, headers=self.h)
         self.assertEqual(r.status_code, 200, r.text)
         row = next(u for u in self.client.get('/api/admin/users', headers=self.h).json() if u['username'] == 'zuma_cash')
         self.assertEqual((row['company_role'], row['state']), ('cashier', 'ok'))
@@ -279,7 +279,10 @@ class AccessTests(base.SiteTests):
         tr.apply(db, plan, out, backup)
         self.assertEqual(self.links('zuma.aziz'), [('ZUMA', 'procurement')])
         self.assertEqual(self.links('old_shared'), [])
-        creds = next(out.glob('logins-*.csv')).read_text(encoding='utf-8-sig')
+        credentials = next(out.glob('logins-*.csv'))
+        if os.name == 'posix':
+            self.assertEqual(credentials.stat().st_mode & 0o077, 0)
+        creds = credentials.read_text(encoding='utf-8-sig')
         self.assertIn('ожидает сотрудника', creds)
         self.assertIn('архивирован', creds)
         journal = next(out.glob('transition-journal-*.json')).read_text(encoding='utf-8')

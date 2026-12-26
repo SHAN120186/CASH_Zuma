@@ -928,11 +928,21 @@ class SiteTests(unittest.TestCase):
         cl,h=self.make_user('employee','resetme')
         try:
             uid=cl.get('/api/me').json()['user']['id']
-            self.assertEqual(self.post(f'/api/users/{uid}/password',{'password':PASSWORD+'new'},cl,h).status_code,403)
-            self.assertEqual(self.post(f'/api/users/{uid}/password',{'password':PASSWORD+'new'}).status_code,200)
+            url=f'/api/users/{uid}/password'
+            body={'reason':'Утрата доступа сотрудником'}
+            self.assertEqual(self.post(url,body,cl,h).status_code,403)
+            self.assertEqual(self.post(url,{'password':PASSWORD+'new'}).status_code,422)
+            self.assertEqual(self.post(f'/api/users/{uid}',{'role':'employee','active':True,'password':PASSWORD+'new'}).status_code,409)
+            result=self.post(url,body)
+            self.assertEqual(result.status_code,200)
+            temp=result.json()['temporary_password']
             self.assertEqual(cl.get('/api/me').status_code,401)
             self.assertEqual(cl.post('/api/login',json={'username':'resetme','password':PASSWORD}).status_code,401)
-            self.assertEqual(cl.post('/api/login',json={'username':'resetme','password':PASSWORD+'new'}).status_code,200)
+            login={'username':'resetme','password':temp}
+            self.assertTrue(cl.post('/api/login',json=login).json()['user']['must_change_password'])
+            self.assertEqual(cl.get('/api/companies').status_code,403)
+            self.assertEqual(cl.post('/api/login',json=login).status_code,401)
+            self.assertNotIn(temp,self.client.get('/api/audit').text)
             self.assertNotIn(PASSWORD,self.client.get('/api/audit').text)
             self.assertNotIn('password',self.client.get('/api/users').text)
         finally:cl.close()
@@ -3240,7 +3250,7 @@ class SiteTests(unittest.TestCase):
             self.assertEqual(cl.get('/api/me',headers=h).status_code,401)
             # An administrator does not reset their own password through the legacy routes either.
             me=self.client.get('/api/me').json()['user']['id']
-            self.assertEqual(self.client.post(f'/api/users/{me}/password',json={'password':PASSWORD+'y'},headers=self.h).status_code,409)
+            self.assertEqual(self.client.post(f'/api/users/{me}/password',json={'reason':'Сброс собственного пароля'},headers=self.h).status_code,409)
             self.assertEqual(self.client.post(f'/api/users/{me}',json={'role':'admin','active':True,'password':PASSWORD+'y'},headers=self.h).status_code,409)
             self.assertEqual(self.client.get('/api/me').status_code,200)
         finally:cl.close()

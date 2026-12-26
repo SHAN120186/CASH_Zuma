@@ -274,6 +274,7 @@ def restore_user(id: int, data: HoldingIn, request: Request):
         return {'user': user_row(s, u, *registry(s)), 'temporary_password': password}
 
 
+@router.post('/api/users/{id}/password')
 @router.post('/api/admin/users/{id}/password')
 def reset_password(id: int, data: ReasonIn, request: Request):
     with unit(True) as s:

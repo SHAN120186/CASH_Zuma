@@ -108,6 +108,7 @@ export default {
   'нет доступа': 'kirish huquqi yoʻq',
 
   // User card
+  'Пароль выдан, но скрыт при смене вкладки. Чтобы выдать новый, повторите сброс.': 'Parol berildi, lekin boshqa varaqqa o‘tilganda yashirildi. Yangi parol berish uchun uni qayta o‘rnating.',
   'Администратор может только сбросить пароль. Причина сброса попадёт в журнал.': 'Faqat administrator parolni qayta o‘rnata oladi. Sabab jurnalga yoziladi.',
   'Сброс завершит все сеансы сотрудника и отключит Telegram.': 'Parol qayta o‘rnatilganda xodimning barcha seanslari tugaydi va Telegram uziladi.',
   'Временный пароль действует 24 часа для одного входа. Сотрудник должен сразу его сменить.': 'Vaqtinchalik parol 24 soat ichida bir marta kirish uchun amal qiladi. Xodim uni darhol almashtirishi kerak.',

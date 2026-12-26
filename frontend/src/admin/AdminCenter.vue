@@ -121,7 +121,9 @@ async function submit() {
     }
     card.value = null; showSections.value = false;
     form.value = null;
-    notice.value = N_('Сохранено. Изменение записано в журнал.');
+    notice.value = result?.temporary_password && !secret.value
+      ? N_('Пароль выдан, но скрыт при смене вкладки. Чтобы выдать новый, повторите сброс.')
+      : N_('Сохранено. Изменение записано в журнал.');
     await load();
   } catch (e) { error.value = e.message; } finally { busy.value = false; }
 }

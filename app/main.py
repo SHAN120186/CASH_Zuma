@@ -315,10 +315,6 @@ class ArchiveIn(Input):
     archived:bool
     reason:str=Field(min_length=10,max_length=1000)
 
-class ResetPasswordIn(Input):
-    model_config=ConfigDict(extra='forbid',str_strip_whitespace=False)
-    password:str=Field(min_length=12,max_length=128)
-
 @app.post('/api/login')
 def login(body:LoginIn,request:Request,response:Response):
     error=None
@@ -1683,7 +1679,7 @@ def edit_user(id:int,data:UserEdit,request:Request):
     with unit(True) as s:
         admin,_=session_user(s,request,'users');u=access.unscoped_user(s,id)
         if u.id==admin.id and (not data.active or data.role!='admin'):raise HTTPException(409,'Нельзя отключить себя или убрать собственные права администратора.')
-        if u.id==admin.id and data.password:raise HTTPException(409,'Собственный пароль меняется в профиле, а не сбросом администратора.')
+        if data.password:raise HTTPException(409,'Для сброса пароля укажите причину в центре администрирования.')
         cid=s.info['company_id']
         # Прежняя форма «Управлять» работает по тем же правилам, что и центр администрирования.
         if not u.active:raise HTTPException(409,'Учётная запись в архиве: восстановите её в центре администрирования с новым назначением.')
@@ -1698,29 +1694,9 @@ def edit_user(id:int,data:UserEdit,request:Request):
             if not (len(current)==1 and current[0].company_id==cid and current[0].role==data.role):
                 # Сотрудник работает в одной компании: новое назначение отзывает прежние.
                 access.assign(s,admin,u,cid,data.role,'Назначение через форму «Управлять»',request)
-        if data.password:
-            try:u.password_hash=temporary_hash(data.password)
-            except ValueError as e:raise HTTPException(422,str(e))
-            credential_vault.forget(s,u)
-            u.must_change_password=True
-            access.revoke_links_and_sessions(s,u,admin)
-            log(s,admin,'Сброшен пароль; сессии отозваны','user',id,'временный пароль задан администратором')
         m=s.get(CompanyUser,(cid,u.id))
         return member_json(u,m.role if m else None)
 
-@app.post('/api/users/{id}/password')
-def reset_user_password(id:int,data:ResetPasswordIn,request:Request):
-    with unit(True) as s:
-        admin,_=session_user(s,request,'users');u=access.unscoped_user(s,id)
-        if u.id==admin.id:raise HTTPException(409,'Собственный пароль меняется в профиле, а не сбросом администратора.')
-        if not u.active:raise HTTPException(409,'Учётная запись в архиве: восстановите её с новым назначением.')
-        try:u.password_hash=temporary_hash(data.password)
-        except ValueError as e:raise HTTPException(422,str(e))
-        credential_vault.forget(s,u)
-        u.must_change_password=True
-        access.revoke_links_and_sessions(s,u,admin)
-        log(s,admin,'Сброшен пароль; сессии отозваны','user',id)
-        return {'ok':True}
 @app.get('/api/audit')
 def audit(request:Request):
     with unit() as s:

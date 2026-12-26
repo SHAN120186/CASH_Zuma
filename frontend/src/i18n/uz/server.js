@@ -480,7 +480,7 @@ export default {
   'У пользователя нет назначения в выбранной компании.': 'Foydalanuvchining tanlangan kompaniyada tayinlovi yoʻq.',
   'Такой логин уже занят.': 'Bu login band.',
   'Нельзя отключить себя или убрать собственные права администратора.': 'Oʻzingizni oʻchirib yoki oʻz administrator huquqlaringizni olib tashlab boʻlmaydi.',
-  'Собственный пароль меняется в профиле, а не сбросом администратора.': 'Oʻz parolingiz administrator tomonidan qayta oʻrnatilmaydi, uni profilda oʻzgartiring.',
+  'Для сброса пароля укажите причину в центре администрирования.': 'Parolni qayta o‘rnatish uchun boshqaruv markazida sababini ko‘rsating.',
   'Свой пароль меняют в профиле с вводом текущего пароля.': 'Oʻz parolingizni profilda joriy parolni kiritib oʻzgartiring.',
   'Учётная запись в архиве: восстановите её в центре администрирования с новым назначением.':
     'Foydalanuvchi arxivda: uni boshqaruv markazida yangi tayinlov bilan tiklang.',

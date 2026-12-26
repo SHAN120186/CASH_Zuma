@@ -337,7 +337,7 @@ class BotApiTests(unittest.TestCase):
         self.assertEqual(check(chat_id=GROUP).json()['group'],{'chat_id':GROUP,'allowed':True,'companies':['UZGERMED'],'scope_id':self.groups()[GROUP]['scope_id']})
         self.assertEqual(check(telegram_user_id=556999).json()['user'],{'linked':False,'user_id':None,'is_admin':False,'companies':[],'director_companies':[]})
         # A change of rights is visible at once: the link is gone and the group of a disconnected chat is not allowed.
-        self.assertEqual(self.post(f'/api/users/{finance["id"]}/password',{'password':PASSWORD+'x'}).status_code,200)
+        self.assertEqual(self.post(f'/api/users/{finance["id"]}/password',{'reason':'Сброс временного доступа'}).status_code,200)
         self.assertEqual(check(telegram_user_id=556001).json()['user']['linked'],False)
         self.assertEqual(self.disconnect(chat,556003).status_code,200)
         self.assertEqual(check(chat_id=chat).json()['group'],{'chat_id':chat,'allowed':False,'companies':[],'scope_id':None})
@@ -659,7 +659,7 @@ class BotApiTests(unittest.TestCase):
     def test_revoking_sessions_also_unlinks_telegram_and_cancels_codes(self):
         user=self.make_user('finance','victim');self.link(user,777001)
         spare=self.post('/api/telegram/code',{},user['client'],user['h']).json()['code']
-        self.assertEqual(self.post(f'/api/users/{user["id"]}/password',{'password':PASSWORD+'x'}).status_code,200)
+        self.assertEqual(self.post(f'/api/users/{user["id"]}/password',{'reason':'Сброс временного доступа'}).status_code,200)
         with unit() as s:
             self.assertIsNone(s.get(TelegramLink,user['id']))
             self.assertIsNone(s.scalar(select(TelegramLinkCode.user_id)))
