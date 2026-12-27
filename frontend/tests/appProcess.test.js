@@ -299,6 +299,64 @@ async function fixture(t,handle,component=appComponent,startupMe=null) {
   return {view,files,listeners,unmount,cleanup};
 }
 
+test('bank cards can be hidden and returned through the accounts toolbar, separately from archive',async t=>{
+ const editor={...user,permissions:['view','write'],sections:{accounts:'edit'}};
+ const bank={id:21,name:'Local bank',kind:'bank',currency:'UZS',opening:'0',balance:'10',opening_date:'2026-10-01',archived:false,hidden_from_list:false};
+ const cash={...bank,id:22,kind:'cash',name:'Cash desk'};
+ const dollar={...bank,id:23,name:'Dollar bank',currency:'USD',hidden_from_list:true};
+ const archived={...bank,id:24,name:'Archived bank',archived:true};
+ const writes=[];
+ const ok=data=>({ok:true,status:200,json:async()=>data});
+ const {view}=await fixture(t,async(url,options)=>{
+  if(options.method==='POST'){
+   const body=JSON.parse(options.body);
+   writes.push([url,options.headers['X-Company-ID'],body]);
+   bank.hidden_from_list=body.hidden;
+   return ok({ok:true});
+  }
+  const accounts=[{...bank},cash,dollar];
+  if(url==='/api/bootstrap')return ok({...bootstrapBody(editor),accounts});
+  if(url==='/api/accounts?archived=false&include_statement_balance=true')return ok(accounts);
+  if(url==='/api/accounts?archived=true&include_statement_balance=true')return ok([archived]);
+  assert.fail(url);
+ });
+ Object.assign(view.state,{user:editor,companyId:otherCompany.id,boot:bootstrapBody(editor),currency:'UZS'});
+ await view.state.go('accounts');await settle();
+ const button=label=>find(view.container,n=>n.tag==='button'&&text(n).trim()===label);
+ const click=async label=>{const node=button(label);assert.ok(node,label);await node.props.onClick();await settle();};
+ const names=()=>all(view.container,n=>n.props?.class==='ac-top').map(n=>text(find(n,child=>child.tag==='b')));
+ const toolbar=find(view.container,n=>n.props?.['aria-label']==='Показать счета');
+ assert.deepEqual(all(toolbar,n=>n.tag==='button').map(text),['Активные','Скрытые','Архив']);
+ assert.deepEqual(names(),[bank.name,cash.name]);
+ await click('Скрыть карточку');
+ assert.deepEqual(names(),[cash.name]);
+ await click('Архив');
+ assert.deepEqual(names(),[archived.name]);
+ assert.ok(!button('Вернуть в активные')&&!button('Скрыть карточку'));
+ await click('Скрытые');
+ assert.equal(button('Скрытые').props.class,'on');
+ assert.deepEqual(names(),[bank.name]);
+ await click('Вернуть в активные');
+ assert.deepEqual(writes, [true,false].map(hidden=>['/api/accounts/21/card-visibility',String(otherCompany.id),{hidden}]));
+ assert.deepEqual(names(),[]);
+ assert.match(text(view.container),/Скрытых карточек нет/);
+ await click('Активные');
+ assert.deepEqual(names(),[bank.name,cash.name]);
+});
+
+test('read-only accounts still show hidden bank cards without the restore action',async t=>{
+ const bank={id:21,name:'Hidden bank',kind:'bank',currency:'UZS',hidden_from_list:true,archived:false,balance:'10',opening:'0'};
+ const {view}=await fixture(t,async()=>({ok:true,status:200,json:async()=>[bank]}));
+ const reader={...user,permissions:['view','write'],sections:{accounts:'view'}};
+ Object.assign(view.state,{user:reader,boot:bootstrapBody(reader),currency:'UZS'});
+ await view.state.go('accounts');await settle();
+ assert.doesNotMatch(text(view.container),/Hidden bank/);
+ const hidden=find(view.container,n=>n.tag==='button'&&text(n)==='Скрытые');
+ assert.ok(hidden);hidden.props.onClick();await settle();
+ assert.match(text(view.container),/Hidden bank/);
+ assert.doesNotMatch(text(view.container),/Вернуть в активные|Скрыть карточку/);
+});
+
 test('account card warns finance about un reconciled statements but never the sales role',async t=>{
  const {view}=await fixture(t,async()=>({ok:true,status:200,json:async()=>([])}));
  const account={id:21,name:'Synthetic bank',kind:'bank',currency:'UZS',opening:'0',balance:'10',opening_date:'2026-10-01',unreconciled_statements:2};
