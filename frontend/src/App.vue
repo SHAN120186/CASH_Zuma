@@ -867,7 +867,7 @@ onMounted(async()=>{const epoch=companyEpoch;try{const r=await api('/api/me');if
 
     <!-- Банк и касса -->
     <template v-if="page==='accounts'">
-     <div class="tb"><div class="seg" role="group" :aria-label="tx('Показать счета')"><button :class="{on:accountList==='active'}" @click="accountList='active';load()">{{tx('Активные')}}</button><button :class="{on:showArchive}" @click="accountList='archive';load()">{{tx('Архив')}}</button></div><span class="sub"><b>{{visibleRows.length}}</b> · {{currency}}</span><div class="grow"><button v-if="has('write')" @click="account()"><AppIcon name="plus"/> {{tx('Добавить счёт')}}</button></div></div>
+     <div class="tb"><div class="seg" role="group" :aria-label="tx('Показать счета')"><button :class="{on:accountList==='active'}" @click="accountList='active';load()">{{tx('Активные')}}</button><button :class="{on:accountList==='hidden'}" @click="accountList='hidden';load()">{{tx('Скрытые')}}</button><button :class="{on:showArchive}" @click="accountList='archive';load()">{{tx('Архив')}}</button></div><span class="sub"><b>{{visibleRows.length}}</b> · {{currency}}</span><div class="grow"><button v-if="has('write')" @click="account()"><AppIcon name="plus"/> {{tx('Добавить счёт')}}</button></div></div>
      <div class="acc-grid"><section v-for="a in visibleRows" :key="a.id" class="card ac-card" :class="{arch:a.archived}">
       <div class="ac-top"><span class="ic"><AppIcon :name="a.kind==='bank'?'accounts':'cash'"/></span><div><b>{{a.name}}</b><small>{{accountKindLabel(a.kind)}}{{a.allow_overdraft?' · '+tx('овердрафт разрешён'):''}}</small></div><span class="pill" :class="a.archived?'warn':'fact'">{{a.archived?tx('Архив')+' · ':''}}{{a.currency}}</span></div>
       <template v-if="a.statement_balance">
