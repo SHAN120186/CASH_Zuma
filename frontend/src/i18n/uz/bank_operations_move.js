@@ -59,8 +59,8 @@ export default {
   'Сходится с банком.': 'Bank bilan mos keladi.',
   'Разница: {amount}': 'Farq: {amount}',
   'По выписке {statement}, введено {bank}: разница {difference}': 'Ko‘chirma bo‘yicha {statement}, kiritilgani {bank}: farq {difference}',
-  'Обновите страницу: карточка старого банка ещё не скрыта в списке счетов.':
-    'Sahifani yangilang: eski bank kartochkasi hisoblar ro‘yxatida hali yashirilmagan.',
+  'Обновите страницу. Счёт недоступен для переноса операций.':
+    'Sahifani yangilang. Bu hisobdan operatsiyalarni ko‘chirib bo‘lmaydi.',
   'Учёт совпадёт с банком, когда непроведённые строки выписок будут проведены.':
     'Ko‘chirmalarning hisobga olinmagan satrlari o‘tkazilgach, hisob bank bilan mos keladi.',
   'Доступно на новом счёте на {date}: было {before}, станет {after}.': 'Yangi hisobda {date} sanaga mavjud: {before} edi, {after} bo‘ladi.',
@@ -262,7 +262,7 @@ export default {
     'Operatsiyalarni o‘tkazish uchun «Arizalar» va «Operatsiyalar» bo‘limlarini o‘zgartirish huquqi kerak.',
   'Операции или счета изменились. Проверьте перенос заново.': 'Operatsiyalar yoki hisoblar o‘zgardi. O‘tkazishni qaytadan tekshiring.',
   'Перенести операции можно только между банковскими счетами.': 'Operatsiyalarni faqat bank hisoblari o‘rtasida o‘tkazish mumkin.',
-  'Сначала скройте карточку старого банка в «Банк и касса».': 'Avval «Bank va kassa» bo‘limida eski bank kartochkasini yashiring.',
+  'Перенос операций доступен только с ранее скрытого счёта.': 'Operatsiyalarni faqat oldin yashirilgan hisobdan ko‘chirish mumkin.',
   'Старый банк в архиве.': 'Eski bank arxivda.',
   'Дата переноса — позже начала учёта старого банка и не позже сегодняшнего дня.':
     'O‘tkazish sanasi — eski bank hisobi boshlanganidan keyin va bugundan kechiktirmay.',

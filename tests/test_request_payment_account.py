@@ -27,9 +27,8 @@ class PaymentAccountTests(treasury.TreasuryTests):
         self.old = self.acc
         self.new = self.account('Новый банк UZS', 'bank', 'UZS', new_opening)
 
-    def hide(self, account_id, hidden=True):
-        response = self.post(f'/api/accounts/{account_id}/card-visibility', {'hidden': hidden})
-        self.assertEqual(response.status_code, 200, response.text)
+    def hide(self, account_id):
+        self.seed_legacy_hidden_bank(account_id)
 
     def approved_request(self, n='600', counterparty='Supplier LLC', inn=INN, client=None, account=None):
         body = {**self.request_body(n, purpose='Оплата поставки по договору 7/2026', account=account or self.old,
@@ -123,7 +122,7 @@ class PaymentAccountTests(treasury.TreasuryTests):
         # Пока карточка старого банка видна, банк не меняется.
         refused = self.change(rid, self.new)
         self.assertEqual(refused.status_code, 409, refused.text)
-        self.assertIn('скройте карточку', refused.json()['detail'])
+        self.assertIn('ранее скрытого счёта', refused.json()['detail'])
         self.hide(self.old)
         card = self.card(rid, finance)
         self.assertTrue(card['account_hidden'])

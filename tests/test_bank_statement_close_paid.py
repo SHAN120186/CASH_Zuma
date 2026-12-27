@@ -87,8 +87,7 @@ class ClosePaidTests(RequestLinkTests):
         self.assertEqual(response.status_code, 200, response.text)
         account = response.json()['id']
         if hidden:
-            card = self.post(f'/api/accounts/{account}/card-visibility', {'hidden': True})
-            self.assertEqual(card.status_code, 200, card.text)
+            self.seed_legacy_hidden_bank(account)
         return account
 
     def statement_row(self, account=None, amount=7500, inn='300000005', purpose='Synthetic goods purchase',

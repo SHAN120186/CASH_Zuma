@@ -120,7 +120,7 @@ def account_problems(s, source, target):
     if source.kind != 'bank':
         return ['Сменить банк можно только у заявки с банковского счёта.']
     if source.id not in hidden:
-        return ['Банк меняется только со старого счёта: сначала скройте карточку старого банка.']
+        return ['Сменить банк можно только для ранее скрытого счёта.']
     if target.id == source.id:
         return ['Выберите другой банковский счёт.']
     if target.kind != 'bank':

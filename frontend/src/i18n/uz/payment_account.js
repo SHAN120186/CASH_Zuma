@@ -42,8 +42,8 @@ export default {
   'Для смены банка нужен доступ к разделам «Заявки» и «Операции» с правом изменения.':
     'Bankni almashtirish uchun «Arizalar» va «Operatsiyalar» bo‘limlarini o‘zgartirish huquqi kerak.',
   'Сменить банк можно только у заявки с банковского счёта.': 'Bankni faqat bank hisobidagi arizada almashtirish mumkin.',
-  'Банк меняется только со старого счёта: сначала скройте карточку старого банка.':
-    'Bank faqat eski hisobdan almashtiriladi: avval eski bank kartochkasini yashiring.',
+  'Сменить банк можно только для ранее скрытого счёта.':
+    'Bankni faqat oldin yashirilgan hisob uchun almashtirish mumkin.',
   'Выберите другой банковский счёт.': 'Boshqa bank hisobini tanlang.',
   'Новый счёт должен быть банковским.': 'Yangi hisob bank hisobi bo‘lishi kerak.',
   'Новый счёт принадлежит другой компании.': 'Yangi hisob boshqa kompaniyaga tegishli.',

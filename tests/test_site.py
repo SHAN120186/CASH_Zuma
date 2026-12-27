@@ -148,6 +148,16 @@ class SiteTests(unittest.TestCase):
         h={'X-CSRF-Token':r.json()['csrf']}
         if company:h['X-Company-ID']=str(company)
         return cl,h
+    def seed_legacy_hidden_bank(self, account_id):
+        # Only the isolated test DB. New clients can no longer create this historical state.
+        from app.request_payment_account import HIDDEN_CARD_KEY
+        from app.company_scope import setting_key
+        with unit(True) as s:
+            account=s.get(Account,account_id)
+            self.assertEqual(account.kind,'bank')
+            s.info['company_id']=account.company_id
+            s.merge(Setting(key=setting_key(s,f'{HIDDEN_CARD_KEY}{account_id}'),value='1'))
+
     def make_user(self,role='employee',name='worker'):
         r=self.post('/api/users',{'username':name,'name':name,'password':PASSWORD,'role':role});self.assertEqual(r.status_code,200,r.text)
         self.ready(name)

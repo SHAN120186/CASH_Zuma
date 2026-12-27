@@ -102,7 +102,7 @@ function start(sourceId = null, targetId = null) {
   const chosen = named ? sources.value.find(a => a.id === sourceId)
     : sources.value.find(a => a.id === props.initialSource) || sources.value[0];
   if (!chosen) {
-    if (named) notice.value = tx('Обновите страницу: карточка старого банка ещё не скрыта в списке счетов.');
+    if (named) notice.value = tx('Обновите страницу. Счёт недоступен для переноса операций.');
     return false;
   }
   form.value = {...blankForm(), from_account_id: chosen.id};

@@ -3,10 +3,12 @@
 // Terms follow common.js: заявка — ariza, согласование — kelishish, статья — modda, справочник — maʼlumotnoma,
 // сторно — storno, ВрИО — v.b., привязать / отвязать Telegram — ulash / uzish, сводка — xulosa.
 export default {
-  'Скрытые': 'Yashirilgan',
-  'Скрыть карточку': 'Kartochkani yashirish',
+  'Ранее скрытые счета': 'Oldin yashirilgan hisoblar',
+  'Скрытие банковских карточек отключено.': 'Bank kartochkalarini yashirish o‘chirilgan.',
+  'Вернуть «{name}» в активные?': '«{name}» faol ro‘yxatga qaytarilsinmi?',
+  'Снова скрыть карточку нельзя. После возврата с этого счёта нельзя будет перенести операции или сменить банк в заявках.':
+    'Kartochkani qayta yashirib bo‘lmaydi. Hisob qaytarilgach, undan operatsiyalarni ko‘chirish yoki arizalarda bankni almashtirish imkoni bo‘lmaydi.',
   'Вернуть в активные': 'Faol ro‘yxatga qaytarish',
-  'Скрытых карточек нет': 'Yashirilgan kartochkalar yo‘q',
   'По выписке на {date}': '{date} holatiga ko‘chirma bo‘yicha',
   'Выписка № {n} · Черновик': '{n}-sonli ko‘chirma · Qoralama',
   'Выписка № {n} · Проведена': '{n}-sonli ko‘chirma · Hisobga olingan',

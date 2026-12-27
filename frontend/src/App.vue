@@ -290,29 +290,28 @@ const historicalCalendar=computed(()=>Boolean(chosenCalendarMonth.value && chose
 const budgetRows=computed(()=>rows.value.filter(r=>!budgetGroup.value||r.cost_group===budgetGroup.value));
 const sortedForecast=computed(()=>calendarOrder.value==='desc'?[...forecastRows.value].reverse():forecastRows.value);
 const amountFields=['amount','opening','limit','spent','reserved','remaining','balance'];
-const dateFrom=ref(''),dateTo=ref(''),listPage=ref(1),listTotal=ref(0),requestStatus=ref(''),requestAmount=ref(''),requestArchive=ref('active'),accountList=ref('active'),showDeletedOperations=ref(false),expandedRequest=ref(null);
-const showArchive=computed(()=>accountList.value==='archive');
+const dateFrom=ref(''),dateTo=ref(''),listPage=ref(1),listTotal=ref(0),requestStatus=ref(''),requestAmount=ref(''),requestArchive=ref('active'),showArchive=ref(false),showDeletedOperations=ref(false),expandedRequest=ref(null);
 const visibleRows=computed(()=>{
  if(['ledger','requests'].includes(page.value))return rows.value;
  return rows.value.filter(r=>{
-  if(page.value==='accounts'&&!showArchive.value&&Boolean(r.hidden_from_list)!==(accountList.value==='hidden'))return false;
+  if(page.value==='accounts'&&Boolean(r.archived)!==showArchive.value)return false;
   return (!r.currency||r.currency===currency.value)&&JSON.stringify(r).toLowerCase().includes(search.value.toLowerCase());
  });
 });
-async function setCardVisibility(a){
- if(saving.value)return;
- const epoch=companyEpoch;
- saving.value=true;
- try{
-  await post(`/api/accounts/${a.id}/card-visibility`,{hidden:!a.hidden_from_list});
-  if(epoch!==companyEpoch)return;
-  // Ярлык «Перенести операции на другой банк» и формы берут признак скрытой карточки из bootstrap.
-  let refreshFailed=false;
-  try{await bootstrap();}catch{if(epoch!==companyEpoch)return;refreshFailed=true;}
-  if(epoch!==companyEpoch)return;
-  await load();
-  if(epoch===companyEpoch&&refreshFailed)error.value=N_('Изменения сохранены. Не удалось обновить данные. Нажмите «Обновить данные», повторно сохранять не нужно.');
- }catch(e){if(epoch===companyEpoch)error.value=e.message}finally{saving.value=false}
+// Existing flags also govern bank transfers and payment eligibility. Listing a card must not clear them.
+const accountGroups=computed(()=>{
+ const groups={regular:[],legacy:[]};
+ for(const account of visibleRows.value){
+  const legacy=!account.archived&&account.kind==='bank'&&account.hidden_from_list;
+  groups[legacy?'legacy':'regular'].push(account);
+ }
+ return groups;
+});
+function restoreBankCard(a){
+ if(saving.value||!has('write')||a.archived||a.kind!=='bank'||!a.hidden_from_list)return;
+ open(N_('Вернуть «{name}» в активные?'),[],{},()=>post(`/api/accounts/${a.id}/card-visibility`,{hidden:false}),
+  N_('Снова скрыть карточку нельзя. После возврата с этого счёта нельзя будет перенести операции или сменить банк в заявках.'),{name:a.name});
+ modal.value.saveLabel=N_('Вернуть в активные');
 }
 const listPageSize=computed(()=>page.value==='requests'?15:10);
 const listPages=computed(()=>Math.max(1,Math.ceil(listTotal.value/listPageSize.value)));
@@ -496,7 +495,7 @@ async function selectCompany(id,link=null){
  const selectionEpoch=companyEpoch;
  companyReady.value=false;companyId.value=Number(id);reportSelection.value=null;busy.value=true;error.value='';notice.value='';
  rows.value=[];dash.value=null;report.value=null;preview.value=null;expandedRequest.value=null;cashFlowBasis.value='operations';
- search.value='';requestAmount.value='';dateFrom.value='';dateTo.value='';requestStatus.value='';requestArchive.value='active';listPage.value=1;listTotal.value=0;accountList.value='active';showDeletedOperations.value=false;planMappings.value={};helpOpen.value=false;menuOpen.value=false;
+ search.value='';requestAmount.value='';dateFrom.value='';dateTo.value='';requestStatus.value='';requestArchive.value='active';listPage.value=1;listTotal.value=0;showArchive.value=false;showDeletedOperations.value=false;planMappings.value={};helpOpen.value=false;menuOpen.value=false;
  boot.value={...boot.value,accounts:[],categories:[],counterparties:[]};
  try{
   await bootstrap();if(selectionEpoch!==companyEpoch||companyId.value!==Number(id)||!user.value)return;
@@ -867,8 +866,17 @@ onMounted(async()=>{const epoch=companyEpoch;try{const r=await api('/api/me');if
 
     <!-- Банк и касса -->
     <template v-if="page==='accounts'">
-     <div class="tb"><div class="seg" role="group" :aria-label="tx('Показать счета')"><button :class="{on:accountList==='active'}" @click="accountList='active';load()">{{tx('Активные')}}</button><button :class="{on:accountList==='hidden'}" @click="accountList='hidden';load()">{{tx('Скрытые')}}</button><button :class="{on:showArchive}" @click="accountList='archive';load()">{{tx('Архив')}}</button></div><span class="sub"><b>{{visibleRows.length}}</b> · {{currency}}</span><div class="grow"><button v-if="has('write')" @click="account()"><AppIcon name="plus"/> {{tx('Добавить счёт')}}</button></div></div>
-     <div class="acc-grid"><section v-for="a in visibleRows" :key="a.id" class="card ac-card" :class="{arch:a.archived}">
+     <div class="tb">
+      <div class="seg" role="group" :aria-label="tx('Показать счета')">
+       <button :class="{on:!showArchive}" :aria-pressed="!showArchive" @click="showArchive=false;load()">{{tx('Активные')}}</button>
+       <button :class="{on:showArchive}" :aria-pressed="showArchive" @click="showArchive=true;load()">{{tx('Архив')}}</button>
+      </div>
+      <span class="sub"><b>{{accountGroups.regular.length}}</b> · {{currency}}</span>
+      <div class="grow"><button v-if="has('write')" @click="account()"><AppIcon name="plus"/> {{tx('Добавить счёт')}}</button></div>
+     </div>
+     <template v-for="(cards,group) in accountGroups" :key="group">
+      <h2 v-if="group==='legacy'&&cards.length">{{tx('Ранее скрытые счета')}} · {{cards.length}}</h2>
+      <div v-if="cards.length" class="acc-grid"><section v-for="a in cards" :key="a.id" class="card ac-card" :class="{arch:a.archived}">
       <div class="ac-top"><span class="ic"><AppIcon :name="a.kind==='bank'?'accounts':'cash'"/></span><div><b>{{a.name}}</b><small>{{accountKindLabel(a.kind)}}{{a.allow_overdraft?' · '+tx('овердрафт разрешён'):''}}</small></div><span class="pill" :class="a.archived?'warn':'fact'">{{a.archived?tx('Архив')+' · ':''}}{{a.currency}}</span></div>
       <template v-if="a.statement_balance">
         <div class="ac-l">{{tx('По выписке на {date}',{date:formatLongDate(a.statement_balance.date)})}}</div>
@@ -883,10 +891,10 @@ onMounted(async()=>{const epoch=companyEpoch;try{const r=await api('/api/me');if
         <button type="button" class="secondary tiny" @click="go('ledger')">{{tx('Разобрать')}}</button>
       </div>
       <div class="ac-o"><span>{{tx('Начальный остаток на {date}',{date:a.opening_date})}}</span><b class="num">{{money(a.opening)}} {{a.currency}}</b></div>
-      <div class="ac-b"><button v-if="has('write')&&!a.archived&&!['transit','block'].includes(a.kind)" class="secondary tiny" @click="account(a)"><AppIcon name="edit"/> {{tx('Изменить')}}</button><button v-if="has('write')&&!a.archived&&a.kind==='bank'" class="secondary tiny" :disabled="saving" @click="setCardVisibility(a)">{{a.hidden_from_list?tx('Вернуть в активные'):tx('Скрыть карточку')}}</button><button v-if="a.hidden_from_list&&a.kind==='bank'&&!a.archived&&canMoveOperations&&canNavigate('ledger')" class="secondary tiny" :disabled="saving" @click="openOperationsMove(a)">{{tx('Перенести операции на другой банк')}}</button><button v-if="has('users')&&has('write')&&!['transit','block'].includes(a.kind)" class="secondary tiny" @click="archiveAccount(a)"><AppIcon :name="a.archived?'restore':'archive'"/> {{a.archived?tx('Восстановить'):tx('В архив')}}</button></div>
-     </section></div>
-     <section v-if="!visibleRows.length&&!busy&&accountList==='active'" class="empty-state card"><div class="empty-icon" aria-hidden="true"><AppIcon name="accounts"/></div><h2>{{tx('Добавьте первый счёт в {currency}',{currency})}}</h2><p>{{tx('Укажите банк или кассу и начальный остаток. Дальше баланс будет рассчитываться по операциям.')}}</p><div class="actions"><button v-if="has('write')" @click="account()"><AppIcon name="plus"/> {{tx('Добавить счёт')}}</button><button v-for="c in otherCurrencies" :key="c" class="secondary" @click="switchCurrency(c)">{{tx('Показать {currency}',{currency:c})}}</button></div></section>
-     <section v-if="!visibleRows.length&&!busy&&accountList==='hidden'" class="empty card">{{tx('Скрытых карточек нет')}}</section>
+      <div class="ac-b"><button v-if="has('write')&&!a.archived&&!['transit','block'].includes(a.kind)" class="secondary tiny" @click="account(a)"><AppIcon name="edit"/> {{tx('Изменить')}}</button><button v-if="group==='legacy'&&has('write')" class="secondary tiny" :disabled="saving" @click="restoreBankCard(a)">{{tx('Вернуть в активные')}}</button><button v-if="a.hidden_from_list&&a.kind==='bank'&&!a.archived&&canMoveOperations&&canNavigate('ledger')" class="secondary tiny" :disabled="saving" @click="openOperationsMove(a)">{{tx('Перенести операции на другой банк')}}</button><button v-if="has('users')&&has('write')&&!['transit','block'].includes(a.kind)" class="secondary tiny" @click="archiveAccount(a)"><AppIcon :name="a.archived?'restore':'archive'"/> {{a.archived?tx('Восстановить'):tx('В архив')}}</button></div>
+      </section></div>
+     </template>
+     <section v-if="!visibleRows.length&&!busy&&!showArchive" class="empty-state card"><div class="empty-icon" aria-hidden="true"><AppIcon name="accounts"/></div><h2>{{tx('Добавьте первый счёт в {currency}',{currency})}}</h2><p>{{tx('Укажите банк или кассу и начальный остаток. Дальше баланс будет рассчитываться по операциям.')}}</p><div class="actions"><button v-if="has('write')" @click="account()"><AppIcon name="plus"/> {{tx('Добавить счёт')}}</button><button v-for="c in otherCurrencies" :key="c" class="secondary" @click="switchCurrency(c)">{{tx('Показать {currency}',{currency:c})}}</button></div></section>
      <section v-if="!visibleRows.length&&!busy&&showArchive" class="empty card"><b>{{tx('В архиве пусто')}}</b><br>{{tx('Архивные счета можно восстановить в любой момент.')}}</section>
     </template>
 

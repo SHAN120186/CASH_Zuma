@@ -21,7 +21,7 @@ const emit = defineEmits(['close', 'done', 'busy', 'stale']);
 const busy = ref(false), error = ref('');
 let alive = true;
 
-// Скрытые карточкой счета («Скрыть карточку») не предлагаются, как и в других денежных формах; без видимых — все.
+// Ранее скрытые счета не предлагаются, как и в других денежных формах; без видимых — все.
 const sources = computed(() => {
   const all = props.accounts.filter(a => a.kind === 'bank' && a.currency === 'UZS' && !a.archived);
   const visible = all.filter(a => !a.hidden_from_list);
