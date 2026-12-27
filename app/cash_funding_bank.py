@@ -115,7 +115,7 @@ def change_bank(id: int, data: BankChange, request: Request):
             raise HTTPException(409, 'Заявка закрыта: банк не меняется.')
         old = get(s, Account, funding.bank_account_id)
         if not card_hidden(s, old):
-            raise HTTPException(409, 'Банк меняется только со старого счёта: сначала скройте карточку старого банка.')
+            raise HTTPException(409, 'Сменить банк можно только для ранее скрытого счёта.')
         if data.bank_account_id == old.id:
             raise HTTPException(422, 'Выберите другой банк.')
         cash = get(s, Account, funding.cash_account_id)

@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 from tests.test_bank_statement_api import BankStatementTests
 from app.bank_period_comparison import _active_requests
 from app.bank_statement_models import BankStatementBatch, BankStatementLine
-from app.db import Account, Company, Ledger, PaymentRequest, User, engine, unit
+from app.db import Account, Audit, Company, Ledger, PaymentRequest, User, engine, unit
 
 
 class PeriodComparisonTests(BankStatementTests):
@@ -69,26 +69,58 @@ class PeriodComparisonTests(BankStatementTests):
         self.payer=self.relogin('statement_payer')
         return self.payer
 
-    def test_hiding_bank_card_preserves_account_and_balances(self):
+    def test_hiding_is_rejected_and_only_legacy_cards_can_be_restored(self):
         url=f'/api/accounts/{self.acc}/card-visibility'
-        def card(client, auth):
-            response=client.get('/api/accounts',headers=auth)
-            self.assertEqual(response.status_code,200,response.text)
-            return next(row for row in response.json() if row['id']==self.acc)
-        original=card(self.client,self.h)
-        self.assertFalse(original['hidden_from_list'])
         finance,headers=self.make_user('finance','card_manager')
         self.addCleanup(finance.close)
         payer,auth=self.accountant_with_card_access('view')
+        def card():
+            response=payer.get('/api/accounts?archived=false&include_statement_balance=true',headers=auth)
+            self.assertEqual(response.status_code,200,response.text)
+            return next(row for row in response.json() if row['id']==self.acc)
+        original=card()
+        self.assertFalse(original['hidden_from_list'])
         self.assertEqual(payer.post(url,json={'hidden':True},headers=auth).status_code,403)
-        for hidden in (True,True,False):
-            result=finance.post(url,json={'hidden':hidden},headers=headers)
-            self.assertEqual(result.status_code,200,result.text)
-            self.assertEqual(card(payer,auth),dict(original,hidden_from_list=hidden))
+        self.assertEqual(finance.post(url,json={'hidden':True},headers=headers).status_code,409)
+        self.assertEqual(card(),original)
+        self.seed_legacy_hidden_bank(self.acc)
+        self.assertEqual(payer.post(url,json={'hidden':False},headers=auth).status_code,403)
+        self.assertEqual(finance.post(url,json={'hidden':True},headers=headers).status_code,409)
+        for hidden in (True,False,False):
+            if not hidden:
+                result=finance.post(url,json={'hidden':False},headers=headers)
+                self.assertEqual(result.status_code,200,result.text)
+                self.assertEqual(result.json(),{'hidden':False})
+            self.assertEqual(card(),dict(original,hidden_from_list=hidden))
             for client, session in ((finance,headers),(payer,auth)):
                 options=client.get('/api/bootstrap',headers=session).json()['accounts']
                 self.assertEqual(next(a for a in options if a['id']==self.acc)['hidden_from_list'],hidden)
-        self.assertIn(self.acc,[a['id'] for a in self.client.get('/api/bootstrap').json()['accounts']])
+        with unit() as s:
+            actions=list(s.scalars(select(Audit.action).where(Audit.company_id==self.company,
+                Audit.entity=='account',Audit.entity_id==str(self.acc),Audit.action.in_(
+                    ['Карточка счёта скрыта','Карточка счёта снова видна']))))
+        self.assertEqual(actions,['Карточка счёта снова видна'])
+
+    def test_legacy_card_restore_is_company_scoped_and_cannot_unarchive(self):
+        _,other_headers,_,other_id=self.second_company()
+        self.seed_legacy_hidden_bank(self.acc)
+        self.seed_legacy_hidden_bank(other_id)
+        def restore(account,headers):
+            return self.client.post(f'/api/accounts/{account}/card-visibility',headers=headers,json={'hidden':False})
+        def hidden(headers):
+            return [row['id'] for row in self.client.get('/api/accounts',headers=headers).json() if row['hidden_from_list']]
+        self.assertEqual(restore(self.acc,other_headers).status_code,404)
+        self.assertEqual(restore(other_id,self.h).status_code,404)
+        self.assertEqual(hidden(self.h),[self.acc])
+        self.assertEqual(hidden(other_headers),[other_id])
+        self.assertEqual(restore(other_id,other_headers).status_code,200)
+        self.assertEqual(hidden(other_headers),[])
+        self.assertEqual(hidden(self.h),[self.acc])
+        with unit(True) as s:
+            s.get(Account,self.acc).archived=True
+        self.assertEqual(restore(self.acc,self.h).status_code,409)
+        archived=self.client.get('/api/accounts?archived=true',headers=self.h).json()
+        self.assertTrue(next(a for a in archived if a['id']==self.acc)['hidden_from_list'])
 
     def test_card_uses_latest_visible_bank_day_and_keeps_ledger_independent(self):
         current = date.fromisoformat(self.date)

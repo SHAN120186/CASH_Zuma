@@ -413,7 +413,7 @@ def _accounts(s, data):
     if source.kind != 'bank':
         problem = 'Перенести операции можно только между банковскими счетами.'
     elif source.id not in hidden:
-        problem = 'Сначала скройте карточку старого банка в «Банк и касса».'
+        problem = 'Перенос операций доступен только с ранее скрытого счёта.'
     elif source.archived:
         problem = 'Старый банк в архиве.'
     elif target.id == source.id:

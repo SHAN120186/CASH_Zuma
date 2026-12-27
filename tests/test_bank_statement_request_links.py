@@ -124,8 +124,7 @@ class RequestLinkTests(AutoBankIntegrationTests):
                                            'reference': 'PP-OLD', 'note': 'Оплата заявки', 'request_id': rid}, *self.accountant)
         self.assertEqual(manual.status_code, 409, manual.text)
         self.assertIn('уже учтено выпиской', manual.json()['detail'])
-        hidden = self.post(f'/api/accounts/{old}/card-visibility', {'hidden': True})
-        self.assertEqual(hidden.status_code, 200, hidden.text)
+        self.seed_legacy_hidden_bank(old)
         before = self.ledger_snapshot()
         with unit() as s:
             version = s.get(PaymentRequest, rid).version

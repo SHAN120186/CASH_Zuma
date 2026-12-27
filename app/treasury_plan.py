@@ -121,7 +121,7 @@ def can_plan(s, user, req, account):
 def uzs_json(s, user, req, account):
     """Сумовая заявка на проверке: что нужно для перевода в валюту."""
     active = currency_accounts(s, account.company_id)
-    # Скрытые карточкой счета («Скрыть карточку») не предлагаются, как и в других денежных формах; без видимых — все.
+    # Ранее скрытые счета не предлагаются, как и в других денежных формах; без видимых — все.
     from .main import hidden_bank_cards
     hidden = hidden_bank_cards(s, active)
     visible = [a for a in active if a.id not in hidden] or active

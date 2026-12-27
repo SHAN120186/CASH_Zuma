@@ -19,9 +19,8 @@ class CashFundingBankTests(funding_base.CashFundingTests):
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()['id']
 
-    def hide(self, account):
-        response = self.post(f'/api/accounts/{account}/card-visibility', {'hidden': True})
-        self.assertEqual(response.status_code, 200, response.text)
+    def hide(self, account_id):
+        self.seed_legacy_hidden_bank(account_id)
 
     def old_card_request(self, **options):
         """A cash request whose plan names the test bank, and the test bank's card is hidden: an old bank."""
@@ -133,7 +132,7 @@ class CashFundingBankTests(funding_base.CashFundingTests):
         self.assertNotIn('cash_bank', self.row(rid)['actions'])
         response = self.change(rid, bank)
         self.assertEqual(response.status_code, 409, response.text)
-        self.assertIn('скройте карточку старого банка', response.json()['detail'])
+        self.assertIn('ранее скрытого счёта', response.json()['detail'])
         self.hide(self.acc)
         self.assertIn('cash_bank', self.row(rid)['actions'])
         listed = self.client.get('/api/requests?paginated=true&page=1&page_size=50', headers=self.h).json()['items']

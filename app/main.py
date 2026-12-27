@@ -527,17 +527,15 @@ def set_account_card_visibility(id:int,data:CardVisibilityIn,request:Request):
         account=get(s,Account,id)
         if account.kind!='bank' or account.archived:
             raise HTTPException(409,'Изменить видимость можно только у действующего банковского счёта.')
+        if data.hidden:
+            raise HTTPException(409,'Скрытие банковских карточек отключено.')
         from .request_payment_account import HIDDEN_CARD_KEY
         key=setting_key(s,f'{HIDDEN_CARD_KEY}{id}')
         setting=s.get(Setting,key)
-        if data.hidden and setting is None:
-            s.add(Setting(key=key,value='1'))
-        elif not data.hidden and setting is not None:
+        if setting is not None and setting.value=='1':
             s.delete(setting)
-        else:
-            return {'hidden':data.hidden}
-        log(s,user,'Карточка счёта скрыта' if data.hidden else 'Карточка счёта снова видна','account',id,account.name)
-        return {'hidden':data.hidden}
+            log(s,user,'Карточка счёта снова видна','account',id,account.name)
+        return {'hidden':False}
 
 @app.post('/api/accounts/{id}/archive')
 def archive_account(id:int,data:ArchiveIn,request:Request):

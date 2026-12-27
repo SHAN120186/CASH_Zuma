@@ -335,7 +335,7 @@ class BankAccountMoveTests(payment_account.PaymentAccountTests):
     def test_account_and_date_gates_change_nothing(self):
         visible = self.preview(bank_balance='0')
         self.assertEqual(visible.status_code, 409, visible.text)
-        self.assertIn('скройте карточку старого банка', visible.json()['detail'])
+        self.assertIn('ранее скрытого счёта', visible.json()['detail'])
         self.hide(self.old)
         usd = self.account('Синтетический банк USD', 'bank', 'USD', '0.00')
         hidden_target = self.account('Ещё один старый банк', 'bank', 'UZS', '0.00')
